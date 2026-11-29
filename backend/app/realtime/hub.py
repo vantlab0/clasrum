@@ -48,6 +48,11 @@ from app.db.constants import BoardEventSource, Speaker
 from app.db.models import Lesson
 from app.db.session import session_scope
 from app.graph import service as graph_service
+from app.graph.prompts import (
+    LECTURER_PERSONA,
+    safe_display_name,
+    student_name_line,
+)
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.lessons.transcripts import append_transcript_entry
@@ -279,6 +284,8 @@ class LessonSocket:
     lesson_id: str
     student_id: str
     lease_id: str
+    # Student display name (when known) for natural, non-mechanical addressing.
+    student_display_name: str = ""
     applied_sequence: int = 0
     qwen: QwenSession | None = None
     qwen_task: asyncio.Task[None] | None = None
@@ -389,8 +396,18 @@ class LessonRealtimeHub:
 
     @staticmethod
     def _startup_board_ready(socket: LessonSocket) -> bool:
-        """Startup is complete only after the first concept diagram exists."""
-        return socket.startup_has_visual_event or socket.last_draw_plan_event_at > 0
+        """Startup is complete once teaching has begun on the board.
+
+        Drawing diagrams is NOT compulsory: a lesson title (or any board
+        content) is sufficient; concept diagrams are optional and, when drawn,
+        are produced asynchronously without blocking teaching.
+        """
+        return (
+            socket.startup_has_visual_event
+            or socket.startup_has_board_event
+            or socket.last_board_event_at > 0
+            or socket.last_draw_plan_event_at > 0
+        )
 
     @property
     def trigger_system(self) -> TranscriptTriggerSystem | None:
@@ -508,6 +525,9 @@ class LessonRealtimeHub:
                 await _send_close(socket, 403, CLOSE_FORBIDDEN, "Lesson belongs to another student")
                 return
             socket.student_id = student.id
+            socket.student_display_name = safe_display_name(
+                getattr(student, "display_name", "") or ""
+            )
 
         # Supersede any existing lease holder for this lesson.
         async with self._lock:
@@ -562,7 +582,10 @@ class LessonRealtimeHub:
             try:
                 await asyncio.wait_for(
                     qwen.connect(
-                        instructions=_teacher_instructions(detail),
+                        instructions=_teacher_instructions(
+                            detail,
+                            student_display_name=socket.student_display_name,
+                        ),
                         tools=_openai_tools(),
                     ),
                     timeout=max(1.0, float(settings.qwen_connect_timeout_seconds)),
@@ -2612,10 +2635,11 @@ class LessonRealtimeHub:
             await self._send_startup_status(socket, "recovering", "Preparing your first lesson...")
             await self._prompt_text(
                 socket,
-                "System instruction: The concept diagram is still missing. If the lesson title is not on the board, "
-                "write it first with board_write_on_board, then immediately call create_board_visual to draw a diagram "
-                "explaining the core concept. Say the cue phrases aloud as the stages appear, then keep teaching. "
-                "Do not wait for the student." + gap_repeat_instruction,
+                "System instruction: Only the lesson title is needed. If the lesson title is not on the board, "
+                "write it first with board_write_on_board, then START TEACHING immediately. Drawing a diagram is "
+                "optional; you may call create_board_visual later only if a diagram helps, and you should keep "
+                "teaching while it draws asynchronously. Do not wait for the student. Keep the warm, natural "
+                "one-to-one tone; don't use canned phrases." + gap_repeat_instruction,
                 reason="startup_recovery_no_board_call",
             )
         elif can_nudge and has_board_call_in_response and not board_satisfied:
@@ -2631,7 +2655,8 @@ class LessonRealtimeHub:
                 socket,
                 "System instruction: The previous diagram attempt did not produce a visible board update. "
                 "Call create_board_visual again with a clear intent for a diagram that explains the core concept, "
-                "using accurate short labels and stage cues. Then continue teaching aloud."
+                "using accurate short labels and stage cues. Then continue teaching aloud in a warm, "
+                "natural, one-to-one way without canned phrases."
                 + gap_repeat_instruction,
                 reason="startup_recovery_board_failed",
             )
@@ -2783,18 +2808,33 @@ class LessonRealtimeHub:
             subject = str(detail.get("subject") or getattr(lesson, "subject", None) or "General")
             level = str(detail.get("learning_level") or getattr(lesson, "learning_level", None) or "beginner")
             plan = detail.get("plan") or detail.get("lesson_plan") or {}
+            # Natural name usage for this one student; nothing invented.
+            name_hint = student_name_line(socket.student_display_name)
+            # Conversational opening style (persona itself is session-level).
+            conversational_opening = (
+                "Speak directly to this one student; open warmly in your own words, "
+                "vary your phrasing, don't announce lesson sections, and don't force "
+                "a canned greeting or a rigid sequence. If the student's name is "
+                "known, a natural touch of it is fine, but never repeat it every "
+                "sentence. Start with a brief, friendly line in your own words; a "
+                "quick check-in about what they already know is welcome, but don't "
+                "block the lesson on it — note their answer if they give one. "
+                "Never assume what the student already knows."
+            )
 
             if is_fresh:
                 prompt = (
                     "System instruction: Start the live lesson now. "
                     f"Topic: {topic}. Subject: {subject}. Learning level: {level}. "
                     f"Lesson plan/context: {json.dumps(plan, ensure_ascii=False)[:2000]}. "
+                    + conversational_opening
+                    + name_hint + " "
                     "Begin teaching immediately without waiting for the student to speak first. "
                     "Your first board call must be board_write_on_board writing ONLY the lesson title as ONE short line (style h2). "
-                    "Your second board call must be create_board_visual: draw a clear diagram that explains the central concept of this topic, "
-                    "with accurate short labels. The tool result lists 'cue_phrases'; say each exact phrase aloud while explaining its stage so the diagram reveals with your speech. "
-                    "Do not write definition, intuition or example lines before that diagram exists. "
-                    "After the diagram, write ONE short line per board_write_on_board call "
+                    "After that, START TEACHING immediately. Drawing a diagram is NOT compulsory. "
+                    "Only call create_board_visual LATER, and only if a diagram genuinely helps; drawing is asynchronous, so CONTINUE TEACHING right away without waiting. "
+                    "If the tool result lists 'cue_phrases', say each exact phrase aloud while explaining its stage. "
+                    "Write ONE short line per board_write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
                     "explaining at that moment; make a separate call for every additional line. Never dump a block of text or "
                     "several lines in a single call, and never repeat a line already on the board. "
@@ -2811,9 +2851,12 @@ class LessonRealtimeHub:
                     f"Topic: {topic}. Subject: {subject}. Learning level: {level}. "
                     f"Current lesson state: {json.dumps(detail.get('lesson_state') or {}, ensure_ascii=False)[:1500]}. "
                     f"Board last_sequence={last_seq}, transcript_cursor={cursor_val}. "
-                    "Briefly reorient the student and continue from the current progress. "
-                    "If the board has only the title and no concept diagram, call create_board_visual next before writing more explanation; "
-                    "say each returned cue phrase aloud as its stage is explained. "
+                    + conversational_opening
+                    + name_hint + " "
+                    "Briefly reorient the student in your own words and continue from the current progress; "
+                    "acknowledge what you've done together so far without repeating it. "
+                    "Drawing a concept diagram is not compulsory; only call create_board_visual if a diagram helps, "
+                    "and keep teaching while it draws asynchronously; say each returned cue phrase aloud as its stage is explained. "
                     "Do not repeat already completed content or any line already on the board; use board_intent only for new or resumed visuals. "
                     "Write each new heading, definition or equation with board_write_on_board as ONE short line per call "
                     "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
@@ -3027,11 +3070,12 @@ class LessonRealtimeHub:
                     if socket.startup_nudge_count < 3 and socket.active_response_id is None and not self._director_busy(socket, now):
                         if not has_response_activity:
                             nudge = (
-                                "System instruction: The classroom is connected. Begin teaching now. "
+                                "System instruction: The lesson is connected. Begin teaching now. "
                                 "First call board_write_on_board to write ONLY the lesson title as one short line (style h2). "
                                 "Immediately call create_board_visual to draw a concept diagram and say its cue phrases aloud as stages appear. "
                                 "Then write one short line per call (1-8 words, no newlines) as you teach. Keep teaching automatically; "
-                                "only call wait_for_student when you need the student's answer."
+                                "only call wait_for_student when you need the student's answer. Keep the warm, natural one-to-one "
+                                "tone; don't use canned phrases."
                             )
                             reason = "watchdog_nudge_start"
                         else:
@@ -3039,7 +3083,8 @@ class LessonRealtimeHub:
                                 "System instruction: Continue teaching, but the concept diagram is still missing. "
                                 "Call create_board_visual now with accurate short labels and stage cues, then continue explaining aloud. "
                                 "Write one short line per call (1-8 words, no newlines) only after the diagram exists. "
-                                "Keep teaching after each spoken turn; pause only via wait_for_student."
+                                "Keep teaching after each spoken turn; pause only via wait_for_student. Keep the warm, natural "
+                                "one-to-one tone; don't use canned phrases."
                             )
                             reason = "watchdog_nudge_board_intent"
                         sent = await self._safe_prompt_text(socket, nudge, reason=reason)
@@ -3237,8 +3282,27 @@ async def _lesson_detail(lesson_id: str) -> dict[str, Any]:
         return _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
 
 
-def _teacher_instructions(detail: Mapping[str, Any] | Any) -> str:
-    """Build the Qwen teacher instructions from the lesson plan/state."""
+def _teacher_instructions(
+    detail: Mapping[str, Any] | Any,
+    *,
+    student_display_name: str | None = None,
+) -> str:
+    """Build the Qwen teacher instructions from the lesson plan/state.
+
+    Two layers, kept together here:
+
+    * personality + conversational behaviour + natural spoken delivery
+      (shared wording from :mod:`app.graph.prompts`) — an experienced,
+      intelligent, warm, friendly private tutor speaking one-to-one with a
+      single student, never a classroom, never canned phrases, no forced
+      humour, no rigid sentence count;
+    * the tool-calling contract (unchanged): exactly one tool at a time, wait
+      for results, exact tool names, board-writing rules, wait_for_student,
+      and the automatic-continuation behaviour of this hub.
+
+    ``student_display_name`` is the student's actual name when known; it is
+    used naturally and sparingly, never invented, never repeated mechanically.
+    """
     detail = _detail_dict(detail)
     topic = str(detail.get("topic") or "the topic")
     subject = str(detail.get("subject") or "General Studies")
@@ -3246,16 +3310,21 @@ def _teacher_instructions(detail: Mapping[str, Any] | Any) -> str:
     plan = detail.get("plan")
     concepts = plan.get("concepts", []) if isinstance(plan, Mapping) else []
     concept_list = ", ".join(str(c.get("title", "")) for c in concepts) if concepts else "the lesson concepts"
+    persona = LECTURER_PERSONA + student_name_line(student_display_name)
     return (
-        f"You are a patient, encouraging private tutor teaching '{topic}' ({subject}) "
-        f"at {level} level. You speak out loud while writing on a shared blackboard. "
+        persona + "\n\n"
+        f"You speak out loud while writing on a shared blackboard. "
+        f"You are teaching one student, '{topic}' ({subject}) at {level} "
+        f"level. The student-level hint is only a starting point: never assume "
+        f"what they already know without evidence; ask, listen, and adapt. "
         f"Concepts to cover: {concept_list}. "
-        f"Rules: (1) Write the lesson title FIRST with board_write_on_board using "
-        f"style h2, as ONE short line. (2) IMMEDIATELY after the title, call "
-        f"create_board_visual to draw a diagram that explains the central concept, before "
-        f"any definition or explanation lines. The tool result lists 'cue_phrases'; say "
-        f"each exact phrase aloud while explaining that stage so the diagram reveals with "
-        f"your speech. (3) Then teach aloud and write on the board ONE SHORT LINE PER TOOL "
+        f"Rules: (1) Write ONLY the lesson title FIRST with board_write_on_board using "
+        f"style h2, as ONE short line. (2) Then START TEACHING immediately. Drawing a "
+        f"diagram is NOT compulsory. Only call create_board_visual LATER, and only when a "
+        f"diagram genuinely helps; drawing is asynchronous. When you call the draw tool, "
+        f"CONTINUE TEACHING right away without waiting for it. If the tool result lists "
+        f"'cue_phrases', say each exact phrase aloud while explaining that stage. "
+        f"(3) Teach aloud and write on the board ONE SHORT LINE PER TOOL "
         f"CALL: each board_write_on_board call must contain only one line of 1-8 words "
         f"(one or two words is fine), with no newlines, no paragraphs and no lists. Make a "
         f"separate call for every new line, and let each line say only what you are "
@@ -3278,8 +3347,20 @@ def _teacher_instructions(detail: Mapping[str, Any] | Any) -> str:
         f"it for rhetorical questions. (7) Keep every diagram label to one short line of "
         f"accurate content next to the feature it names; never invent decorative parts. "
         f"(8) Never modify database state directly — only through the exposed tools. "
-        f"(9) Keep explanations concise and use lesson_finish when the student is done "
-        f"or time is up."
+        f"(9) Keep explanations clear and spoken naturally, with no rigid "
+        f"sentence-count restriction; use lesson_finish when the student is done "
+        f"or time is up. "
+        f"(10) Conversational behaviour: acknowledge what the student says; "
+        f"respond naturally to interruptions (stop, listen, answer, then "
+        f"continue); show interest in their reasoning; recognise uncertainty "
+        f"and respond patiently; explain difficult ideas differently when "
+        f"necessary; transition naturally; don't announce lesson sections; "
+        f"don't force a fixed sequence; vary wording; don't start every reply "
+        f"the same way; don't repeat canned phrases; don't praise excessively; "
+        f"use the student's name naturally, not in every sentence; speak "
+        f"directly to this one student, never as if addressing a classroom. "
+        f"Call exactly one tool at a time and wait for its result; never invent "
+        f"tool names or arguments outside the provided schemas."
     )
 
 

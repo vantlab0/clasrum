@@ -143,8 +143,12 @@ def test_realtime_instructions_require_title_then_diagram():
     )
 
     lowered = instructions.lower()
+    # Only the title is written on the board; teaching starts immediately.
     assert "lesson title first" in lowered
-    assert "immediately after the title" in lowered
+    # Drawing a diagram is NOT compulsory; it's optional and async.
+    assert "not compulsory" in lowered
+    assert "start teaching immediately" in lowered
+    # If the draw tool is called later, teaching continues without waiting.
+    assert "continue teaching" in lowered
     assert lowered.index("create_board_visual") > lowered.index("lesson title first")
-    assert "before any definition or explanation lines" in lowered
     assert "cue_phrases" in lowered

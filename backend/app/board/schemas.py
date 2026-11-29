@@ -1175,7 +1175,7 @@ class LessonFinishArgs(StrictModel):
     """``lesson_finish`` — end the lesson and summarise it."""
 
     summary: Annotated[str, Field(min_length=1, max_length=MAX_TEXT)] = Field(
-        description="2-4 sentence summary of what was covered and how it went."
+        description="Short spoken summary of what was covered and how it went."
     )
     reason: Annotated[str, Field(min_length=1, max_length=MAX_SHORT_TEXT)] | None = Field(
         default=None
@@ -1461,8 +1461,8 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "Write ONE single short line of actual teaching content onto the blackboard per call "
         "(1-8 words, max 80 chars; one or two words is fine). Never write a paragraph, "
         "several lines, or a list in one call - make separate calls for each line instead. "
-        "Write the lesson title first with style h2, create_board_visual next for the concept "
-        "diagram, then add one short line at a time as you teach, each line matching what you "
+        "Write the lesson title first with style h2, then START TEACHING immediately; "
+        "drawing a diagram is NOT compulsory, then add one short line at a time as you teach, each line matching what you "
         "are saying aloud. Write the real content, "
         "not meta labels or narration like 'Definition', 'Intuition', 'Example', or "
         "'Let's start'. Use for headings, key points, short definitions, and single-line "
@@ -1479,8 +1479,9 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "new",
         CreateBoardVisualArgs,
         "Generate a complex educational visual diagram using Qwen3.7-Flash. Delegates to "
-        "the board director for structured drawing-plan generation. Call this immediately "
-        "after writing the lesson title to explain the central concept of a new topic. "
+        "the board director for structured drawing-plan generation. NOT compulsory; call "
+        "this only when a diagram genuinely helps. Drawing is asynchronous; after calling, "
+        "continue teaching immediately without waiting for it. "
         "Its parts are revealed one stage at a time: the tool result lists 'cue_phrases', "
         "and you must say each exact phrase while explaining its part. "
         "Do not call for ordinary headings, labels, short explanations, or simple text.",
@@ -1493,35 +1494,44 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
         "lesson_next_concept",
         LessonNextConceptArgs,
         "Advance the lesson to the next concept (or a specific concept id). Call only "
-        "after the current concept has been taught and checked.",
+        "after the current concept has been taught and checked. Do not advance just "
+        "to keep moving; make sure this student is with you first.",
     ),
     (
         "lesson_update_progress",
         LessonUpdateProgressArgs,
         "Record observed progress / understanding for the current concept. Use after "
-        "the student demonstrates understanding.",
+        "the student demonstrates understanding. Base it on real evidence in what "
+        "the student said, not on assumption; do not spam it.",
     ),
     (
         "lesson_ask_question",
         LessonAskQuestionArgs,
-        "Ask the student one clear question about the current concept.",
+        "Ask the student one clear question about the current concept. Phrase it "
+        "naturally in your own words, like a good tutor would in conversation - "
+        "not a canned quiz line.",
     ),
     (
         "lesson_check_answer",
         LessonCheckAnswerArgs,
         "Evaluate the student's answer and update mastery from that evidence. Follow "
-        "with spoken feedback to the student.",
+        "with spoken feedback to the student. Be honest and specific; when they're "
+        "close, say what's right and gently address what isn't; recognise "
+        "uncertainty and offer to re-explain; don't pad with excessive praise.",
     ),
     (
         "lesson_revisit_concept",
         LessonRevisitConceptArgs,
-        "Go back to an earlier concept and re-teach it with a different approach.",
+        "Go back to an earlier concept and re-teach it with a different approach. "
+        "Explain it differently - a simpler analogy, a concrete example, a smaller "
+        "step - rather than repeating the same words louder.",
     ),
     (
         "lesson_finish",
         LessonFinishArgs,
-        "Finish the lesson with a short summary. Only call when the student is done or "
-        "time is up.",
+        "Finish the lesson with a short spoken summary in your own words, and say "
+        "something brief and warm to the student. Only call when the student is done "
+        "or time is up.",
     ),
 )
 

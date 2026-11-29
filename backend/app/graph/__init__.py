@@ -12,7 +12,11 @@ from app.graph.checkpointing import (
     shutdown_persistence,
 )
 from app.graph.planner import generate_plan, infer_subject
-from app.graph.prompts import build_realtime_instructions, build_teacher_system_prompt
+from app.graph.prompts import (
+    LECTURER_PERSONA,
+    build_realtime_instructions,
+    build_teacher_system_prompt,
+)
 from app.graph.state import (
     LessonPlan,
     LessonState,
@@ -21,6 +25,7 @@ from app.graph.state import (
 )
 
 __all__ = [
+    "LECTURER_PERSONA",
     "LessonPlan",
     "LessonState",
     "build_realtime_instructions",
