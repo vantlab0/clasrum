@@ -631,7 +631,7 @@ class _HomeScreenState extends State<HomeScreen> {
               const Spacer(),
               _StartButton(
                 loading: _creating,
-                onPressed: _creating ? null : _createLesson,
+                onPressed: _creating ? null : _showConfigSheet,
               ),
             ],
           ),

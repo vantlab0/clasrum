@@ -270,6 +270,7 @@ async def generate_flashcards(
         payload.topic,
         payload.subject,
         payload.class_level,
+        payload.card_count,
     )
     cards = await repositories.list_flashcards_in_set(db, flashcard_set.id)
     return set_to_summary(flashcard_set, flashcard_count=len(cards))

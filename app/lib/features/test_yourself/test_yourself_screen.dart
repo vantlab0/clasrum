@@ -68,7 +68,6 @@ class QuizQuestion {
 
 class _TestYourselfScreenState extends State<TestYourselfScreen> {
   static const List<int> _questionOptions = <int>[5, 10, 15, 20];
-  static const List<int> _durationOptions = <int>[5, 10, 15, 20];
 
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
@@ -292,37 +291,6 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     return '${minutes.toString().padLeft(2, '0')}:${remainder.toString().padLeft(2, '0')}';
   }
 
-  Widget _questionCountSelector() {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        const Text(
-          'QUESTIONS',
-          style: TextStyle(
-            color: AppColors.mediumGraphite,
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            letterSpacing: 0.9,
-          ),
-        ),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: <Widget>[
-            for (final count in _questionOptions)
-              _CountChoice(
-                label: '$count',
-                selected: count == _questionCount,
-                enabled: !_isGenerating,
-                onTap: () => setState(() => _questionCount = count),
-              ),
-          ],
-        ),
-      ],
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     if (_isGenerating) {
@@ -368,13 +336,11 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
             topicController: _topicController,
             descriptionController: _descriptionController,
             onGenerateDescription: _generateDescription,
-            duration: _durationMinutes,
-            durationOptions: _durationOptions,
-            onDurationChanged: (value) => setState(() {
-              _durationMinutes = value;
-              _remainingSeconds = value * 60;
-            }),
-            extraContent: _questionCountSelector(),
+            choiceLabel: 'QUESTIONS',
+            choiceOptions: _questionOptions,
+            selectedChoice: _questionCount,
+            choiceFormatter: (value) => '$value questions',
+            onChoiceChanged: (value) => setState(() => _questionCount = value),
             actionLabel: 'Start Test',
             actionIcon: PwonyIconKind.startLearning,
             actionError: _error,
@@ -558,56 +524,6 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
             ),
           ),
         ],
-      ),
-    );
-  }
-}
-
-class _CountChoice extends StatelessWidget {
-  const _CountChoice({
-    required this.label,
-    required this.selected,
-    required this.enabled,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool selected;
-  final bool enabled;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      enabled: enabled,
-      label: 'Questions: $label',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: enabled ? onTap : null,
-          borderRadius: BorderRadius.circular(AppRadius.capsule),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            decoration: BoxDecoration(
-              color: selected ? AppColors.primary : AppColors.softWhite,
-              borderRadius: BorderRadius.circular(AppRadius.capsule),
-              border: Border.all(
-                color: selected ? AppColors.primary : AppColors.silver,
-              ),
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: selected ? AppColors.pureWhite : AppColors.primary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ),
       ),
     );
   }

@@ -73,6 +73,7 @@ async def run_flashcard_generation(
     topic: str,
     subject: str | None,
     class_level: str | None,
+    card_count: int = 10,
 ) -> None:
     """Background task: generate flashcards for ``flashcard_set_id`` and persist.
 
@@ -101,7 +102,7 @@ async def run_flashcard_generation(
                 context = await _build_context(db, lesson)
                 result = await generate(
                     context, settings, topic=topic, subject=subject,
-                    class_level=class_level,
+                    class_level=class_level, card_count=card_count,
                 )
             except Exception as exc:  # noqa: BLE001 - persisted failure path
                 logger.warning(

@@ -318,6 +318,7 @@ class CreateFlashcardSetRequest(WireModel):
     subject: str | None = Field(default=None, max_length=120)
     class_level: str | None = Field(default=None, max_length=32)
     description: str | None = Field(default=None, max_length=2000)
+    card_count: int = Field(default=10, ge=1, le=50)
 
     @field_validator("description")
     @classmethod

@@ -86,6 +86,7 @@ class FlashcardService {
     String? subject,
     String? classLevel,
     String? description,
+    int cardCount = 10,
   }) async {
     final response = await _http.post(
       config.apiUri('/lessons/$lessonId/flashcards/generate'),
@@ -98,6 +99,7 @@ class FlashcardService {
           'class_level': classLevel.trim(),
         if (description != null && description.trim().isNotEmpty)
           'description': description.trim(),
+        'card_count': cardCount,
       }),
     );
     final body = _decodeObject(response);

@@ -63,6 +63,28 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('inline Start opens lesson setup with the typed topic',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = AppStorage(await SharedPreferences.getInstance());
+    await tester.pumpWidget(_app(storage));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(find.byType(TextField).first, 'Quantum Mechanics');
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lesson setup'), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byType(BottomSheet),
+        matching: find.text('Quantum Mechanics'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('home fits a narrow viewport without overflow', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;

@@ -42,7 +42,7 @@ class FlashcardsScreen extends StatefulWidget {
 class _FlashcardsScreenState extends State<FlashcardsScreen> {
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
-  late int _duration;
+  late int _cardCount;
   bool _isGenerating = false;
   String? _error;
   String? _subject;
@@ -63,8 +63,7 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
     _classLevel =
         widget.initialClassLevel ?? widget.storage.defaultLearningLevel;
     _lessonId = widget.initialLessonId;
-    final saved = widget.storage.defaultDurationMinutes;
-    _duration = (saved != null && saved >= 15 && saved <= 60) ? saved : 30;
+    _cardCount = 10;
   }
 
   @override
@@ -116,7 +115,7 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
     final String created = await service.createLesson(
       topic: topic,
       learningLevel: _classLevel ?? 'high_school',
-      durationMinutes: _duration,
+      durationMinutes: widget.storage.defaultDurationMinutes ?? 30,
       subject: _subject,
       description: description,
     );
@@ -151,6 +150,7 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
         subject: _subject,
         classLevel: _classLevel,
         description: description,
+        cardCount: _cardCount,
       );
       if (!mounted) return;
       // Close the entry sheet before pushing the existing study screen so the
@@ -203,9 +203,11 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
             topicController: _topicController,
             descriptionController: _descriptionController,
             onGenerateDescription: _generateDescription,
-            duration: _duration,
-            durationOptions: const <int>[15, 30, 45, 60],
-            onDurationChanged: (value) => setState(() => _duration = value),
+            choiceLabel: 'CARDS',
+            choiceOptions: const <int>[5, 10, 15, 20, 30],
+            selectedChoice: _cardCount,
+            choiceFormatter: (value) => '$value cards',
+            onChoiceChanged: (value) => setState(() => _cardCount = value),
             actionLabel: 'Generate Flashcards',
             actionIcon: PwonyIconKind.flashcard,
             actionError: _error,

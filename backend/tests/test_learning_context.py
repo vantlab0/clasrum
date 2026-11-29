@@ -61,6 +61,7 @@ async def test_flashcard_generation_accepts_description(
         json={
             "topic": "Cell biology",
             "description": "Emphasise the difference between mitosis and meiosis.",
+            "card_count": 12,
         },
         headers=auth_headers(seeded_student),
     )

@@ -121,7 +121,7 @@ void main() {
       findsOneWidget,
     );
     expect(find.text('TOPIC'), findsOneWidget);
-    expect(find.text('DURATION'), findsOneWidget);
+    expect(find.text('CARDS'), findsOneWidget);
     expect(find.text('LEARNING CONTEXT'), findsOneWidget);
     expect(find.text('Generate Flashcards'), findsOneWidget);
     expect(_semantics('Generate learning description with AI'), findsOneWidget);

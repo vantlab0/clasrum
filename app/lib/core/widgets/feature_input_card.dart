@@ -9,7 +9,8 @@ import 'pwony_icons.dart';
 /// Shared input card for AI entry points (Flashcards, Test Yourself).
 ///
 /// It mirrors the Home lesson card: white frosted glass, silver hairlines,
-/// slate-navy accents, capsule duration choices and a single primary action.
+/// slate-navy accents, capsule numeric choices (cards/questions/duration) and a
+/// single primary action.
 /// The AI wand uses the same backend helper as Home lesson setup.
 class FeatureInputCard extends StatefulWidget {
   const FeatureInputCard({
@@ -21,9 +22,11 @@ class FeatureInputCard extends StatefulWidget {
     required this.actionIcon,
     required this.onAction,
     this.onDescriptionChanged,
-    this.duration,
-    this.durationOptions = const <int>[],
-    this.onDurationChanged,
+    this.choiceLabel = 'DURATION',
+    this.choiceOptions = const <int>[],
+    this.selectedChoice,
+    this.onChoiceChanged,
+    this.choiceFormatter,
     this.extraContent,
     this.actionError,
     this.loading = false,
@@ -39,11 +42,14 @@ class FeatureInputCard extends StatefulWidget {
   final String actionLabel;
   final PwonyIconKind actionIcon;
   final Future<void> Function() onAction;
-  final int? duration;
-  final List<int> durationOptions;
-  final ValueChanged<int>? onDurationChanged;
+  /// Generic numeric selector: cards, questions or any other count.
+  final String choiceLabel;
+  final List<int> choiceOptions;
+  final int? selectedChoice;
+  final ValueChanged<int>? onChoiceChanged;
+  final String Function(int)? choiceFormatter;
 
-  /// Optional controls (e.g. question count) placed below the duration row.
+  /// Optional controls placed below the numeric selector row.
   final Widget? extraContent;
   final String? actionError;
   final bool loading;
@@ -154,22 +160,24 @@ class _FeatureInputCardState extends State<FeatureInputCard> {
               radius: AppRadius.md,
             ),
           ),
-          if (widget.durationOptions.isNotEmpty &&
-              widget.duration != null &&
-              widget.onDurationChanged != null) ...<Widget>[
+          if (widget.choiceOptions.isNotEmpty &&
+              widget.selectedChoice != null &&
+              widget.onChoiceChanged != null) ...<Widget>[
             const SizedBox(height: 20),
-            _label('DURATION'),
+            _label(widget.choiceLabel),
             const SizedBox(height: 10),
             Wrap(
               spacing: 10,
               runSpacing: 10,
               children: <Widget>[
-                for (final value in widget.durationOptions)
+                for (final value in widget.choiceOptions)
                   _ChoicePill(
-                    label: durationLabel(value),
-                    selected: value == widget.duration,
+                    label: widget.choiceFormatter?.call(value) ??
+                        durationLabel(value),
+                    semanticsLabel: '${widget.choiceLabel}: $value',
+                    selected: value == widget.selectedChoice,
                     enabled: !_busy,
-                    onTap: () => widget.onDurationChanged!(value),
+                    onTap: () => widget.onChoiceChanged!(value),
                   ),
               ],
             ),
@@ -334,12 +342,14 @@ class _FeatureInputCardState extends State<FeatureInputCard> {
 class _ChoicePill extends StatelessWidget {
   const _ChoicePill({
     required this.label,
+    required this.semanticsLabel,
     required this.selected,
     required this.enabled,
     required this.onTap,
   });
 
   final String label;
+  final String semanticsLabel;
   final bool selected;
   final bool enabled;
   final VoidCallback onTap;
@@ -350,7 +360,7 @@ class _ChoicePill extends StatelessWidget {
       button: true,
       selected: selected,
       enabled: enabled,
-      label: label,
+      label: semanticsLabel,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
