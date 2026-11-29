@@ -50,6 +50,7 @@ from app.db.session import session_scope
 from app.graph import service as graph_service
 from app.graph.prompts import (
     LECTURER_PERSONA,
+    build_pedagogy_section,
     safe_display_name,
     student_name_line,
 )
@@ -3311,8 +3312,22 @@ def _teacher_instructions(
     concepts = plan.get("concepts", []) if isinstance(plan, Mapping) else []
     concept_list = ", ".join(str(c.get("title", "")) for c in concepts) if concepts else "the lesson concepts"
     persona = LECTURER_PERSONA + student_name_line(student_display_name)
+    # One shared pedagogy renderer for every instruction entry point. It reads
+    # only the existing plan/teaching state; no second engine or state keys.
+    pedagogy = (
+        build_pedagogy_section(
+            topic=topic,
+            plan=plan,
+            teaching_state=detail.get("teaching_state"),
+            student_memory=detail.get("student_memory"),
+            remaining_minutes=int(detail.get("remaining_seconds") or 0) // 60,
+            duration_minutes=int(detail.get("duration_minutes") or 0) or None,
+            learning_level=level,
+        )
+        + "\n\n"
+    )
     return (
-        persona + "\n\n"
+        persona + "\n\n" + pedagogy +
         f"You speak out loud while writing on a shared blackboard. "
         f"You are teaching one student, '{topic}' ({subject}) at {level} "
         f"level. The student-level hint is only a starting point: never assume "

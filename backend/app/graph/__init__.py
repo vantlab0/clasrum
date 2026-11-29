@@ -11,9 +11,17 @@ from app.graph.checkpointing import (
     lesson_persistence,
     shutdown_persistence,
 )
-from app.graph.planner import generate_plan, infer_subject
+from app.graph.planner import (
+    TEACHING_STAGES,
+    generate_plan,
+    infer_subject,
+    pedagogy_for_lesson,
+    stages_for_concept,
+)
 from app.graph.prompts import (
+    ADAPTIVE_TEACHING_CYCLE,
     LECTURER_PERSONA,
+    build_pedagogy_section,
     build_realtime_instructions,
     build_teacher_system_prompt,
 )
@@ -25,9 +33,12 @@ from app.graph.state import (
 )
 
 __all__ = [
+    "ADAPTIVE_TEACHING_CYCLE",
     "LECTURER_PERSONA",
     "LessonPlan",
     "LessonState",
+    "TEACHING_STAGES",
+    "build_pedagogy_section",
     "build_realtime_instructions",
     "build_teacher_system_prompt",
     "configured_kind",
@@ -36,6 +47,8 @@ __all__ = [
     "init_persistence",
     "lesson_persistence",
     "normalize_state",
+    "pedagogy_for_lesson",
     "shutdown_persistence",
+    "stages_for_concept",
     "teaching_state",
 ]

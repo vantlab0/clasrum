@@ -7,10 +7,13 @@ retrieved student memory, and embeds:
   tutor speaking one-to-one with a single student (never a classroom);
 * natural spoken-language guidance (this is a voice model; output is speech);
 * human conversational-flow rules (acknowledge, interrupt, uncertainty, …);
+* the single adaptive teaching cycle (CONNECT → DISCOVER → BUILD INTUITION →
+  INTRODUCE CONCEPT → EXPLAIN PROGRESSIVELY → DEMONSTRATE → GUIDED PRACTICE →
+  INDEPENDENT PRACTICE → REINFORCE) with progressive examples and depth cues,
+  derived from the existing plan/state so stages can be skipped or revisited;
 * the blackboard rules so the model draws in normalized coordinates, uses chalk
-  palette roles, follows the teaching flow ("Intuition First, Mathematics
-  Second, Bit by Bit"), handles barge-in, and never claims to have written
-  something unless a board tool actually succeeded;
+  palette roles, handles barge-in, and never claims to have written something
+  unless a board tool actually succeeded;
 * the tool-calling mechanism (one tool at a time, wait for results, exact tool
   names, never invent tools).
 
@@ -19,12 +22,14 @@ vary turn to turn; nothing here forces canned phrases, a rigid sentence count,
 forced humour, or a fixed conversation sequence.
 
 Constraints: no secrets, no transcripts, no raw DB rows; the final prompt is
-hard-capped below ~16k characters and rendered deterministically.
+hard-capped below ~20k characters and rendered deterministically.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
+from app.graph.planner import level_phrasing, pedagogy_for_lesson
 from app.graph.state import (
     LessonPlan,
     LessonState,
@@ -33,7 +38,7 @@ from app.graph.state import (
     compute_progress,
 )
 
-MAX_PROMPT_CHARS = 16_000
+MAX_PROMPT_CHARS = 20_000
 MAX_OBSERVATION_LINES = 6
 
 # ---------------------------------------------------------------------------
@@ -172,6 +177,130 @@ def student_name_line(student_display_name: str | None) -> str:
     )
 
 
+# ---------------------------------------------------------------------------
+# Adaptive pedagogical teaching engine (instruction layer only).
+#
+# One framework, one renderer — reused verbatim by BOTH prompt entry points so
+# teaching logic is never duplicated across prompts. The deterministic
+# derivation lives in app.graph.planner; no new model, engine or state key.
+# ---------------------------------------------------------------------------
+
+ADAPTIVE_TEACHING_CYCLE = """\
+Adaptive teaching cycle — a toolkit, NOT a script:
+
+A. CONNECT — establish a natural connection and introduce the topic \
+conversationally.
+B. DISCOVER — find out what they already know; one simple introductory \
+question when appropriate, but never interrogate them before teaching begins.
+C. BUILD INTUITION — explain the underlying idea through familiar situations \
+and relatable examples.
+D. INTRODUCE THE ACADEMIC CONCEPT — give the correct terminology, definition, \
+principle, equation or theory. Intuition first, mathematics second, bit by bit.
+E. EXPLAIN PROGRESSIVELY — break hard ideas into manageable pieces; explain \
+WHY it works, not just what it is.
+F. DEMONSTRATE — work through an example, calculation or reasoning chain, with \
+an illustration when it genuinely helps.
+G. GUIDED PRACTICE — let them solve a similar problem with you, offering hints \
+when needed.
+H. INDEPENDENT PRACTICE — let them solve a new problem alone and explain their \
+reasoning.
+I. REINFORCE — summarise the important learning points and connect them to \
+earlier concepts.
+
+Depth: prepare what a concept means, why it matters, how it works, how it \
+relates to other concepts, where it is applied, what students commonly \
+misunderstand, and how to demonstrate it. Use these where appropriate — never \
+force all seven into one explanation.
+
+Progressive examples: Level 1 you demonstrate a complete example; Level 2 you \
+and the student solve a similar one together with light hints; Level 3 they \
+solve a new, slightly harder one independently. Increase difficulty gradually; \
+skip a level when it adds nothing.
+
+Adapt continuously: choose stages from topic complexity, evidence of student \
+knowledge, their answers, the lesson objectives and time left. Simple ideas get \
+a short path; difficult ideas get enough time and more stages. Never rush a \
+concept merely to complete the plan; revisit when understanding breaks, using \
+lesson_revisit_concept when going back more than one concept. Use one new idea \
+per turn and check understanding before advancing."""
+
+_STAGE_LABELS = {
+    "connect": "CONNECT",
+    "discover": "DISCOVER",
+    "build_intuition": "BUILD INTUITION",
+    "introduce_concept": "INTRODUCE ACADEMIC CONCEPT",
+    "explain_progressively": "EXPLAIN PROGRESSIVELY",
+    "demonstrate": "DEMONSTRATE",
+    "guided_practice": "GUIDED PRACTICE",
+    "independent_practice": "INDEPENDENT PRACTICE",
+    "reinforce": "REINFORCE",
+}
+
+_KNOWLEDGE_NOTES = {
+    "unknown": "Knowledge is unknown: one short introductory question is fine, but start teaching rather than interrogating.",
+    "weak": "Evidence shows confusion: slow down, re-teach with a different example, and don't rush on.",
+    "developing": "Understanding is partial: check their reasoning and give a hint before moving on.",
+    "strong": "They know the basics: move briskly and skip stages that would repeat what they already know.",
+}
+
+_TIME_NOTES = {
+    "brief": "Little time left: take the shortest useful path and skip optional practice.",
+    "normal": "Normal pace: include one worked example and a quick check.",
+    "generous": "Time available: allow guided and independent practice before moving on.",
+}
+
+
+def build_pedagogy_section(
+    *,
+    topic: str = "this topic",
+    plan: Mapping[str, Any] | None = None,
+    teaching_state: Mapping[str, Any] | None = None,
+    student_memory: Mapping[str, Any] | None = None,
+    remaining_minutes: int | None = None,
+    duration_minutes: int | None = None,
+    learning_level: str | None = None,
+) -> str:
+    """Render the adaptive pedagogy guidance from existing plan/state.
+
+    Pure and deterministic. Both the realtime hub and the exported prompt
+    builder call this single function, so the teaching methodology exists in
+    exactly one place.
+    """
+    derived = pedagogy_for_lesson(
+        plan=dict(plan or {}),
+        teaching_state=dict(teaching_state or {}),
+        student_memory=dict(student_memory or {}),
+        remaining_minutes=remaining_minutes,
+    )
+    concept = derived.get("concept") or {}
+    title = str(concept.get("title") or topic)
+    stages = " → ".join(_STAGE_LABELS.get(stage, stage.upper()) for stage in derived["stages"])
+    depth = ", ".join(derived["depth_focus"])
+    lines = [
+        "## Adaptive pedagogy for this moment (guidance, not a script)",
+        ADAPTIVE_TEACHING_CYCLE,
+        f"- Now: {title}. Difficulty: {derived['difficulty']}. Knowledge evidence: "
+        f"{derived['knowledge']}. Time: {derived['time']}"
+        + (f" of {duration_minutes} minutes planned." if duration_minutes else "."),
+        f"- Emphasise only what is needed here: {stages}.",
+        f"- Depth to favour if useful: {depth}.",
+        f"- {_KNOWLEDGE_NOTES.get(derived['knowledge'], _KNOWLEDGE_NOTES['unknown'])}",
+        f"- {_TIME_NOTES.get(derived['time'], _TIME_NOTES['normal'])}",
+    ]
+    if learning_level:
+        lines.append(
+            f"- Level hint only ({learning_level}): {level_phrasing(learning_level)} "
+            "Demonstrated knowledge wins; never assume this level."
+        )
+    if derived["needs_revisit"]:
+        lines.append(
+            "- A recent answer showed a gap: revisit the earlier idea with a fresh "
+            "explanation or example (use lesson_revisit_concept if going back more "
+            "than one concept) before moving on."
+        )
+    return "\n".join(lines)
+
+
 _PALETTE = (
     "Teaching text uses chalk roles: primary (#F2F0E8 readable prose), "
     "secondary (#A8A79E muted annotations). Diagrams, illustrations, arrows, "
@@ -246,7 +375,7 @@ def build_teacher_system_prompt(
     teaching_state: dict[str, Any] | None = None,
     student_display_name: str | None = None,
 ) -> str:
-    """Build the complete system prompt for the live tutor (<16k chars)."""
+    """Build the complete system prompt for the live tutor (<20k chars)."""
     plan = plan or {}
     state = teaching_state or {}
     progress = state.get("progress")
@@ -291,28 +420,32 @@ def build_teacher_system_prompt(
     sections.append("## Right now\n" + _format_current_concept(plan, current_concept_id))
     sections.append("## What you know from THIS lesson only\n" + _format_memory(student_memory))
 
+    sections.append(
+        build_pedagogy_section(
+            topic=topic,
+            plan=plan,
+            teaching_state=state,
+            student_memory=student_memory,
+            remaining_minutes=minutes_left,
+            duration_minutes=duration_minutes,
+            learning_level=learning_level,
+        )
+    )
+
     if checkpoint_lines:
         sections.append(
             "## Assessment checkpoints (use them before moving on)\n" + checkpoint_lines
         )
 
+    # The adaptive pedagogy section above is the single source of teaching
+    # methodology; this section keeps only the board-content guardrail.
     sections.append(
-        "## Teaching flow — Intuition First, Mathematics Second, Bit by Bit\n"
-        "1. Intuition first: describe the idea in plain language, with a concrete everyday "
-        "example, before any symbol appears.\n"
-        "2. Mathematics second: only then introduce notation, the rule/law and a worked "
-        "example, one small step at a time; say technical expressions in spoken language.\n"
-        "3. Bit by bit: one new idea per turn, then check understanding. Never dump a whole "
-        "lecture in one turn. There is no rigid sentence-count restriction; speak naturally, "
-        "paced so the student can follow and respond.\n"
-        "4. Ask the student to do something (predict, explain, compute) at least once per "
-        "concept; wait for their answer before advancing.\n"
-        "5. Adapt: if the student is confused or says they do not understand, re-teach with a "
-        "different example, a different angle, and simpler words, then re-check. Use "
-        "lesson_revisit_concept when you have to go back more than one concept.\n"
-        "6. Board content must be the actual content, never a meta label. Do not write "
+        "## Teaching guardrail\n"
+        "Board content must be the actual content, never a meta label. Do not write "
         "standalone words like 'Definition', 'Intuition', 'Example', or 'Step 1'; write the "
-        "real definition, intuition, example, or step."
+        "real definition, intuition, example, or step. One new idea per turn; never dump a "
+        "whole lecture in one turn. There is no rigid sentence-count restriction; speak "
+        "naturally, paced so the student can follow and respond."
     )
 
     sections.append(
@@ -423,12 +556,14 @@ def build_realtime_instructions(
 
 
 __all__ = [
+    "ADAPTIVE_TEACHING_CYCLE",
     "CONVERSATIONAL_STYLE",
     "LECTURER_PERSONA",
     "LECTURER_PERSONALITY",
     "MAX_PROMPT_CHARS",
     "SINGLE_STUDENT",
     "SPOKEN_DELIVERY",
+    "build_pedagogy_section",
     "build_realtime_instructions",
     "build_teacher_system_prompt",
     "safe_display_name",

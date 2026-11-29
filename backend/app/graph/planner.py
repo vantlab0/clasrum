@@ -31,8 +31,63 @@ from app.graph.state import (
     PlanConcept,
     StudentMemory,
     TimingBudget,
+    clamp,
 )
 from app.db.constants import ConceptStatus
+
+# ---------------------------------------------------------------------------
+# Pedagogical cycle (single source of truth shared with the prompt builders).
+#
+# This is guidance for the realtime lecturer, NOT a second lesson engine: it
+# derives which stages deserve emphasis from the existing plan and teaching
+# state. The LangGraph state machine, actions and DB schema are untouched.
+# ---------------------------------------------------------------------------
+
+STAGE_CONNECT = "connect"
+STAGE_DISCOVER = "discover"
+STAGE_BUILD_INTUITION = "build_intuition"
+STAGE_INTRODUCE_CONCEPT = "introduce_concept"
+STAGE_EXPLAIN_PROGRESSIVELY = "explain_progressively"
+STAGE_DEMONSTRATE = "demonstrate"
+STAGE_GUIDED_PRACTICE = "guided_practice"
+STAGE_INDEPENDENT_PRACTICE = "independent_practice"
+STAGE_REINFORCE = "reinforce"
+
+#: The nine teaching moves, in their natural pedagogical order.
+TEACHING_STAGES: tuple[str, ...] = (
+    STAGE_CONNECT,
+    STAGE_DISCOVER,
+    STAGE_BUILD_INTUITION,
+    STAGE_INTRODUCE_CONCEPT,
+    STAGE_EXPLAIN_PROGRESSIVELY,
+    STAGE_DEMONSTRATE,
+    STAGE_GUIDED_PRACTICE,
+    STAGE_INDEPENDENT_PRACTICE,
+    STAGE_REINFORCE,
+)
+
+#: Difficulty of the deterministic plan's concept kinds.
+_CONCEPT_DIFFICULTY: dict[str, str] = {
+    "warmup": "simple",
+    "intuition": "simple",
+    "definition": "moderate",
+    "core": "challenging",
+    "example": "moderate",
+    "practice": "challenging",
+    "pitfalls": "challenging",
+    "extend": "challenging",
+}
+
+_KNOWLEDGE_STRONG = "strong"
+_KNOWLEDGE_DEVELOPING = "developing"
+_KNOWLEDGE_WEAK = "weak"
+_KNOWLEDGE_UNKNOWN = "unknown"
+KNOWLEDGE_LEVELS = (_KNOWLEDGE_UNKNOWN, _KNOWLEDGE_WEAK, _KNOWLEDGE_DEVELOPING, _KNOWLEDGE_STRONG)
+
+_TIME_BRIEF = "brief"
+_TIME_NORMAL = "normal"
+_TIME_GENEROUS = "generous"
+TIME_BANDS = (_TIME_BRIEF, _TIME_NORMAL, _TIME_GENEROUS)
 
 # ---------------------------------------------------------------------------
 # subject inference
@@ -375,12 +430,221 @@ def plan_is_usable(plan: LessonPlan | dict[str, Any] | None) -> bool:
     return any(isinstance(concept, dict) and concept.get("id") and concept.get("title") for concept in concepts)
 
 
+# ---------------------------------------------------------------------------
+# Adaptive pedagogy derivation (pure; no new state keys or actions).
+# ---------------------------------------------------------------------------
+
+
+def concept_kind(concept: dict[str, Any] | None) -> str:
+    """Recover the deterministic arc kind from a concept's id or title."""
+    if not isinstance(concept, dict):
+        return "core"
+    concept_id = str(concept.get("id") or "")
+    if "_" in concept_id:
+        candidate = concept_id.rsplit("_", 1)[-1]
+        if candidate in _CONCEPT_DIFFICULTY:
+            return candidate
+    title = str(concept.get("title") or "").lower()
+    # Legacy concepts may only have a human title. Look for the arc kind as a
+    # whole word anywhere in it ("Worked example: fractions" -> example).
+    words = re.findall(r"[a-z]+", title)
+    for kind in sorted(_CONCEPT_DIFFICULTY, key=len, reverse=True):
+        if kind in words:
+            return kind
+    return ""
+
+
+def concept_difficulty(concept: dict[str, Any] | None) -> str:
+    """simple | moderate | challenging, from the existing plan concept."""
+    return _CONCEPT_DIFFICULTY.get(concept_kind(concept), "moderate")
+
+
+#: Which of the seven depth dimensions matter most for each plan concept kind.
+_DEPTH_BY_KIND: dict[str, tuple[str, ...]] = {
+    "warmup": ("meaning", "links to prior concepts"),
+    "intuition": ("meaning", "why it matters", "everyday example"),
+    "definition": ("meaning", "notation", "common misunderstandings"),
+    "core": ("how it works", "why it works", "links to prior concepts"),
+    "example": ("how to demonstrate it", "where it is applied"),
+    "practice": ("where it is applied", "how to demonstrate it"),
+    "pitfalls": ("common misunderstandings", "how to demonstrate it"),
+    "extend": ("links to other concepts", "where it is applied"),
+}
+
+
+def depth_focus_for(concept: dict[str, Any] | None) -> tuple[str, ...]:
+    """Depth dimensions worth emphasising for this concept (never all forced)."""
+    return _DEPTH_BY_KIND.get(concept_kind(concept), ("how it works", "where it is applied"))
+
+
+def knowledge_level_from(
+    state: dict[str, Any] | None = None,
+    memory: dict[str, Any] | None = None,
+) -> str:
+    """Infer lesson-local knowledge from evidence already in teaching state.
+
+    Never reads student-wide history. With no evidence the level is
+    ``unknown`` so the tutor DISCOVERs before assuming anything.
+    """
+    state = state if isinstance(state, dict) else {}
+    memory = memory if isinstance(memory, dict) else {}
+    results = [item for item in (state.get("assessment_results") or []) if isinstance(item, dict)]
+    observations = [
+        str(item.get("observation") or "")
+        for item in (memory.get("observations") or [])
+        if isinstance(item, dict)
+    ]
+    if not results and not observations:
+        return _KNOWLEDGE_UNKNOWN
+
+    score = clamp(state.get("understanding_score") or 0.0)
+    recent = results[-3:]
+    correct = sum(1 for item in recent if bool(item.get("correct")))
+    weak_words = ("struggl", "confus", "does not understand", "didn't understand", "mistake", "not sure")
+    if any(word in text.lower() for text in observations for word in weak_words):
+        return _KNOWLEDGE_WEAK
+    if score >= 0.75 or (len(recent) >= 2 and correct == len(recent)):
+        return _KNOWLEDGE_STRONG
+    if score <= 0.34 or (recent and not bool(recent[-1].get("correct")) and correct == 0):
+        return _KNOWLEDGE_WEAK
+    return _KNOWLEDGE_DEVELOPING
+
+
+def time_band_for(remaining_minutes: int | None, concept: dict[str, Any] | None = None) -> str:
+    """brief | normal | generous, from remaining time or concept estimate."""
+    if remaining_minutes is not None:
+        minutes = int(remaining_minutes)
+    elif isinstance(concept, dict):
+        try:
+            minutes = int(concept.get("estimated_minutes") or 5)
+        except (TypeError, ValueError):
+            minutes = 5
+    else:
+        minutes = 5
+    if minutes <= 5:
+        return _TIME_BRIEF
+    if minutes <= 25:
+        return _TIME_NORMAL
+    return _TIME_GENEROUS
+
+
+def stages_for_concept(
+    concept: dict[str, Any] | None,
+    *,
+    knowledge: str = _KNOWLEDGE_UNKNOWN,
+    time: str = _TIME_NORMAL,
+    is_first: bool = False,
+) -> tuple[str, ...]:
+    """Which cycle stages deserve emphasis for this concept.
+
+    Adaptive by design: simple ideas and short lessons skip stages; difficult
+    ideas and weak/uncertain knowledge receive the full teaching path. The
+    returned stages are guidance for speech, not a state-machine transition.
+    """
+    if knowledge not in KNOWLEDGE_LEVELS:
+        knowledge = _KNOWLEDGE_UNKNOWN
+    if time not in TIME_BANDS:
+        time = _TIME_NORMAL
+    difficulty = concept_difficulty(concept)
+    known_basics = knowledge == _KNOWLEDGE_STRONG
+
+    stages: list[str] = []
+    # CONNECT / DISCOVER belong at the start, or whenever evidence is missing.
+    if knowledge in {_KNOWLEDGE_UNKNOWN, _KNOWLEDGE_WEAK} or (
+        is_first and knowledge != _KNOWLEDGE_STRONG
+    ):
+        stages.append(STAGE_CONNECT)
+        stages.append(STAGE_DISCOVER)
+    if difficulty == "challenging" or not known_basics:
+        stages.append(STAGE_BUILD_INTUITION)
+    stages.append(STAGE_INTRODUCE_CONCEPT)
+    if difficulty != "simple" or not known_basics:
+        stages.append(STAGE_EXPLAIN_PROGRESSIVELY)
+    if difficulty in {"moderate", "challenging"} or knowledge == _KNOWLEDGE_WEAK:
+        stages.append(STAGE_DEMONSTRATE)
+    if difficulty in {"moderate", "challenging"} and time != _TIME_BRIEF and not known_basics:
+        stages.append(STAGE_GUIDED_PRACTICE)
+    if (
+        difficulty == "challenging" and time != _TIME_BRIEF
+    ) or (difficulty == "moderate" and time == _TIME_GENEROUS):
+        stages.append(STAGE_INDEPENDENT_PRACTICE)
+    stages.append(STAGE_REINFORCE)
+    return tuple(stage for stage in TEACHING_STAGES if stage in stages)
+
+
+def level_phrasing(learning_level: str) -> str:
+    """Public, pure phrasing hint for a configured learning level."""
+    return _level_phrasing(learning_level)
+
+
+def pedagogy_for_lesson(
+    *,
+    plan: dict[str, Any] | None = None,
+    teaching_state: dict[str, Any] | None = None,
+    student_memory: dict[str, Any] | None = None,
+    remaining_minutes: int | None = None,
+) -> dict[str, Any]:
+    """Derive teaching emphasis from the *existing* plan + state (pure)."""
+    plan = plan if isinstance(plan, dict) else {}
+    teaching_state = teaching_state if isinstance(teaching_state, dict) else {}
+    concepts = [item for item in (plan.get("concepts") or []) if isinstance(item, dict)]
+    current_id = teaching_state.get("current_concept") or teaching_state.get("current_concept_id")
+    concept = next((item for item in concepts if item.get("id") == current_id), None)
+    if concept is None:
+        concept = next(
+            (item for item in concepts if item.get("status") == ConceptStatus.IN_PROGRESS), None
+        )
+    if concept is None:
+        concept = first_actionable_concept(plan)
+
+    knowledge = knowledge_level_from(teaching_state, student_memory)
+    band = time_band_for(remaining_minutes, concept)
+    first = bool(concepts) and (
+        current_id is None or str(current_id) == str(concepts[0].get("id"))
+    )
+    results = [item for item in (teaching_state.get("assessment_results") or []) if isinstance(item, dict)]
+    latest = results[-1] if results else {}
+    needs_revisit = (
+        str(teaching_state.get("recommended_action") or "") in {"reteach_concept", "review"}
+        or bool(latest) and latest.get("correct") is False
+    )
+    return {
+        "concept": dict(concept) if isinstance(concept, dict) else None,
+        "difficulty": concept_difficulty(concept),
+        "knowledge": knowledge,
+        "time": band,
+        "stages": list(stages_for_concept(concept, knowledge=knowledge, time=band, is_first=first)),
+        "depth_focus": list(depth_focus_for(concept)),
+        "needs_revisit": bool(needs_revisit),
+    }
+
+
 __all__ = [
+    "KNOWLEDGE_LEVELS",
+    "STAGE_BUILD_INTUITION",
+    "STAGE_CONNECT",
+    "STAGE_DEMONSTRATE",
+    "STAGE_DISCOVER",
+    "STAGE_EXPLAIN_PROGRESSIVELY",
+    "STAGE_GUIDED_PRACTICE",
+    "STAGE_INDEPENDENT_PRACTICE",
+    "STAGE_INTRODUCE_CONCEPT",
+    "STAGE_REINFORCE",
     "SUBJECTS",
+    "TEACHING_STAGES",
+    "TIME_BANDS",
     "concept_count_for",
+    "concept_difficulty",
+    "concept_kind",
+    "depth_focus_for",
     "first_actionable_concept",
     "generate_plan",
     "infer_subject",
+    "knowledge_level_from",
+    "level_phrasing",
+    "pedagogy_for_lesson",
     "plan_is_usable",
     "plan_objectives_from_concepts",
+    "stages_for_concept",
+    "time_band_for",
 ]
