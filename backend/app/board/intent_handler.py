@@ -66,6 +66,23 @@ MODEL_TIMEOUT_SECONDS = 90.0
 #: Validation-failure retries per intent (bounded: never loops on bad output).
 MAX_VALIDATION_RETRIES = 1
 
+# Progressive illustration rendering. The drawing director produces a first
+# valid batch, it is validated + persisted + published immediately, then the
+# next batch is generated; never one complete plan split afterward. Batches are
+# published as soon as ready so the board begins drawing before the full
+# illustration is complete, without blocking the realtime teaching event loop.
+DRAWING_BATCH_SIZE = 5
+# Safety bound on incremental model calls per illustration (anti-loop).
+MAX_DRAWING_BATCHES = 12
+# Reserved region size (normalized) chosen before generation so the board can
+# reserve space + show the waiting pen immediately.
+RESERVED_DRAWING_WIDTH = 0.52
+RESERVED_DRAWING_HEIGHT = 0.36
+# Transient progressive-drawing lifecycle signals (not persisted board events).
+EVENT_DRAWING_REQUESTED = "drawing_requested"
+EVENT_DRAWING_FAILED = "drawing_failed"
+EVENT_DRAWING_CANCELLED = "drawing_cancelled"
+
 FOCUS_VALUES = {"none", "new_content", "region"}
 REGION_HINTS = {"left", "right", "top", "bottom", "center", "bottom_left", "bottom_right"}
 
@@ -508,6 +525,209 @@ async def call_board_director(context: IntentContext) -> dict[str, Any]:
     if last_exc is not None:
         raise last_exc
     raise IntentHandlingError("Board director failed", code="qwen_unavailable", retryable=True)
+
+
+
+
+# ---------------------------------------------------------------------------
+# Incremental drawing batches
+# ---------------------------------------------------------------------------
+
+async def call_board_director_batch(
+    context: IntentContext,
+    *,
+    batch_index: int,
+    batch_size: int,
+    already_emitted_ids: list[str],
+    already_emitted_stages: list[dict[str, Any]],
+    reserved_region: dict[str, float],
+    feedback: str = "",
+) -> dict[str, Any]:
+    """Call the drawing model for ONE incremental batch of structured output.
+
+    The model is asked for up to ``batch_size`` NEW elements (never repeating
+    already-emitted ids) plus a ``done`` flag. Returns the raw response dict.
+    Raises :class:`IntentHandlingError` for transport/shape failures.
+    """
+    emitted_summary = json.dumps(already_emitted_ids, ensure_ascii=False)
+    stages_summary = json.dumps(already_emitted_stages, ensure_ascii=False)
+    batch_instruction = (
+        f"\n\n[INCREMENTAL BATCH {batch_index}] Produce ONLY ONE batch of at most "
+        f"{batch_size} NEW drawing elements (never repeat already-emitted element "
+        f"ids: {emitted_summary}). Preserve stable ids, drawing order and stage "
+        f"relationships; stages already declared: {stages_summary}. Draw inside "
+        f"the reserved region {json.dumps(reserved_region)}. "
+        "Respond with STRICT JSON only: {\"protocol\":\"clasrum.drawing\","
+        "\"version\":1,\"title\":...,\"elements\":[...new elements only...],"
+        "\"stages\":[...optional additions referencing emitted ids only...],"
+        "\"triggers\":[...optional...],\"done\":<true when the illustration is "
+        "fully generated after this batch, otherwise false>}. "
+        "Every element in this batch must be independently valid. "
+        "Do NOT return elements outside this batch; do NOT return a complete plan."
+    )
+    if feedback:
+        batch_instruction += (
+            f" Your previous batch was rejected by the validator: {feedback} "
+            "Produce a corrected batch."
+        )
+    batch_context = IntentContext(
+        board_summary=context.board_summary,
+        lesson_state=context.lesson_state,
+        transcript=context.transcript,
+        intent=context.intent + batch_instruction,
+        focus=context.focus,
+        region_hint=context.region_hint,
+    )
+    raw = await call_board_director(batch_context)
+    if not isinstance(raw, Mapping):
+        raise IntentHandlingError("Board director response shape was invalid", retryable=True)
+    return dict(raw)
+
+
+def _validate_drawing_batch(
+    raw: Mapping[str, Any],
+    *,
+    already_emitted_ids: list[str],
+    batch_size: int,
+) -> dict[str, Any]:
+    """Independently validate one incremental batch (protocol v1 elements).
+
+    Returns ``{"elements", "stages", "triggers", "done", "title", ...}``.
+    Raises :class:`IntentHandlingError` if the batch itself is invalid.
+    """
+    raw_elements = raw.get("elements") if isinstance(raw.get("elements"), list) else []
+    emitted = set(str(i) for i in already_emitted_ids)
+    repaired: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for index, element in enumerate(raw_elements):
+        cleaned = _repair_element(element, len(already_emitted_ids) + index)
+        if cleaned is None:
+            continue
+        element_id = str(cleaned.get("id") or "")
+        # Stable ids preserved; never duplicate an element within/across batches.
+        if not element_id or element_id in emitted or element_id in seen:
+            continue
+        seen.add(element_id)
+        repaired.append(cleaned)
+
+    # Validate the batch as a standalone protocol plan (stage references are
+    # synthesized for this batch only; cross-batch references are merged later).
+    synthetic_stages = _synthesize_batch_stages(repaired)
+    title = raw.get("title") if isinstance(raw.get("title"), str) else "Lesson illustration"
+    batch_plan = {
+        "protocol": "clasrum.drawing",
+        "version": 1,
+        "title": title[:200] or "Lesson illustration",
+        "elements": repaired,
+        "stages": synthetic_stages,
+    }
+    try:
+        parsed = parse_drawing_plan(batch_plan)
+    except DrawingPlanError as exc:
+        raise IntentHandlingError(
+            f"invalid drawing batch: {exc}", code="invalid_arguments", retryable=True
+        ) from None
+    elements = [element.to_payload() for element in parsed.elements]
+
+    # Honour explicit completion; infer a complete single response otherwise.
+    if "done" in raw:
+        done = bool(raw.get("done"))
+    elif "complete" in raw:
+        done = bool(raw.get("complete"))
+    elif raw.get("partial") is True or raw.get("has_more") is True:
+        done = False
+    else:
+        done = True
+
+    stages_in = raw.get("stages") if isinstance(raw.get("stages"), list) else []
+    triggers_in = raw.get("triggers") if isinstance(raw.get("triggers"), list) else []
+
+    out_triggers: list[dict[str, Any]] = [dict(t) for t in triggers_in if isinstance(t, dict)]
+    # Every stage after stage 1 gets a keyword reveal cue (existing contract);
+    # never duplicate a model-supplied trigger. Prefer model-provided stage
+    # descriptions for cue words.
+    out_stages: list[dict[str, Any]] = [dict(s) for s in stages_in if isinstance(s, dict)]
+    model_stage_by_num = {}
+    for stage in stages_in:
+        if isinstance(stage, dict):
+            try:
+                model_stage_by_num[int(stage.get("stage"))] = stage
+            except (TypeError, ValueError):
+                continue
+    existing_reveal = {
+        str(t.get("stage"))
+        for t in out_triggers
+        if str(t.get("action") or "").lower() == "reveal"
+    } | {
+        str(t.get("target"))
+        for t in out_triggers
+        if str(t.get("action") or "").lower() == "reveal"
+    }
+    for stage in sorted(synthetic_stages, key=lambda s: int(s.get("stage", 0))):
+        stage_num = int(stage.get("stage", 0))
+        if stage_num <= 1:
+            continue
+        target = f"stage_{stage_num}"
+        if str(stage_num) in existing_reveal or target in existing_reveal:
+            continue
+        model_stage = model_stage_by_num.get(stage_num, {})
+        description = str(model_stage.get("description") or stage.get("description") or "")
+        match = re.search(r"Cue:\s*(.+?)(?:\s+[\u2014-]\s+|$)", description, flags=re.I)
+        cue_source = match.group(1) if match else description
+        cue_words = re.findall(r"[\w'-]+", cue_source)[:6]
+        out_triggers.append({
+            "phrase": " ".join(cue_words) or f"stage {stage_num}",
+            "target": target,
+            "action": "reveal",
+            "cooldown_ms": 60000,
+            "max_fires": 1,
+        })
+
+    return {
+        # Never truncate model output: preserve all validated elements +
+        # ordering; batch sizing is guidance to the model, not a filter.
+        "elements": elements,
+        "stages": out_stages,
+        "triggers": out_triggers,
+        "done": done,
+        "title": title,
+        "focus": raw.get("focus") if isinstance(raw.get("focus"), dict) else None,
+    }
+
+
+def _synthesize_batch_stages(elements: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Minimal per-batch stage skeleton so a partial batch validates standalone."""
+    by_stage: dict[int, list[str]] = {}
+    for element in elements:
+        try:
+            stage_num = int(element.get("stage", 1))
+        except (TypeError, ValueError):
+            stage_num = 1
+        stage_num = max(1, min(12, stage_num))
+        element["stage"] = stage_num
+        by_stage.setdefault(stage_num, []).append(str(element.get("id")))
+    return [
+        {"stage": stage_num, "description": f"stage {stage_num}", "element_ids": ids}
+        for stage_num, ids in sorted(by_stage.items())
+    ]
+
+
+def _filter_triggers(triggers: list[dict[str, Any]], emitted_ids: set[str]) -> list[dict[str, Any]]:
+    """Keep triggers whose target resolves to an emitted element or stage."""
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for trigger in triggers:
+        if not isinstance(trigger, dict):
+            continue
+        target = str(trigger.get("target") or "")
+        if target and not (target in emitted_ids or target.startswith("stage_")):
+            continue
+        key = (str(trigger.get("phrase", "")), target, str(trigger.get("action", "")))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(dict(trigger))
+    return out
 
 
 _CLOSED_KINDS = {"polygon", "rectangle", "ellipse"}
@@ -994,37 +1214,11 @@ class BoardIntentHandler:
         transcript = await fetch_recent_transcript(db, lesson_id)
 
         t_model = time.perf_counter()
-        plan_payload, model_error = await self._generate_plan(
-            IntentContext(
-                board_summary=board_summary,
-                lesson_state=lesson_state,
-                transcript=transcript,
-                intent=intent,
-                focus=focus,
-                region_hint=str(region_hint) if region_hint else None,
-            ),
-        )
-        logger.info(
-            "board_director total_ms=%.1f lesson=%s", (time.perf_counter() - t_model) * 1000, lesson_id
-        )
-        if model_error is not None or plan_payload is None:
-            assert model_error is not None
-            raise model_error
 
-        # Place the visual in an available region, not over existing content.
-        boxes = plan_element_bounds(plan_payload)
-        if boxes:
-            min_x = min(b[0] for b in boxes)
-            min_y = min(b[1] for b in boxes)
-            max_x = max(b[0] + b[2] for b in boxes)
-            max_y = max(b[1] + b[3] for b in boxes)
-            plan_w = max(0.1, max_x - min_x)
-            plan_h = max(0.1, max_y - min_y)
-        else:
-            plan_w, plan_h = 0.52, 0.36
-
-        # Re-read state under the lesson lock: the director may have taken
-        # seconds, during which other tools could have written to the board.
+        # Re-read state under the lesson lock: another tool could have written
+        # to the board. Reserve the drawing region BEFORE generating anything
+        # so the board can show the waiting pen immediately and the drawing
+        # director is told exactly which region to draw inside.
         async with layout.board_layout_lock(lesson_id):
             try:
                 document = await self._board.reconstruct_document(db, lesson_id)
@@ -1037,69 +1231,379 @@ class BoardIntentHandler:
             preferred_region = str(region_hint) if region_hint else None
             try:
                 _, region_rect = manager.find_region_for_visual(
-                    width=plan_w, height=plan_h, preferred=preferred_region
+                    width=RESERVED_DRAWING_WIDTH,
+                    height=RESERVED_DRAWING_HEIGHT,
+                    preferred=preferred_region,
                 )
             except layout.LayoutNoSpaceError as exc:
                 raise IntentHandlingError(str(exc), code=exc.code, retryable=True) from None
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
-            plan_payload = fit_plan_to_region(plan_payload, region)
-            # Fitting mutates geometry and font_scale; validate the exact bytes
-            # that will be persisted, not the pre-fit plan.
-            plan_payload = validate_drawing_plan(plan_payload, repair=False)
 
-            payload = {
-                **plan_payload,
-                "context": {
-                    "topic": lesson_state.get("topic"),
-                    "subject": lesson_state.get("subject"),
-                    "current_concept": lesson_state.get("current_concept")
-                    or lesson_state.get("current_concept_title"),
-                    "region": region_hint or "full",
-                    "intent": intent,
-                },
-            }
-            record = await self._board.append_event(
-                db,
-                lesson_id,
-                "draw_plan",
-                payload,
-                source=source,
-                animate=animate,
-            )
-
-        id_map = {element["id"]: record.element_id for element in plan_payload.get("elements", [])
-                  if isinstance(element, dict) and element.get("id")}
-        registered_triggers = await self._register_triggers(
-            db, lesson_id, plan_payload, id_map, record.element_id,
+        result = await self._emit_progressive_plan(
+            db,
+            lesson_id,
+            IntentContext(
+                board_summary=board_summary,
+                lesson_state=lesson_state,
+                transcript=transcript,
+                intent=intent,
+                focus=focus,
+                region_hint=str(region_hint) if region_hint else None,
+            ),
+            source=source,
+            animate=animate,
+            region=region,
+            context_payload={
+                "topic": lesson_state.get("topic"),
+                "subject": lesson_state.get("subject"),
+                "current_concept": lesson_state.get("current_concept")
+                or lesson_state.get("current_concept_title"),
+                "region": region_hint or "full",
+                "intent": intent,
+            },
         )
-        focus_out = self._resolve_focus(plan_payload, id_map)
 
+        logger.info(
+            "board_director total_ms=%.1f lesson=%s", (time.perf_counter() - t_model) * 1000, lesson_id
+        )
         logger.info(
             "board_intent completed lesson=%s elements=%d duration_ms=%d",
             lesson_id,
-            len(plan_payload.get("elements", [])),
-            plan_total_duration_ms(plan_payload),
+            result.get("element_count", 0),
+            result.get("duration_ms", 0),
         )
+        return result
+
+    async def _emit_progressive_plan(
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        context: IntentContext,
+        *,
+        source: str,
+        animate: bool,
+        region: tuple[float, float, float, float],
+        context_payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Genuinely incremental drawing: generate a first valid batch, publish
+        it immediately, then generate/validate/publish subsequent batches.
+
+        Never waits for the full illustration; never splits a complete plan
+        after the fact. Committed batches stay visible if a later batch fails.
+        Cancellation/failure emit a transient signal and leave committed
+        batches intact. Never blocks the realtime teaching event loop (callers
+        run this as a managed task; ``asyncio.sleep(0)`` yields between
+        batches; model + persistence awaits are async).
+        """
+        request_key = _intent_key(context.intent)[:16] or "drawing"
+        request_id = f"draw_{request_key}"
+        region_payload = {
+            "x": region[0],
+            "y": region[1],
+            "w": region[2],
+            "h": region[3],
+        }
+
+        # 1-3. Drawing request begins -> reserve region -> (client starts pen).
+        await self._board.publish_transient(
+            lesson_id,
+            EVENT_DRAWING_REQUESTED,
+            {
+                "request_id": request_id,
+                "region": region_payload,
+                "intent": context.intent[:200],
+                "focus": context.focus,
+            },
+        )
+
+        emitted_ids: set[str] = set()
+        emitted_ids_ordered: list[str] = []
+        published_stages: dict[int, dict[str, Any]] = {}
+        element_total = 0
+        total_duration_ms = 0
+        batch_index = 0
+        record = None
+        title = "Lesson illustration"
+        structure: dict[str, Any] = {}
+        pending_triggers: list[dict[str, Any]] = []
+        plan_complete = False
+
+        try:
+            while not plan_complete and batch_index < MAX_DRAWING_BATCHES:
+                batch_index += 1
+                batch_size = DRAWING_BATCH_SIZE
+                # 4. Drawing director generates the next valid batch.
+                batch = await self._generate_batch(
+                    context,
+                    batch_index=batch_index,
+                    batch_size=batch_size,
+                    already_emitted_ids=list(emitted_ids_ordered),
+                    already_emitted_stages=sorted(published_stages.values(), key=lambda s: int(s.get("stage", 0))),
+                    reserved_region=region_payload,
+                )
+                new_elements = batch["elements"]
+                # Preserve stable ids + ordering; never publish duplicate
+                # batches or duplicate element ids across batches.
+                fresh: list[dict[str, Any]] = []
+                seen_local: set[str] = set()
+                for element in new_elements:
+                    element_id = str(element.get("id") or "")
+                    if not element_id or element_id in emitted_ids or element_id in seen_local:
+                        continue
+                    seen_local.add(element_id)
+                    fresh.append(element)
+
+                # Skip a no-op batch but still honour an explicit completion.
+                if not fresh and not batch["done"] and batch_index < MAX_DRAWING_BATCHES:
+                    if batch_index >= MAX_DRAWING_BATCHES - 1:
+                        break
+                    await asyncio.sleep(0)
+                    continue
+
+                if batch_index == 1:
+                    title = batch.get("title") or title
+                    structure = {
+                        k: v
+                        for k, v in batch.items()
+                        if k not in ("elements", "stages", "triggers", "done", "title")
+                    }
+                    # Always declare the reserved region for placement parity.
+                    structure.setdefault("region", region_payload)
+
+                # Merge stage relationships; stages reference only emitted ids.
+                for stage in batch.get("stages") or []:
+                    try:
+                        stage_num = int(stage.get("stage"))
+                    except (TypeError, ValueError):
+                        continue
+                    merged = dict(published_stages.get(stage_num, {}))
+                    merged.update(stage)
+                    known = emitted_ids | seen_local
+                    old_ids = merged.get("element_ids") if isinstance(merged.get("element_ids"), list) else []
+                    ids = [str(i) for i in old_ids if str(i) in known]
+                    for element in fresh:
+                        if int(element.get("stage", 1)) == stage_num and element["id"] not in ids:
+                            ids.append(element["id"])
+                    if ids:
+                        merged["element_ids"] = ids
+                    published_stages[stage_num] = merged
+
+                for element in fresh:
+                    emitted_ids.add(element["id"])
+                    emitted_ids_ordered.append(element["id"])
+                    try:
+                        total_duration_ms += int(element.get("duration_ms", 0)) + int(element.get("delay_ms", 0))
+                    except (TypeError, ValueError):
+                        pass
+                element_total += len(fresh)
+
+                for trigger in batch.get("triggers") or []:
+                    if isinstance(trigger, dict):
+                        pending_triggers.append(trigger)
+
+                plan_complete = bool(batch["done"]) or not fresh
+
+                batch_id = f"{request_id}_batch_{batch_index}"
+                ordered_stages = [published_stages[k] for k in sorted(published_stages)]
+                event_id = f"{batch_id}_event"
+
+                if batch_index == 1 and record is None and not fresh:
+                    raise IntentHandlingError(
+                        "first drawing batch must contain at least one valid element",
+                        code="invalid_arguments",
+                        retryable=True,
+                    )
+
+                if batch_index == 1 and record is None:
+                    # First valid batch -> create the illustration immediately.
+                    first_payload = {
+                        **structure,
+                        "protocol": "clasrum.drawing",
+                        "version": 1,
+                        "title": title,
+                        "elements": fresh,
+                        "stages": ordered_stages,
+                        "triggers": _filter_triggers(pending_triggers, emitted_ids),
+                        "context": context_payload,
+                        "complete": plan_complete,
+                        "batch_id": batch_id,
+                        "batch_index": batch_index,
+                        "request_id": request_id,
+                    }
+                    record = await self._board.append_event(
+                        db,
+                        lesson_id,
+                        "draw_plan",
+                        first_payload,
+                        source=source,
+                        animate=animate,
+                        event_id=event_id,
+                    )
+                else:
+                    # 8-9. Continue extending the SAME illustration progressively.
+                    extend_payload = {
+                        "elements": fresh,
+                        "stages": [published_stages[k] for k in sorted(published_stages)],
+                        "triggers": _filter_triggers(pending_triggers, emitted_ids),
+                        "complete": plan_complete,
+                        "batch_id": batch_id,
+                        "batch_index": batch_index,
+                        "request_id": request_id,
+                    }
+                    try:
+                        await self._board.append_event(
+                            db,
+                            lesson_id,
+                            "extend_draw_plan",
+                            extend_payload,
+                            element_id=record.element_id,
+                            source=source,
+                            animate=animate,
+                            event_id=event_id,
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception as exc:  # partial failure: committed batches stay
+                        logger.warning(
+                            "progressive batch %d failed lesson=%s: %s",
+                            batch_index,
+                            lesson_id,
+                            exc,
+                        )
+                        plan_complete = True
+                        await self._emit_drawing_failed(
+                            lesson_id, request_id, record, message="a later drawing batch failed"
+                        )
+                        break
+
+                # 10. Completion is marked on the final batch itself
+                # (complete=true); no extra event, no duplicate batch.
+
+                # Never starve the realtime loop while the director works.
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            # Cancelled drawing request: remove the indicator; committed
+            # batches remain visible. Best-effort signal; re-raise.
+            await self._emit_drawing_cancelled(lesson_id, request_id, record)
+            raise
+        except Exception as exc:
+            logger.warning("progressive drawing failed lesson=%s: %s", lesson_id, exc)
+            await self._emit_drawing_failed(lesson_id, request_id, record, message="drawing generation failed")
+            raise
+
+        if record is None:
+            await self._emit_drawing_failed(lesson_id, request_id, None, message="no valid drawing batch")
+            raise IntentHandlingError("no valid drawing batch could be generated", code="invalid_arguments", retryable=True)
+
+        element_id = record.element_id
+        id_map = {element_id_value: element_id for element_id_value in emitted_ids_ordered}
+        registered_triggers = await self._register_triggers(
+            db, lesson_id, {"triggers": pending_triggers, "stages": [published_stages[k] for k in sorted(published_stages)]}, id_map, element_id,
+        )
+
         return {
             "ok": True,
-            "intent": intent,
+            "intent": context.intent,
             "event_id": record.event_id,
             "sequence": record.sequence,
-            "element_id": record.element_id,
+            "element_id": element_id,
             "plan": {
-                "title": plan_payload.get("title"),
-                "element_count": len(plan_payload.get("elements", [])),
-                "stage_count": len(plan_payload.get("stages", [])),
-                "duration_ms": plan_total_duration_ms(plan_payload),
+                "title": title,
+                "element_count": element_total,
+                "stage_count": len(published_stages),
+                "duration_ms": total_duration_ms,
+                "batch_count": batch_index,
             },
-            "focus": focus_out,
+            "focus": self._resolve_focus(
+                {"triggers": pending_triggers, "focus": structure.get("focus") or {}}, id_map
+            ),
             "triggers_registered": registered_triggers,
             "cue_phrases": [
                 trigger["phrase"]
                 for trigger in registered_triggers
-                if trigger["action"] == "reveal"
+                if trigger.get("action") == "reveal"
             ],
         }
+
+    async def _generate_batch(
+        self,
+        context: IntentContext,
+        *,
+        batch_index: int,
+        batch_size: int,
+        already_emitted_ids: list[str],
+        already_emitted_stages: list[dict[str, Any]],
+        reserved_region: dict[str, float],
+    ) -> dict[str, Any]:
+        """Generate + independently validate one incremental drawing batch.
+
+        One bounded correction retry per batch (mirrors MAX_VALIDATION_RETRIES).
+        """
+        last_error: IntentHandlingError | None = None
+        feedback = ""
+        for attempt in range(MAX_VALIDATION_RETRIES + 1):
+            try:
+                raw = await call_board_director_batch(
+                    context,
+                    batch_index=batch_index,
+                    batch_size=batch_size,
+                    already_emitted_ids=already_emitted_ids,
+                    already_emitted_stages=already_emitted_stages,
+                    reserved_region=reserved_region,
+                    feedback=feedback,
+                )
+            except IntentHandlingError as exc:
+                raise exc
+            try:
+                return _validate_drawing_batch(
+                    raw,
+                    already_emitted_ids=already_emitted_ids,
+                    batch_size=batch_size,
+                )
+            except IntentHandlingError as exc:
+                last_error = exc
+                feedback = str(exc.message)[:400]
+                logger.warning(
+                    "drawing batch validation_result ok=false batch=%d attempt=%d message=%s",
+                    batch_index,
+                    attempt + 1,
+                    feedback,
+                )
+        assert last_error is not None
+        raise last_error
+
+    async def _emit_drawing_failed(
+        self, lesson_id: str, request_id: str, record: Any, *, message: str
+    ) -> None:
+        try:
+            await self._board.publish_transient(
+                lesson_id,
+                EVENT_DRAWING_FAILED,
+                {
+                    "request_id": request_id,
+                    "element_id": getattr(record, "element_id", None),
+                    "message": message,
+                },
+            )
+        except Exception:  # pragma: no cover - defensive
+            logger.warning("drawing_failed publish failed lesson=%s", lesson_id, exc_info=True)
+
+    async def _emit_drawing_cancelled(
+        self, lesson_id: str, request_id: str, record: Any
+    ) -> None:
+        try:
+            await asyncio.shield(
+                self._board.publish_transient(
+                    lesson_id,
+                    EVENT_DRAWING_CANCELLED,
+                    {
+                        "request_id": request_id,
+                        "element_id": getattr(record, "element_id", None),
+                    },
+                )
+            )
+        except Exception:  # pragma: no cover - defensive
+            logger.warning("drawing_cancelled publish failed lesson=%s", lesson_id, exc_info=True)
 
     async def _generate_plan(
         self,

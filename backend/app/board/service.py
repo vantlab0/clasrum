@@ -76,6 +76,13 @@ EVENT_HIGHLIGHT = "highlight"
 EVENT_CLEAR = "clear"
 EVENT_MOVE_ELEMENT = "move_element"
 EVENT_DRAW_PLAN = "draw_plan"  # Phase 4: generative AI drawing plan
+EVENT_EXTEND_DRAW_PLAN = "extend_draw_plan"  # Progressive batch extension of a draw_plan
+# Transient (non-persisted) progressive-drawing lifecycle signals. These are
+# broadcast to live clients but never written to the append-only event log and
+# never create board content; replay/snapshot restoration is unaffected.
+EVENT_DRAWING_REQUESTED = "drawing_requested"  # drawing started; region reserved
+EVENT_DRAWING_FAILED = "drawing_failed"  # generation failed; committed batches stay
+EVENT_DRAWING_CANCELLED = "drawing_cancelled"  # request cancelled; remove indicator
 
 BOARD_EVENT_TYPES: frozenset[str] = frozenset(
     {
@@ -102,6 +109,7 @@ BOARD_EVENT_TYPES: frozenset[str] = frozenset(
         EVENT_CLEAR,
         EVENT_MOVE_ELEMENT,
         EVENT_DRAW_PLAN,
+        EVENT_EXTEND_DRAW_PLAN,
     }
 )
 
@@ -135,6 +143,7 @@ TARGET_ELEMENT_EVENTS: frozenset[str] = frozenset(
         EVENT_HIGHLIGHT_EQUATION,
         EVENT_ERASE_ELEMENT,
         EVENT_MOVE_ELEMENT,
+        EVENT_EXTEND_DRAW_PLAN,
     }
 )
 
@@ -159,6 +168,7 @@ ELEMENT_LEVELS: dict[str, int] = {
     EVENT_DRAW_ARROW: 4,
     EVENT_DRAW_DIAGRAM: 4,
     EVENT_DRAW_PLAN: 4,
+    EVENT_EXTEND_DRAW_PLAN: 4,
     EVENT_CREATE_COORDINATE_SYSTEM: 5,
     EVENT_PLOT_FUNCTION: 5,
     EVENT_PLOT_POINTS: 5,
@@ -426,6 +436,101 @@ def apply_event_to_document(
 
     if event_type in NEW_ELEMENT_EVENTS:
         _upsert_element(document, _new_element(event_type, event))
+    elif event_type == EVENT_EXTEND_DRAW_PLAN:
+        if target is not None and target.get("type") == EVENT_DRAW_PLAN:
+            target_payload = dict(target.get("payload") or {})
+            existing_elements = target_payload.get("elements")
+            if not isinstance(existing_elements, list):
+                existing_elements = []
+            incoming_elements = payload.get("elements")
+            if isinstance(incoming_elements, list):
+                seen_ids = {
+                    str(e.get("id"))
+                    for e in existing_elements
+                    if isinstance(e, dict) and e.get("id")
+                }
+                for element in incoming_elements:
+                    if not isinstance(element, dict):
+                        continue
+                    element_id_value = element.get("id")
+                    if element_id_value and str(element_id_value) in seen_ids:
+                        continue
+                    if element_id_value:
+                        seen_ids.add(str(element_id_value))
+                    existing_elements.append(element)
+            target_payload["elements"] = existing_elements
+
+            existing_stages = target_payload.get("stages")
+            if not isinstance(existing_stages, list):
+                existing_stages = []
+            incoming_stages = payload.get("stages")
+            if isinstance(incoming_stages, list):
+                stage_by_num: dict[int, dict[str, Any]] = {}
+                for stage in existing_stages:
+                    if isinstance(stage, dict) and isinstance(stage.get("stage"), int):
+                        stage_by_num[int(stage["stage"])] = dict(stage)
+                for stage in incoming_stages:
+                    if not isinstance(stage, dict):
+                        continue
+                    try:
+                        stage_num = int(stage.get("stage"))
+                    except (TypeError, ValueError):
+                        continue
+                    merged = dict(stage_by_num.get(stage_num, {}))
+                    merged.update(stage)
+                    old_ids = stage_by_num.get(stage_num, {}).get("element_ids")
+                    new_ids = stage.get("element_ids")
+                    ids: list[str] = []
+                    for src in (old_ids, new_ids):
+                        if isinstance(src, list):
+                            for item in src:
+                                sid = str(item)
+                                if sid not in ids:
+                                    ids.append(sid)
+                    if ids:
+                        merged["element_ids"] = ids
+                    stage_by_num[stage_num] = merged
+                target_payload["stages"] = [stage_by_num[k] for k in sorted(stage_by_num)]
+
+            existing_triggers = target_payload.get("triggers")
+            if not isinstance(existing_triggers, list):
+                existing_triggers = []
+            incoming_triggers = payload.get("triggers")
+            if isinstance(incoming_triggers, list):
+                seen = {
+                    (str(t.get("phrase", "")), str(t.get("target", "")), str(t.get("action", "")))
+                    for t in existing_triggers if isinstance(t, dict)
+                }
+                for trigger in incoming_triggers:
+                    if not isinstance(trigger, dict):
+                        continue
+                    key = (str(trigger.get("phrase", "")), str(trigger.get("target", "")), str(trigger.get("action", "")))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    existing_triggers.append(trigger)
+            if existing_triggers:
+                target_payload["triggers"] = existing_triggers
+
+            batch_meta = target_payload.get("batches")
+            if not isinstance(batch_meta, list):
+                batch_meta = []
+            batch_id = payload.get("batch_id")
+            if batch_id:
+                if not any(isinstance(b, dict) and b.get("batch_id") == batch_id for b in batch_meta):
+                    batch_meta.append({
+                        "batch_id": batch_id,
+                        "batch_index": payload.get("batch_index"),
+                        "element_count": len(incoming_elements) if isinstance(incoming_elements, list) else 0,
+                        "sequence": sequence,
+                    })
+                    target_payload["batches"] = batch_meta
+
+            if payload.get("complete") is True:
+                target_payload["complete"] = True
+            target_payload["last_extended_sequence"] = sequence
+            target["payload"] = target_payload
+            target["updated_sequence"] = sequence
     elif event_type == EVENT_UPDATE_TEXT:
         if target is not None:
             target["payload"].update(payload)
@@ -553,6 +658,38 @@ class BoardService:
     @property
     def snapshot_keep(self) -> int:
         return self._snapshot_keep
+
+    async def publish_transient(
+        self, lesson_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        """Broadcast a non-persisted lifecycle event (never written to the log).
+
+        Used for progressive-drawing signals (region reserved, drawing failed,
+        drawing cancelled). Ordering with committed board events is preserved
+        because transients carry no sequence and are emitted inline in order;
+        snapshot restoration replays only persisted events.
+        """
+        publisher = self._publisher
+        if publisher is None:
+            return
+        envelope = {
+            "event_id": f"transient_{uuid.uuid4().hex}",
+            "session_id": lesson_id,
+            "type": event_type,
+            "sequence": 0,
+            "board_revision": 0,
+            "element_id": None,
+            "payload": payload,
+            "depends_on": [],
+            "animate": False,
+            "created_at": _rfc3339(datetime.now(timezone.utc)),
+            "source": BoardEventSource.SYSTEM,
+            "transient": True,
+        }
+        try:
+            await publisher.publish_board_event(lesson_id, envelope)
+        except Exception:  # pragma: no cover - defensive: sockets must not break persistence
+            logger.warning("transient board event publish failed lesson=%s type=%s", lesson_id, event_type, exc_info=True)
 
     async def _publish_event(self, lesson_id: str, event: BoardEventRecord) -> None:
         publisher = self._publisher
@@ -828,6 +965,8 @@ class BoardService:
                 allowed = set(allowed or TEXT_ELEMENT_TYPES)
             elif event_type in {EVENT_UPDATE_EQUATION, EVENT_HIGHLIGHT_EQUATION}:
                 allowed = set(allowed or {EVENT_WRITE_EQUATION})
+            elif event_type == EVENT_EXTEND_DRAW_PLAN:
+                allowed = set(allowed or {EVENT_DRAW_PLAN})
             if allowed and element["type"] not in allowed:
                 raise BoardValidationError(
                     "invalid_target",

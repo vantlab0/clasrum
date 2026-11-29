@@ -18,6 +18,7 @@ enum BoardEventType {
   drawArrow('draw_arrow'),
   drawDiagram('draw_diagram'),
   drawPlan('draw_plan'),
+  extendDrawPlan('extend_draw_plan'),
   createCoordinateSystem('create_coordinate_system'),
   plotFunction('plot_function'),
   plotPoints('plot_points'),
@@ -56,6 +57,7 @@ enum BoardEventType {
       case BoardEventType.drawArrow:
       case BoardEventType.drawDiagram:
       case BoardEventType.drawPlan:
+      case BoardEventType.extendDrawPlan:
         return 4;
       case BoardEventType.createCoordinateSystem:
       case BoardEventType.plotFunction:
@@ -71,7 +73,7 @@ enum BoardEventType {
   }
 
   /// True for event types that create/upsert a board element.
-  bool get createsElement => layer > 0;
+  bool get createsElement => layer > 0 && this != BoardEventType.extendDrawPlan;
 
   /// True for text-ish events rendered by the chalk text layer.
   bool get isTextual =>
@@ -677,6 +679,27 @@ class DrawPlanPayload extends BoardPayload {
   }
 }
 
+/// Typed payload for `extend_draw_plan`.
+class ExtendDrawPlanPayload extends BoardPayload {
+  ExtendDrawPlanPayload(super.raw)
+      : elements = _mapList(raw['elements']),
+        stages = _mapList(raw['stages']),
+        triggers = _mapList(raw['triggers']),
+        batchId = _str(raw['batch_id']),
+        batchIndex = _rawInt(raw['batch_index']),
+        complete = raw['complete'] == true;
+
+  final List<Map<String, dynamic>> elements;
+  final List<Map<String, dynamic>> stages;
+  final List<Map<String, dynamic>> triggers;
+  final String? batchId;
+  final int? batchIndex;
+  final bool complete;
+
+  @override
+  bool get isValid => elements.isNotEmpty || complete || stages.isNotEmpty || triggers.isNotEmpty;
+}
+
 /// Typed payload for `create_coordinate_system`.
 class CoordinateSystemPayload extends BoardPayload {
   CoordinateSystemPayload(super.raw)
@@ -1182,6 +1205,8 @@ class BoardEvent {
         return DrawDiagramPayload(raw);
       case BoardEventType.drawPlan:
         return DrawPlanPayload(raw);
+      case BoardEventType.extendDrawPlan:
+        return ExtendDrawPlanPayload(raw);
       case BoardEventType.createCoordinateSystem:
         return CoordinateSystemPayload(raw);
       case BoardEventType.plotFunction:
@@ -1238,6 +1263,25 @@ Map<String, dynamic>? _map(Object? value) {
     );
   }
   return null;
+}
+
+/// Coerces a JSON array to a list of string-keyed maps, skipping non-maps.
+List<Map<String, dynamic>> _mapList(Object? value) {
+  if (value is! List) return const <Map<String, dynamic>>[];
+  final out = <Map<String, dynamic>>[];
+  for (final item in value) {
+    final m = _map(item);
+    if (m != null) out.add(m);
+  }
+  return out;
+}
+
+/// Coerces a JSON number (or numeric string) to an int.
+int? _rawInt(Object? value) {
+  if (value == null) return null;
+  if (value is num) return value.toInt();
+  final d = double.tryParse(value.toString().trim());
+  return d != null && d.isFinite ? d.toInt() : null;
 }
 
 List<String> _stringList(Object? value) {
@@ -1411,6 +1455,7 @@ const List<String> kBoardEventWireTypes = <String>[
   'draw_arrow',
   'draw_diagram',
   'draw_plan',
+  'extend_draw_plan',
   'create_coordinate_system',
   'plot_function',
   'plot_points',

@@ -64,6 +64,13 @@ class _LiveScreenState extends State<LiveScreen>
   DateTime? _lastVoiceAt;
   int _capturedBytes = 0;
   Timer? _vadTimer;
+  // Anti-self-listening: capture is suspended while tutor speaks / during the
+  // post-playback echo-decay transition; frames during transition are dropped.
+  bool _micCaptureSuspended = false;
+  bool _suspendingMic = false;
+  DateTime? _micResumeAt;
+  int _consecutiveSpeechWindows = 0;
+  bool _tutorPlayingLogged = false;
   final List<double> _waveLevels = List<double>.filled(18, 0.08);
 
   bool _paused = false;
@@ -96,6 +103,15 @@ class _LiveScreenState extends State<LiveScreen>
   static const Duration _silenceThreshold = Duration(milliseconds: 1400);
   static const Duration _maxListeningDuration = Duration(seconds: 20);
   static const double _speechDbThreshold = -45; // more robust to quiet voices
+  /// Acoustic echo-decay after native output drains before mic re-opens.
+  static const Duration defaultEchoDecay = Duration(milliseconds: 300);
+  /// Configurable acoustic echo-decay period (Dart API; not user UI).
+  Duration echoDecay = defaultEchoDecay;
+  /// Consecutive speech windows required before "student speech confirmed"
+  /// (a single loud spike is never sufficient).
+  static const int _minSpeechWindows = 3;
+  /// Extra confidence margin above the noise floor for genuine speech.
+  static const double _speechConfidenceMarginDb = 10.0;
 
   @override
   void initState() {
@@ -120,6 +136,7 @@ class _LiveScreenState extends State<LiveScreen>
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
     _audioPlayback = AiAudioPlaybackController();
+    _audioPlayback.addListener(_onPlaybackChanged);
     _lessonId = widget.client.lessonId;
     _connecting = widget.client.state == ConnectionState.connecting;
     _syncConnectionUi(widget.client.state);
@@ -188,6 +205,7 @@ class _LiveScreenState extends State<LiveScreen>
     unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
     unawaited(_disposeCamera());
     unawaited(_audioPlayback.reset(endState: AiPlaybackState.idle));
+    _audioPlayback.removeListener(_onPlaybackChanged);
     _audioPlayback.dispose();
     _pulseController.dispose();
     _viewportController.removeListener(_recheckBoardFullness);
@@ -477,18 +495,13 @@ class _LiveScreenState extends State<LiveScreen>
         ));
         break;
       case RealtimeMessageType.userSpeechStarted:
-        // Legacy VAD telemetry. Manual-turn sessions should not rely on server
-        // VAD; ignore it while the tutor is still playing to avoid echo/self-
-        // interruption. During an unlocked answer window, let local capture/VAD
-        // decide when the student has spoken.
-        if (_isAiPlaybackActive &&
-            !(_micUnlockedForQuestion && _micPhase == _MicPhase.listening)) {
-          break;
-        }
-        unawaited(_audioPlayback.interrupt(keepNewer: true));
-        if (mounted && _micPhase == _MicPhase.listening) {
-          setState(() => _speechDetected = true);
-        }
+        // Server speech-started events are telemetry ONLY. They must never
+        // interrupt tutor playback, trigger a student response, or set speech
+        // state: local genuine-speech detection + manual turn workflow own
+        // that, and the mic cannot transmit while the tutor is speaking.
+        break;
+      case RealtimeMessageType.drawingLifecycle:
+        _applyDrawingLifecycle(message.payload);
         break;
       case RealtimeMessageType.micUnlock:
         if (message.micRequiresAnswer) {
@@ -532,6 +545,35 @@ class _LiveScreenState extends State<LiveScreen>
         _micUnlockedForQuestion = false;
         _activeMicRequestId = null;
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
+        break;
+      default:
+        break;
+    }
+  }
+
+  /// Transient progressive-drawing lifecycle (never a persisted board event).
+  void _applyDrawingLifecycle(Map<String, dynamic> payload) {
+    final event = payload['event'] is Map
+        ? Map<String, dynamic>.from(payload['event'] as Map)
+        : payload;
+    final type = event['type']?.toString();
+    final body = event['payload'] is Map
+        ? Map<String, dynamic>.from(event['payload'] as Map)
+        : event;
+    final requestId = body['request_id']?.toString();
+    switch (type) {
+      case 'drawing_requested':
+        final region = BoardRect.tryParse(body['region']);
+        _boardController.notifyDrawingRequested(
+          requestId: requestId,
+          region: region,
+        );
+        break;
+      case 'drawing_failed':
+        _boardController.notifyDrawingFailed(requestId: requestId);
+        break;
+      case 'drawing_cancelled':
+        _boardController.notifyDrawingCancelled(requestId: requestId);
         break;
       default:
         break;
@@ -708,15 +750,23 @@ class _LiveScreenState extends State<LiveScreen>
     Duration timeout = const Duration(seconds: 8),
   }) async {
     final deadline = DateTime.now().add(timeout);
+    // Wait until native audio output has genuinely drained AND nothing is
+    // still buffered, not merely until a `done` event arrives.
     while (mounted &&
         _micUnlockedForQuestion &&
-        _isAiPlaybackActive &&
+        (_isAiPlaybackActive || _audioPlayback.hasBufferedAudio) &&
         DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
   }
 
   void _handleAudioDelta(RealtimeMessage message) {
+    // A new tutor response starts: suspend mic capture + forwarding, clear
+    // pending student VAD. An already-open answer window must not transmit
+    // tutor audio back to Qwen.
+    if (_micPhase == _MicPhase.listening) {
+      unawaited(_suspendMicCapture('tutor_response_started'));
+    }
     // During an answer turn local amplitude detection flushes playback when
     // the student begins speaking.
     if (_micPhase == _MicPhase.submitting) return;
@@ -856,6 +906,7 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _micUnlockedForQuestion = true;
     _activeMicRequestId = requestId;
+    _logMic('Microphone unlocked', extra: reason);
     if (mounted) {
       setState(() {
         _error = null;
@@ -872,6 +923,9 @@ class _LiveScreenState extends State<LiveScreen>
     _micUnlockedForQuestion = false;
     _activeMicRequestId = null;
     _micContinuous = false;
+    _micCaptureSuspended = false;
+    _resetVadState();
+    _logMic('Microphone locked');
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
@@ -895,11 +949,13 @@ class _LiveScreenState extends State<LiveScreen>
         return;
       }
 
-      // Avoid capturing the tail of AI playback over speakers. The mic is
-      // unlocked, but we only start streaming once the tutor audio is idle.
+      // --- Anti-self-listening gate (requirement B) -----------------------
+      // Never open the mic while the tutor is speaking; wait until native
+      // audio output has genuinely drained.
       await _waitForAiPlaybackIdle();
-      // Small grace period for speaker echo to decay after playback ends.
-      await Future<void>.delayed(const Duration(milliseconds: 250));
+      // Configurable short acoustic echo-decay period after drain.
+      await Future<void>.delayed(echoDecay);
+      _logMic('Echo-decay period completed');
       if (!mounted ||
           !_micUnlockedForQuestion ||
           _activeMicRequestId != requestId ||
@@ -908,6 +964,11 @@ class _LiveScreenState extends State<LiveScreen>
           _isAiPlaybackActive) {
         return;
       }
+
+      // Discard anything captured during the transition; reset VAD + noise.
+      _micCaptureSuspended = false;
+      _micResumeAt = DateTime.now();
+      _resetVadState();
 
       setState(() {
         _micPhase = _MicPhase.listening;
@@ -925,18 +986,37 @@ class _LiveScreenState extends State<LiveScreen>
 
       await widget.client.audioStart(requestId: requestId);
       final stream = await _recorder.startStream(
-        const RecordConfig(
+        RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
           numChannels: 1,
           autoGain: true,
-          echoCancel: true,
+          echoCancel: true, // platform/hardware AEC where available
           noiseSuppress: true,
+          // Prefer platform/hardware acoustic echo cancellation on Android.
+          // These are best-effort; never assumed to be perfect on every
+          // device — capture suspension + echo-decay + frame discard still
+          // guarantee no tutor audio reaches Qwen.
+          androidConfig: const AndroidRecordConfig(
+            audioSource: AndroidAudioSource.voiceCommunication,
+            audioManagerMode: AudioManagerMode.modeInCommunication,
+          ),
         ),
       );
+      _logMic('Microphone capture started');
+
       _audioStreamSub = stream.listen(
         (chunk) {
           if (!mounted || _micPhase != _MicPhase.listening) return;
+          // Never transmit while tutor speaks / suspended / in transition.
+          if (!_micUnlockedForQuestion || _micCaptureSuspended || _isAiPlaybackActive) {
+            _logMic('Rejected suspected echo');
+            return;
+          }
+          final resumeAt = _micResumeAt;
+          if (resumeAt != null && DateTime.now().isBefore(resumeAt)) {
+            return; // discard frames captured during transition
+          }
           _capturedBytes += chunk.length;
           widget.client.sendAudioFrame(Uint8List.fromList(chunk));
           _updateWaveformFromPcm(chunk);
@@ -960,9 +1040,11 @@ class _LiveScreenState extends State<LiveScreen>
           .onAmplitudeChanged(const Duration(milliseconds: 120))
           .listen((amp) {
         if (!mounted || _micPhase != _MicPhase.listening) return;
+        if (_micCaptureSuspended || _isAiPlaybackActive) return; // tutor speaking
         final now = DateTime.now();
-        // Manual mode has no server VAD: local amplitude decides when the
-        // answer ended and flushes tutor playback when the student begins.
+        final resumeAt = _micResumeAt;
+        if (resumeAt != null && now.isBefore(resumeAt)) return; // transition
+        // Manual mode has no server VAD: local amplitude + duration decides.
         final db = amp.current;
         if (db < _noiseFloorDb) {
           _noiseFloorDb = db;
@@ -970,20 +1052,19 @@ class _LiveScreenState extends State<LiveScreen>
           _noiseFloorDb =
               math.min(_noiseFloorDb + 0.12, _speechDbThreshold - 5);
         }
-        final speaking = db > math.max(_speechDbThreshold, _noiseFloorDb + 10);
-        final firstSpeech = speaking && !_speechDetected;
+        final speaking =
+            db > math.max(_speechDbThreshold, _noiseFloorDb + _speechConfidenceMarginDb);
         if (speaking) {
-          _speechDetected = true;
+          _consecutiveSpeechWindows++;
           _lastVoiceAt = now;
+        } else {
+          _consecutiveSpeechWindows = 0;
         }
-        if (firstSpeech) {
-          // Only interrupt playback for speech after the answer window is
-          // genuinely active; ignore early frames that can be residual echo.
-          final started = _speechStartedAt;
-          if (started != null &&
-              now.difference(started) >= const Duration(milliseconds: 250)) {
-            unawaited(_audioPlayback.interrupt(keepNewer: true));
-          }
+        // Genuine student speech requires sustained duration + confidence,
+        // never a single loud amplitude spike.
+        if (!_speechDetected && _consecutiveSpeechWindows >= _minSpeechWindows) {
+          _speechDetected = true;
+          _logMic('Student speech confirmed');
         }
         _evaluateVad(now);
       });
@@ -991,20 +1072,86 @@ class _LiveScreenState extends State<LiveScreen>
       _vadTimer?.cancel();
       _vadTimer = Timer.periodic(const Duration(milliseconds: 200), (_) {
         if (!mounted || _micPhase != _MicPhase.listening) return;
+        if (_micCaptureSuspended || _isAiPlaybackActive) return;
         _evaluateVad(DateTime.now());
       });
     } catch (e, st) {
-      debugPrint('[LiveScreen] Microphone start failed: $e\n$st');
+      debugPrint('[LiveScreen] Microphone start failed: \$e\n\$st');
       _micContinuous = false;
       _micUnlockedForQuestion = false;
       _activeMicRequestId = null;
+      _micCaptureSuspended = false;
       await _stopMic(discard: true, silent: true, notifyServer: false);
       if (!mounted) return;
       setState(() {
         _micPhase = _MicPhase.idle;
-        _error = 'Microphone access failed: $e';
+        _error = 'Microphone access failed: \$e';
       });
     }
+  }
+
+  void _logMic(String event, {String? extra}) {
+    // Diagnostic only: never logs audio or conversation content.
+    debugPrint('[mic] \$event' + (extra != null ? ' (\$extra)' : ''));
+  }
+
+  void _onPlaybackChanged() {
+    final active = _isAiPlaybackActive;
+    if (active && !_tutorPlayingLogged) {
+      _tutorPlayingLogged = true;
+      _logMic('Tutor playback started');
+      unawaited(_suspendMicCapture('tutor_playback_started'));
+    } else if (!active && _tutorPlayingLogged) {
+      _tutorPlayingLogged = false;
+      _logMic('Tutor playback fully drained');
+      unawaited(_resumeMicAfterTutor());
+    }
+  }
+
+  void _resetVadState() {
+    _speechDetected = false;
+    _lastVoiceAt = null;
+    _consecutiveSpeechWindows = 0;
+  }
+
+  /// Suspends capture safely (tutor speaking / new response). Keeps the answer
+  /// window; frames are not transmitted while suspended. Clears pending VAD.
+  Future<void> _suspendMicCapture(String reason) async {
+    if (_suspendingMic) return;
+    _suspendingMic = true;
+    try {
+      _micCaptureSuspended = true;
+      _vadTimer?.cancel();
+      _vadTimer = null;
+      _resetVadState();
+      await _audioStreamSub?.cancel();
+      _audioStreamSub = null;
+      await _amplitudeSub?.cancel();
+      _amplitudeSub = null;
+      try {
+        if (await _recorder.isRecording()) {
+          await _recorder.stop();
+        }
+      } catch (e, st) {
+        debugPrint('[LiveScreen] Failed to suspend recorder: \$e\n\$st');
+      }
+      _logMic('Microphone locked', extra: reason);
+    } finally {
+      _suspendingMic = false;
+    }
+  }
+
+  /// After tutor playback drains + echo-decay, re-open capture if still unlocked.
+  Future<void> _resumeMicAfterTutor() async {
+    if (!_micUnlockedForQuestion || _micPhase != _MicPhase.listening) {
+      _micCaptureSuspended = _micUnlockedForQuestion ? _micCaptureSuspended : false;
+      return;
+    }
+    if (!_micCaptureSuspended) return;
+    // Re-arm through the gated start path (drain + echo-decay + discard).
+    _micPhase = _MicPhase.idle;
+    _micCaptureSuspended = false;
+    await _startListening();
   }
 
   void _updateWaveformFromPcm(Uint8List chunk) {
@@ -1097,6 +1244,7 @@ class _LiveScreenState extends State<LiveScreen>
     } catch (e, st) {
       debugPrint('[LiveScreen] Failed to stop recorder: $e\n$st');
     }
+    _micCaptureSuspended = false;
 
     if (notifyServer &&
         (_micPhase == _MicPhase.listening ||

@@ -50,6 +50,11 @@ class BlackboardController extends ChangeNotifier {
 
   BoardDocument _document;
   BoardEvent? _currentEvent;
+  String? _waitingPenElementId;
+  BoardRect? _waitingPenRegion;
+  String? _waitingPenRequestId;
+  bool _waitingPenFailed = false;
+  String? _writingPenElementId;
   bool _animationsEnabled;
   bool _disposed = false;
   bool _pumping = false;
@@ -98,6 +103,23 @@ class BlackboardController extends ChangeNotifier {
 
   /// True while a reveal/move animation is in flight.
   bool get isAnimating => _scheduler.isAnimating || _currentEvent != null;
+
+  /// The draw_plan element currently being "drawn into" by the waiting pen,
+  /// or null when no progressive illustration is pending.
+  String? get waitingPenElementId => _waitingPenElementId;
+
+  /// Reserved region (normalized board rect) for the waiting pen, if any.
+  BoardRect? get waitingPenRegion => _waitingPenRegion;
+
+  /// Whether the waiting pen is in a subtle retry/error state (drawing failed).
+  bool get waitingPenFailed => _waitingPenFailed;
+
+  /// Request id correlating the waiting pen with its drawing request, if any.
+  String? get waitingPenRequestId => _waitingPenRequestId;
+
+  /// The element id whose reveal the handwriting pen is currently following,
+  /// or null when nothing is being written.
+  String? get writingPenElementId => _writingPenElementId;
 
   /// Animation frame notifier for layout layers (one ticker for the whole board).
   Listenable get repaint => _scheduler.repaint;
@@ -152,7 +174,10 @@ class BlackboardController extends ChangeNotifier {
     if (_disposed) return;
     final base = doc ?? BoardDocument.empty();
     _scheduler.cancelAll();
+    _scheduler.stopAmbient();
     _currentEvent = null;
+    _clearWaitingPen();
+    _writingPenElementId = null;
     _document = base;
     _queue.reset(base.lastSequence);
     _instantEventIds.clear();
@@ -292,6 +317,7 @@ class BlackboardController extends ChangeNotifier {
         if (!advanced) continue;
         documentChanged = true;
         _collectEventWarnings(event);
+        _maybeStartWaitingPen(event, updated);
         _currentEvent = event;
         // Consume the instant marker only when the event is actually applied.
         // A backfilled event blocked behind a gap must keep its marker until
@@ -356,6 +382,10 @@ class BlackboardController extends ChangeNotifier {
             duration: duration,
             onComplete: () => _handleRevealCompleted(event),
           );
+          // The handwriting pen follows the element actually being revealed.
+          if (_isWritingPenKind(kind)) {
+            _writingPenElementId = element.elementId;
+          }
         }
         // A zero-duration reveal completes synchronously inside the call above;
         // the nested pump is suppressed by _pumping, so continue here instead
@@ -375,7 +405,102 @@ class BlackboardController extends ChangeNotifier {
     if (_disposed) return;
     if (completed != null && !identical(completed, _currentEvent)) return;
     _currentEvent = null;
+    // A draw_plan reveal completing means real drawing content is visible;
+    // retire the waiting pen if this element was waiting.
+    if (completed != null &&
+        completed.kind == BoardEventType.drawPlan &&
+        _waitingPenElementId == completed.elementId) {
+      _clearWaitingPen();
+    }
+    // The handwriting pen leaves when the followed element finishes revealing.
+    if (_writingPenElementId == completed?.elementId) {
+      _writingPenElementId = null;
+    }
     _pump();
+  }
+
+  /// Stops the waiting pen as soon as actual drawing content starts.
+  void _maybeStartWaitingPen(BoardEvent event, BoardDocument updated) {
+    // Real drawing content arriving retires the waiting pen immediately.
+    if (event.kind == BoardEventType.drawPlan) {
+      _clearWaitingPen();
+      return;
+    }
+  }
+
+  void _clearWaitingPen() {
+    if (_waitingPenRegion == null && !_waitingPenFailed) return;
+    _waitingPenRegion = null;
+    _waitingPenElementId = null;
+    _waitingPenRequestId = null;
+    _waitingPenFailed = false;
+    _scheduler.stopAmbient();
+    notifyListeners();
+  }
+
+  /// Called by the transport on a transient `drawing_requested` lifecycle
+  /// message. Reserves the region immediately and starts the waiting pen.
+  void notifyDrawingRequested({String? requestId, BoardRect? region}) {
+    if (_disposed) return;
+    _waitingPenRequestId = requestId;
+    _waitingPenFailed = false;
+    _waitingPenRegion = region ?? _waitingPenRegion;
+    _scheduler.startAmbient();
+    notifyListeners();
+  }
+
+  /// Called on a transient `drawing_failed` lifecycle message. Shows a subtle
+  /// retry/error state inside the reserved region without blocking the lesson;
+  /// already-committed batches remain visible.
+  void notifyDrawingFailed({String? requestId}) {
+    if (_disposed) return;
+    if (_waitingPenRegion == null) return;
+    _waitingPenFailed = true;
+    _scheduler.stopAmbient();
+    notifyListeners();
+  }
+
+  /// Called on a transient `drawing_cancelled` lifecycle message. Removes the
+  /// indicator; already-committed batches remain visible.
+  void notifyDrawingCancelled({String? requestId}) {
+    if (_disposed) return;
+    _clearWaitingPen();
+  }
+
+  /// True for element kinds the handwriting pen follows while they are being
+  /// revealed: prose, definitions, bullets, equations and drawn strokes.
+  bool _isWritingPenKind(BoardEventType kind) {
+    switch (kind) {
+      case BoardEventType.writeText:
+      case BoardEventType.writeHeading:
+      case BoardEventType.writeDefinition:
+      case BoardEventType.writeBulletList:
+      case BoardEventType.writeEquation:
+      case BoardEventType.updateText:
+      case BoardEventType.updateEquation:
+      case BoardEventType.drawPath:
+      case BoardEventType.drawLine:
+      case BoardEventType.drawArrow:
+      case BoardEventType.drawShape:
+      case BoardEventType.drawDiagram:
+      case BoardEventType.addGraphLabel:
+        return true;
+      case BoardEventType.drawPlan:
+      case BoardEventType.extendDrawPlan:
+      case BoardEventType.createCoordinateSystem:
+      case BoardEventType.plotFunction:
+      case BoardEventType.plotPoints:
+      case BoardEventType.highlight:
+      case BoardEventType.highlightEquation:
+      case BoardEventType.erase:
+      case BoardEventType.eraseElement:
+      case BoardEventType.clear:
+      case BoardEventType.moveElement:
+      case BoardEventType.viewportFocus:
+      case BoardEventType.unknown:
+      default:
+        return false;
+    }
   }
 
   void _cancelAnimationsRemovedBy(BoardDocument updated, int sequence) {

@@ -19,6 +19,7 @@ Execution contract (:meth:`ToolRegistry.execute`):
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -376,15 +377,13 @@ class ToolRegistry:
             BoardIntentHandler,
             IntentContext,
             IntentHandlingError,
-            call_board_director,
+            RESERVED_DRAWING_HEIGHT,
+            RESERVED_DRAWING_WIDTH,
             fetch_lesson_context,
             fetch_recent_transcript,
-            fit_plan_to_region,
-            plan_total_duration_ms,
             summarize_board,
-            validate_drawing_plan,
         )
-        from app.board.layout import LayoutNoSpaceError
+        from app.board.layout import LayoutNoSpaceError, board_layout_lock
 
         name = spec.name
         intent = str(getattr(args, "instruction", "") or "").strip()[:1000]
@@ -415,52 +414,8 @@ class ToolRegistry:
         lesson_state = await fetch_lesson_context(db, lesson_id)
         transcript = await fetch_recent_transcript(db, lesson_id)
 
-        t0 = __import__("time").perf_counter()
-        try:
-            raw_plan = await call_board_director(
-                IntentContext(
-                    board_summary=board_summary,
-                    lesson_state=lesson_state,
-                    transcript=transcript,
-                    intent=intent,
-                    focus=focus,
-                    region_hint=str(region_hint) if region_hint else None,
-                )
-            )
-        except IntentHandlingError as exc:
-            logger.warning("create_board_visual director failed lesson=%s: %s", lesson_id, exc.message)
-            return exc.to_tool_result()
-        duration_ms = (__import__("time").perf_counter() - t0) * 1000
-        logger.info(
-            "create_board_visual director total_ms=%.1f lesson=%s", duration_ms, lesson_id,
-        )
-
-        # Validate + repair the drawing plan.
-        try:
-            validated = validate_drawing_plan(raw_plan, repair=True)
-        except IntentHandlingError as exc:
-            logger.warning(
-                "create_board_visual plan validation failed lesson=%s: %s", lesson_id, exc.message
-            )
-            return exc.to_tool_result()
-
-        # Fit the plan into an available board region (no full-board overwrite).
-        # The board may have changed while the director was generating, so the
-        # document is re-read under the layout lock immediately before placement.
-        from app.board.drawing_protocol import plan_element_bounds
-        from app.board.layout import BlackboardLayoutManager, board_layout_lock
-
-        boxes = plan_element_bounds(validated)
-        if boxes:
-            min_x = min(b[0] for b in boxes)
-            min_y = min(b[1] for b in boxes)
-            max_x = max(b[0] + b[2] for b in boxes)
-            max_y = max(b[1] + b[3] for b in boxes)
-            plan_w = max(0.1, max_x - min_x)
-            plan_h = max(0.1, max_y - min_y)
-        else:
-            plan_w, plan_h = 0.52, 0.36
-
+        # Reserve the region immediately (before generation); the board shows a
+        # waiting pen while the director works. Re-read under the layout lock.
         async with board_layout_lock(lesson_id):
             try:
                 document = await self._board.reconstruct_document(db, lesson_id)
@@ -469,11 +424,13 @@ class ToolRegistry:
             duplicate = _duplicate_plan_result(document, intent)
             if duplicate is not None:
                 return duplicate
-            manager = BlackboardLayoutManager(document)
+            manager = layout.BlackboardLayoutManager(document)
             preferred_region = str(region_hint) if region_hint else None
             try:
                 _, region_rect = manager.find_region_for_visual(
-                    width=plan_w, height=plan_h, preferred=preferred_region
+                    width=RESERVED_DRAWING_WIDTH,
+                    height=RESERVED_DRAWING_HEIGHT,
+                    preferred=preferred_region,
                 )
             except LayoutNoSpaceError as exc:
                 logger.warning("create_board_visual no space lesson=%s", lesson_id)
@@ -484,13 +441,29 @@ class ToolRegistry:
                     "retryable": True,
                 }
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
-            plan_payload = fit_plan_to_region(validated, region)
-            # Revalidate after fitting: geometry and font_scale changed.
-            plan_payload = validate_drawing_plan(plan_payload, repair=False)
 
-            payload = {
-                **plan_payload,
-                "context": {
+        handler = BoardIntentHandler(
+            board=self._board,
+            registry=self,
+            trigger_system=self._trigger_system,
+        )
+        t0 = __import__("time").perf_counter()
+        try:
+            result = await handler._emit_progressive_plan(
+                db,
+                lesson_id,
+                IntentContext(
+                    board_summary=board_summary,
+                    lesson_state=lesson_state,
+                    transcript=transcript,
+                    intent=intent,
+                    focus=focus,
+                    region_hint=str(region_hint) if region_hint else None,
+                ),
+                source=source,
+                animate=animate,
+                region=region,
+                context_payload={
                     "topic": lesson_state.get("topic"),
                     "subject": lesson_state.get("subject"),
                     "current_concept": lesson_state.get("current_concept")
@@ -500,59 +473,22 @@ class ToolRegistry:
                     "visual_type": args.visual_type,
                     "complexity": args.complexity,
                 },
-            }
-
-            record = await self._board.append_event(
-                db,
-                lesson_id,
-                "draw_plan",
-                payload,
-                source=source,
-                animate=animate,
             )
-
-        id_map = {
-            element["id"]: record.element_id
-            for element in plan_payload.get("elements", [])
-            if isinstance(element, dict) and element.get("id")
-        }
-        # Register transcript triggers and resolve focus via the BoardIntentHandler.
-        handler = BoardIntentHandler(
-            board=self._board,
-            registry=self,
-            trigger_system=self._trigger_system,
-        )
-        registered_triggers = await handler._register_triggers(
-            db, lesson_id, plan_payload, id_map, record.element_id,
-        )
-        focus_out = BoardIntentHandler._resolve_focus(plan_payload, id_map)
-
+        except asyncio.CancelledError:
+            raise
+        except IntentHandlingError as exc:
+            logger.warning("create_board_visual director failed lesson=%s: %s", lesson_id, exc.message)
+            return exc.to_tool_result()
+        duration_ms = (__import__("time").perf_counter() - t0) * 1000
         logger.info(
-            "create_board_visual completed lesson=%s elements=%d duration_ms=%d",
-            lesson_id,
-            len(plan_payload.get("elements", [])),
-            plan_total_duration_ms(plan_payload),
+            "create_board_visual director total_ms=%.1f lesson=%s", duration_ms, lesson_id,
         )
-        return {
-            "ok": True,
-            "intent": intent,
-            "event_id": record.event_id,
-            "sequence": record.sequence,
-            "element_id": record.element_id,
-            "plan": {
-                "title": plan_payload.get("title"),
-                "element_count": len(plan_payload.get("elements", [])),
-                "stage_count": len(plan_payload.get("stages", [])),
-                "duration_ms": plan_total_duration_ms(plan_payload),
-            },
-            "focus": focus_out,
-            "triggers_registered": registered_triggers,
-            "cue_phrases": [
-                trigger["phrase"]
-                for trigger in registered_triggers
-                if trigger["action"] == "reveal"
-            ],
-        }
+        logger.info(
+            "create_board_visual completed lesson=%s elements=%d",
+            lesson_id,
+            result.get("plan", {}).get("element_count", 0),
+        )
+        return result
 
     async def _execute_intent(
         self,

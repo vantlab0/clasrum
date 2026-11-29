@@ -18,6 +18,7 @@ import 'render/chalk_text.dart';
 import 'render/board_render_cache.dart';
 import 'render/generative_renderer.dart';
 import 'render/legacy_drawing_renderer.dart';
+import 'render/writing_pen.dart';
 import 'runtime/animation_scheduler.dart';
 import 'runtime/blackboard_controller.dart';
 import 'runtime/board_viewport_controller.dart';
@@ -233,6 +234,7 @@ class BlackboardView extends StatelessWidget {
                     document: document,
                     transform: transform,
                     animations: controller.animations,
+                    controller: controller,
                     bounds: controller.renderCache.bounds,
                     interactive: interactive,
                     textEngine: controller.renderCache.textEngine,
@@ -520,6 +522,7 @@ class _BoardPainter extends CustomPainter {
     required this.document,
     required this.transform,
     required this.animations,
+    required this.controller,
     required this.bounds,
     required this.interactive,
     required this.textEngine,
@@ -532,6 +535,7 @@ class _BoardPainter extends CustomPainter {
   final BoardDocument document;
   final BoardTransform transform;
   final BoardAnimationScheduler animations;
+  final BlackboardController controller;
   final BoardBoundsRegistry bounds;
   final bool interactive;
   final ChalkTextEngine textEngine;
@@ -594,6 +598,27 @@ class _BoardPainter extends CustomPainter {
           bounds.owners,
         );
         canvas.drawPicture(picture);
+      }
+
+      // Waiting pen: a subtle animated chalk indicator inside a reserved
+      // drawing region while a progressive illustration is pending. It never
+      // creates board content and is removed as soon as real drawing starts.
+      if (controller.waitingPenRegion != null) {
+        _paintWaitingPen(
+          canvas,
+          controller.waitingPenRegion!,
+          size,
+          failed: controller.waitingPenFailed,
+        );
+      }
+
+      // Handwriting pen: follows the actual writing position of the element
+      // currently being revealed (text, equation or drawing stroke).
+      if (controller.writingPenElementId != null) {
+        final tip = _writingPenTip();
+        if (tip != null) {
+          _paintWritingPen(canvas, tip);
+        }
       }
     } catch (_) {
       // Never crash the board painter; keep the last stable frame.
@@ -770,6 +795,9 @@ class _BoardPainter extends CustomPainter {
       case BoardEventType.eraseElement:
       case BoardEventType.clear:
       case BoardEventType.moveElement:
+        break;
+      case BoardEventType.extendDrawPlan:
+        // Batch extension updates an existing draw_plan; nothing extra to paint.
         break;
       case BoardEventType.viewportFocus:
         // Viewport focus does not produce rendered board content.
@@ -1047,14 +1075,11 @@ class _BoardPainter extends CustomPainter {
         break;
     }
 
-    if (fill != null) {
+    if (fill != null && progress >= 1.0) {
       canvas.drawPath(path, Paint()..color = fill);
     }
-    final strokePaint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth;
-    canvas.drawPath(path, strokePaint);
+    // Suitable drawing progression: reveal the outline along its length.
+    _strokePath(canvas, path, color, strokeWidth, progress: progress);
     bounds.put(
       element.elementId,
       BoardRect.fromLTWH(pos.x, pos.y, size.w, size.h),
@@ -1797,6 +1822,168 @@ class _BoardPainter extends CustomPainter {
       }
       bounds.put(element.elementId, union);
     }
+  }
+
+  // ----------------------------------------------------------------- pen --
+
+  /// Draws the subtle animated waiting pen inside a reserved drawing region.
+  ///
+  /// The pen drifts naturally between waypoints with brief pauses and direction
+  /// changes, driven purely by the frame epoch (no extra ticker, no asset).
+  void _paintWaitingPen(
+    ui.Canvas canvas,
+    BoardRect region,
+    ui.Size size, {
+    bool failed = false,
+  }) {
+    // Seconds on the single board clock (not a separate ticker).
+    final t = animations.animationClock.inMicroseconds / 1000000.0;
+
+    // Map the reserved region through the live transform so the pen stays
+    // inside it while scrolling/zooming, on mobile and desktop alike.
+    final rect = transform.rectToPixels(region);
+    final w = rect.width;
+    final h = rect.height;
+    final ox = rect.left;
+    final oy = rect.top;
+    if (w <= 0 || h <= 0) return;
+    // Keep every point inside the reserved region (inset margin).
+    final marginX = math.min(w * 0.12, 14.0);
+    final marginY = math.min(h * 0.18, 14.0);
+    final innerLeft = ox + marginX;
+    final innerRight = math.max(innerLeft, ox + w - marginX);
+    final innerTop = oy + marginY;
+    final innerBottom = math.max(innerTop, oy + h - marginY);
+
+    if (failed) {
+      // Subtle retry/error state: a muted small mark, never blocking.
+      final paint = Paint()
+        ..color = ChalkPalette.secondary.withValues(alpha: 0.55)
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.4
+        ..strokeCap = StrokeCap.round;
+      final cx = ox + w / 2;
+      final cy = oy + h / 2;
+      canvas.drawLine(
+          Offset(cx - 5, cy + 4), Offset(cx + 5, cy - 4), paint);
+      canvas.drawLine(
+          Offset(cx - 5, cy - 4), Offset(cx + 5, cy + 4), paint);
+      return;
+    }
+
+    // Natural "preparing to draw" motion inside the region: drift between
+    // waypoints with brief natural pauses and changing direction; not a spinner.
+    final cycle = (t % 6.4) / 6.4;
+    double p;
+    if (cycle < 0.22) {
+      p = _smooth((cycle / 0.22).clamp(0.0, 1.0)); // drift in
+    } else if (cycle < 0.40) {
+      p = 1.0; // natural pause
+    } else if (cycle < 0.62) {
+      p = 1.0 - _smooth(((cycle - 0.40) / 0.22).clamp(0.0, 1.0)); // drift back
+    } else if (cycle < 0.74) {
+      p = 0.0; // pause
+    } else if (cycle < 0.90) {
+      p = _smooth(((cycle - 0.74) / 0.16).clamp(0.0, 1.0)) * 0.45; // short move
+    } else {
+      p = 0.45; // pause before next cycle
+    }
+
+    // Two waypoints inside the region; p varies across them.
+    final aX = innerLeft + (innerRight - innerLeft) * 0.30;
+    final bX = innerLeft + (innerRight - innerLeft) * 0.70;
+    final aY = innerTop + (innerBottom - innerTop) * 0.55;
+    final bY = innerTop + (innerBottom - innerTop) * 0.45;
+    var penTip = ui.Offset(
+      (aX + (bX - aX) * p).clamp(innerLeft, innerRight),
+      (aY + (bY - aY) * p).clamp(innerTop, innerBottom),
+    );
+
+    // Subtle perpendicular wobble; clamp inside the region.
+    final wobble = math.sin(t * 2.1) * 1.6 + math.sin(t * 5.7 + 1.0) * 0.8;
+    penTip = penTip.translate(0, wobble);
+    penTip = ui.Offset(
+      penTip.dx.clamp(innerLeft, innerRight),
+      penTip.dy.clamp(innerTop, innerBottom),
+    );
+
+    final paint = Paint()
+      ..color = ChalkPalette.primary.withValues(alpha: 0.55)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+
+    // Pen body: short tilted stroke (small, chalk-like).
+    final angle = 0.5 + math.sin(t * 1.7) * 0.06;
+    final len = 11.0;
+    final dx = math.cos(angle) * len;
+    final dy = math.sin(angle) * len;
+    final bodyStart = penTip.translate(-dx * 0.35, -dy * 0.35);
+    final bodyEnd = penTip.translate(dx * 0.55, dy * 0.55);
+    canvas.drawLine(bodyStart, bodyEnd, paint);
+
+    // Pen tip: small filled dot at the writing point.
+    final tipPaint = Paint()
+      ..color = ChalkPalette.yellow.withValues(alpha: 0.7)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(penTip, 1.9, tipPaint);
+  }
+
+  /// Smoothstep easing for natural pen motion.
+  double _smooth(double x) => x * x * (3 - 2 * x);
+
+  /// Computes the handwriting-pen tip in CANVAS PIXELS for the element
+  /// currently being revealed, following the actual reveal progress and the
+  /// live transform (scrolling/zooming/reflow safe; hit testing untouched).
+  ui.Offset? _writingPenTip() {
+    final id = controller.writingPenElementId;
+    if (id == null) return null;
+    final element = controller.document[id];
+    if (element == null || !element.isVisible) return null;
+    if (!animations.isAnimatingElement(id)) return null;
+    final progress = animations.progress(id).clamp(0.0, 1.0);
+    if (progress >= 1.0) return null;
+    final position = animations.resolvedPosition(
+      id,
+      reflow[id] ?? element.position ?? BoardPoint.zero,
+    );
+    return WritingPenResolver.resolve(
+      element: element,
+      position: position,
+      progress: progress,
+      transform: transform,
+      textEngine: _textEngine,
+      bounds: bounds,
+      narrow: narrow,
+      textForElement: _textForTextElement,
+      styleForType: _styleForType,
+      headingLevel: _headingLevel,
+      textWrapWidthPx: (t, payload, originPx, narrowFlag) => _textWrapWidthPx(
+        transform: t,
+        payload: payload,
+        originPx: originPx,
+        narrow: narrowFlag,
+      ),
+    );
+  }
+
+  /// Paints the small handwriting pen tip at a canvas-pixel position.
+  void _paintWritingPen(ui.Canvas canvas, ui.Offset tip) {
+    // A small chalk/pen mark; no glow, no hit-test interference.
+    final body = Paint()
+      ..color = ChalkPalette.primary.withValues(alpha: 0.85)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+    final angle = 0.62;
+    final len = 9.0;
+    final dx = math.cos(angle) * len;
+    final dy = math.sin(angle) * len;
+    canvas.drawLine(tip.translate(-dx * 0.4, -dy * 0.4), tip, body);
+    final tipPaint = Paint()
+      ..color = ChalkPalette.yellow.withValues(alpha: 0.9)
+      ..style = PaintingStyle.fill;
+    canvas.drawCircle(tip, 1.7, tipPaint);
   }
 
   void _strokePath(

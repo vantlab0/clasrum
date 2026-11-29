@@ -99,6 +99,7 @@ TOOL_EXECUTION_TIMEOUT_SECONDS = 30.0
 # WS message types (docs/CONTRACTS.md §6).
 MSG_SESSION_READY = "session.ready"
 MSG_BOARD_EVENT = "board.event"
+MSG_DRAWING_LIFECYCLE = "drawing.lifecycle"
 MSG_BOARD_EVENTS = "board.events"
 MSG_BOARD_SNAPSHOT = "board.snapshot"
 MSG_AUDIO_DELTA = "audio.delta"
@@ -404,6 +405,14 @@ class LessonRealtimeHub:
             logger.info("board event publish skipped (no socket) lesson=%s seq=%s", lesson_id, event.get("sequence"))
             return  # no live client; event is still persisted
         try:
+            if event.get("transient") is True:
+                # Non-persisted lifecycle signal (e.g. drawing_requested):
+                # separate message type; never counts as a committed board
+                # event and never affects board.event ordering / startup gating.
+                await socket.websocket.send_json(
+                    {MSG_TYPE: MSG_DRAWING_LIFECYCLE, "event": event}
+                )
+                return
             await socket.websocket.send_json(
                 {MSG_TYPE: MSG_BOARD_EVENT, "event": event}
             )
@@ -1034,6 +1043,10 @@ class LessonRealtimeHub:
                         socket, reason="response_created", response_id=response_id
                     )
                     socket.active_response_id = response_id or socket.active_response_id
+                    # New tutor response starts: stop forwarding mic frames
+                    # (capture suspended) so tutor audio can't be transmitted
+                    # back to Qwen; pending answer-turn audio is dropped.
+                    socket.audio_turn_active = False
                     if response_id:
                         socket.response_lifecycles[response_id] = ResponseLifecycle(response_id=response_id, created_at=time.monotonic(), status="created")
                         gate = self._response_gate(socket, response_id)

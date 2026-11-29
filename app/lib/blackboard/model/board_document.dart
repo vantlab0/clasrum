@@ -414,6 +414,11 @@ class BoardDocument {
       case BoardEventType.drawArrow:
       case BoardEventType.drawDiagram:
       case BoardEventType.drawPlan:
+        _applyCreate(builder, event);
+        break;
+      case BoardEventType.extendDrawPlan:
+        _applyExtendDrawPlan(builder, event);
+        break;
       case BoardEventType.createCoordinateSystem:
         _applyCreate(builder, event);
         break;
@@ -599,6 +604,137 @@ class BoardDocument {
       }
     }
     builder.elements[id] = element;
+  }
+
+  static void _applyExtendDrawPlan(_DocumentBuilder builder, BoardEvent event) {
+    final id = event.elementId;
+    if (id == null || id.trim().isEmpty) {
+      builder.warn('extend_draw_plan requires element_id');
+      return;
+    }
+    final existing = builder.elements[id];
+    if (existing == null) {
+      builder.warn('extend_draw_plan: unknown draw_plan target ${id ?? '-'}');
+      return;
+    }
+    if (existing.type != BoardEventType.drawPlan.wireName) {
+      builder.warn(
+        'extend_draw_plan target $id is not a draw_plan element '
+        '(is ${existing.type})',
+      );
+      return;
+    }
+    if (!existing.isVisible) {
+      builder.warn('extend_draw_plan: target $id is erased');
+      return;
+    }
+    final payload = event.payloadParsed;
+    if (payload is! ExtendDrawPlanPayload || !payload.isValid) {
+      builder.warn('extend_draw_plan: malformed payload for $id');
+      return;
+    }
+    final merged = Map<String, dynamic>.of(existing.payload);
+    final existingElements = merged['elements'];
+    final incomingElements = payload.elements;
+    if (incomingElements.isNotEmpty) {
+      final seenIds = <String>{};
+      if (existingElements is List) {
+        for (final e in existingElements) {
+          if (e is Map) {
+            final idValue = e['id'];
+            if (idValue != null) seenIds.add(idValue.toString());
+          }
+        }
+      }
+      final appended = <Map<String, dynamic>>[];
+      if (existingElements is List) appended.addAll(List<Map<String, dynamic>>.from(existingElements));
+      for (final element in incomingElements) {
+        final elementIdValue = element['id'];
+        if (elementIdValue == null) continue;
+        final sid = elementIdValue.toString();
+        if (seenIds.contains(sid)) continue;
+        seenIds.add(sid);
+        appended.add(element);
+      }
+      merged['elements'] = appended;
+    }
+    if (payload.stages.isNotEmpty) {
+      final existingStages = merged['stages'];
+      final stageByNum = <int, Map<String, dynamic>>{};
+      if (existingStages is List) {
+        for (final stage in existingStages) {
+          if (stage is Map && stage['stage'] is num) {
+            stageByNum[stage['stage'] as int] = Map<String, dynamic>.from(stage);
+          }
+        }
+      }
+      for (final stage in payload.stages) {
+        final stageNumRaw = stage['stage'];
+        if (stageNumRaw == null || stageNumRaw is! num) continue;
+        final stageNum = stageNumRaw.toInt();
+        final mergedStage = <String, dynamic>{};
+        if (stageByNum.containsKey(stageNum)) mergedStage.addAll(stageByNum[stageNum]!);
+        mergedStage.addAll(stage);
+        final oldIds = stageByNum[stageNum]?['element_ids'] as List<dynamic>?;
+        final newIds = stage['element_ids'] as List<dynamic>?;
+        final ids = <String>[];
+        for (final src in <List<dynamic>?>[oldIds, newIds]) {
+          if (src != null) {
+            for (final item in src) {
+              final sid = item.toString();
+              if (!ids.contains(sid)) ids.add(sid);
+            }
+          }
+        }
+        if (ids.isNotEmpty) mergedStage['element_ids'] = ids;
+        stageByNum[stageNum] = mergedStage;
+      }
+      final ordered = <Map<String, dynamic>>[];
+      for (final num in stageByNum.keys.toList()..sort()) {
+        ordered.add(stageByNum[num]!);
+      }
+      merged['stages'] = ordered;
+    }
+    if (payload.triggers.isNotEmpty) {
+      final existingTriggers = merged['triggers'];
+      final seen = <String>{};
+      if (existingTriggers is List) {
+        for (final t in existingTriggers) {
+          if (t is Map) {
+            seen.add('${t['phrase'] ?? ''}|${t['target'] ?? ''}|${t['action'] ?? ''}');
+          }
+        }
+      }
+      final appended = <Map<String, dynamic>>[];
+      if (existingTriggers is List) appended.addAll(List<Map<String, dynamic>>.from(existingTriggers));
+      for (final trigger in payload.triggers) {
+        final key = '${trigger['phrase'] ?? ''}|${trigger['target'] ?? ''}|${trigger['action'] ?? ''}';
+        if (seen.contains(key)) continue;
+        seen.add(key);
+        appended.add(trigger);
+      }
+      merged['triggers'] = appended;
+    }
+    if (payload.batchId != null) {
+      final batchMeta = <Map<String, dynamic>>[];
+      final existingBatches = merged['batches'];
+      if (existingBatches is List) batchMeta.addAll(List<Map<String, dynamic>>.from(existingBatches));
+      if (!batchMeta.any((b) => b['batch_id'] == payload.batchId)) {
+        batchMeta.add(<String, dynamic>{
+          'batch_id': payload.batchId,
+          'batch_index': payload.batchIndex,
+          'element_count': payload.elements.length,
+          'sequence': event.sequence,
+        });
+        merged['batches'] = batchMeta;
+      }
+    }
+    if (payload.complete) merged['complete'] = true;
+    merged['last_extended_sequence'] = event.sequence;
+    builder.elements[id] = existing.copyWith(
+      payload: Map<String, dynamic>.unmodifiable(merged),
+      updatedSequence: event.sequence,
+    );
   }
 
   static void _applyUpdateText(_DocumentBuilder builder, BoardEvent event) {

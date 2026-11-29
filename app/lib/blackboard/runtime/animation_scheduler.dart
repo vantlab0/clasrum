@@ -135,6 +135,7 @@ class BoardAnimationScheduler {
   Completer<void>? _idleCompleter;
   bool _disposed = false;
   bool _paused = false;
+  bool _ambient = false;
 
   /// Fired after every animation frame (after [repaint] notifies).
   VoidCallback? onFrame;
@@ -148,6 +149,17 @@ class BoardAnimationScheduler {
   /// Monotonic frame counter (bumped on every tick) for painter invalidation.
   int get frameEpoch => _frameEpoch;
 
+  /// Current reveal clock. Used by lightweight ambient painters (e.g. the
+  /// waiting pen) that are not themselves a reveal.
+  Duration get animationClock => _clock;
+
+  /// Whether ambient (non-reveal) ticking is active. Does NOT count toward
+  /// [isAnimating]; [waitForIdle] is unaffected.
+  bool get isAmbient => _ambient;
+
+  /// Keeps the single ticker running for an ambient painter (waiting pen)
+  /// without registering a reveal. Idempotent.
+
   bool get isAnimating => _reveals.isNotEmpty || _moves.isNotEmpty;
 
   bool get isIdle => !isAnimating;
@@ -156,6 +168,20 @@ class BoardAnimationScheduler {
   /// animation progress is preserved; new reveals wait at progress 0 until
   /// [resume] is called.
   bool get isPaused => _paused;
+
+  void startAmbient() {
+    if (_disposed || _ambient) return;
+    _ambient = true;
+    _ensureDriver();
+    _notifyFrame();
+  }
+
+  /// Stops ambient ticking; the ticker stops if no reveal is active.
+  void stopAmbient() {
+    if (!_ambient) return;
+    _ambient = false;
+    _maybeGoIdle();
+  }
 
   /// Bumps the repaint epoch without advancing the clock. Document-only changes
   /// (instant events, snapshot restores, erases) must invalidate the painter.
@@ -363,6 +389,8 @@ class BoardAnimationScheduler {
         return const Duration(milliseconds: 1450);
       case BoardEventType.drawPlan:
         return const Duration(milliseconds: 1800);
+      case BoardEventType.extendDrawPlan:
+        return const Duration(milliseconds: 900);
       case BoardEventType.createCoordinateSystem:
         return const Duration(milliseconds: 720);
       case BoardEventType.plotFunction:
@@ -399,6 +427,7 @@ class BoardAnimationScheduler {
     _reveals.clear();
     _moves.clear();
     _activeLevels.clear();
+    _ambient = false;
     _driver?.dispose();
     _driver = null;
     final completer = _idleCompleter;
@@ -444,6 +473,7 @@ class BoardAnimationScheduler {
     _lastDriverElapsed = driverElapsed;
     _clock += delta;
     _advance();
+    if (_ambient && !_disposed) _notifyFrame();
   }
 
   void _advance() {
@@ -515,7 +545,7 @@ class BoardAnimationScheduler {
   }
 
   void _maybeGoIdle() {
-    if (isAnimating) return;
+    if (isAnimating || _ambient) return;
     _driver?.stop();
     final completer = _idleCompleter;
     _idleCompleter = null;
@@ -530,5 +560,6 @@ class BoardAnimationScheduler {
   void debugAdvanceClock(Duration delta) {
     _clock += delta;
     _advance();
+    if (_ambient && !_disposed) _notifyFrame();
   }
 }

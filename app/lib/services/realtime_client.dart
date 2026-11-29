@@ -18,6 +18,7 @@ enum RealtimeMessageType {
   boardEvent,
   boardEvents,
   boardSnapshot,
+  drawingLifecycle,
   audioDelta,
   audioDone,
   audioTruncated,
@@ -561,6 +562,8 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.boardEvents;
       case 'board.snapshot':
         return RealtimeMessageType.boardSnapshot;
+      case 'drawing.lifecycle':
+        return RealtimeMessageType.drawingLifecycle;
       case 'audio.delta':
         return RealtimeMessageType.audioDelta;
       case 'audio.done':
