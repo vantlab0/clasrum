@@ -1,11 +1,25 @@
 import 'package:flutter/material.dart';
 
-/// míngbai premium UI palette — strict monochrome design system.
+/// míngbai premium UI palette — slate-navy primary with neutral glass.
 /// Blackboard/chalk rendering uses its own palette in `blackboard/model`.
 abstract final class AppColors {
-  // Pure-black rebrand: primary actions and selection are true black.
-  static const Color accent = Color(0xFF000000);
-  static const Color blue = accent; // legacy alias; no longer blue/red
+  // ── Primary identity ─────────────────────────────────────────────────
+  /// Deep slate navy: the single primary color used by actions, active
+  /// navigation states and UI indicators across the interface.
+  static const Color primary = Color(0xFF2B3E5C);
+  static const Color primaryMid = Color(0xFF72849E);
+  static const Color iceWhite = Color(0xFFF4F6F9);
+
+  /// Card surface gradient: navy → steel blue-grey → soft ice-white.
+  static const Color cardGradientStart = primary;
+  static const Color cardGradientMid = primaryMid;
+  static const Color cardGradientEnd = iceWhite;
+
+  /// Razor-thin light catching the top and left bevel of a physical card.
+  static const Color cardEdgeHighlight = Color(0x40FFFFFF);
+
+  static const Color accent = primary;
+  static const Color blue = accent; // legacy alias
 
   static const Color background = Color(0xFF0A0A0A); // off-black app canvas
   static const Color surface = Color(0xFF0B0B0B); // solid black glass base
@@ -99,22 +113,22 @@ abstract final class AppShadows {
     ),
   ];
 
-  /// Shadow for the black capsule primary action on a glass surface.
+  /// Shadow for the slate capsule primary action on a glass surface.
   static const List<BoxShadow> primaryAction = <BoxShadow>[
     BoxShadow(
-      color: Color(0x5A000000),
+      color: Color(0x3D2B3E5C),
       blurRadius: 16,
       spreadRadius: -3,
       offset: Offset(0, 8),
     ),
   ];
 
+  /// Wide, low-opacity blue-tinted shadow that makes session cards float.
   static const List<BoxShadow> sessionCard = <BoxShadow>[
     BoxShadow(
-      color: Color(0x33000000),
-      blurRadius: 18,
-      spreadRadius: -4,
-      offset: Offset(0, 8),
+      color: Color(0x242B3E5C), // rgba(43, 62, 92, 0.14)
+      blurRadius: 24,
+      offset: Offset(0, 10),
     ),
   ];
 

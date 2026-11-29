@@ -240,7 +240,7 @@ class _HomeScreenState extends State<HomeScreen> {
             const Text(
               'Rename session',
               style: TextStyle(
-                color: AppColors.deepBlack,
+                color: AppColors.primary,
                 fontSize: 18,
                 fontWeight: FontWeight.w600,
               ),
@@ -249,8 +249,8 @@ class _HomeScreenState extends State<HomeScreen> {
             TextField(
               controller: controller,
               autofocus: true,
-              style: const TextStyle(color: AppColors.deepBlack),
-              cursorColor: AppColors.deepBlack,
+              style: const TextStyle(color: AppColors.primary),
+              cursorColor: AppColors.primary,
               decoration: const InputDecoration(
                 hintText: 'Session title',
                 hintStyle: TextStyle(color: AppColors.mediumGraphite),
@@ -269,7 +269,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.all(Radius.circular(14)),
                   borderSide:
-                      BorderSide(color: AppColors.deepBlack, width: 1.2),
+                      BorderSide(color: AppColors.primary, width: 1.2),
                 ),
               ),
             ),
@@ -319,7 +319,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 const Text(
                   'Delete session?',
                   style: TextStyle(
-                    color: AppColors.deepBlack,
+                    color: AppColors.primary,
                     fontSize: 18,
                     fontWeight: FontWeight.w600,
                   ),
@@ -404,7 +404,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: SafeArea(
               bottom: false,
               child: RefreshIndicator(
-                color: AppColors.deepBlack,
+                color: AppColors.primary,
                 backgroundColor: AppColors.pureWhite,
                 onRefresh: _loadLessons,
                 child: ListView(
@@ -415,7 +415,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     const Text(
                       'What do you want to learn today?',
                       style: TextStyle(
-                        color: AppColors.darkGraphite,
+                        color: AppColors.primary,
                         fontSize: 25,
                         fontWeight: FontWeight.w600,
                         height: 1.24,
@@ -439,7 +439,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     const Text(
                       'Recent sessions',
                       style: TextStyle(
-                        color: AppColors.deepBlack,
+                        color: AppColors.primary,
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
                         letterSpacing: -0.2,
@@ -469,7 +469,7 @@ class _HomeScreenState extends State<HomeScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              color: AppColors.deepBlack,
+              color: AppColors.primary,
               fontSize: 21,
               fontWeight: FontWeight.w600,
               height: 1.25,
@@ -507,7 +507,7 @@ class _HomeScreenState extends State<HomeScreen> {
               border: Border(
                 bottom: BorderSide(
                   color: _topicFocused
-                      ? AppColors.deepBlack.withValues(alpha: 0.45)
+                      ? AppColors.primary.withValues(alpha: 0.55)
                       : Colors.transparent,
                   width: _topicFocused ? 1.2 : 1.0,
                 ),
@@ -520,12 +520,12 @@ class _HomeScreenState extends State<HomeScreen> {
               maxLines: 5,
               maxLength: 500,
               style: const TextStyle(
-                color: AppColors.deepBlack,
+                color: AppColors.primary,
                 fontSize: 15.5,
                 height: 1.45,
                 fontWeight: FontWeight.w500,
               ),
-              cursorColor: AppColors.deepBlack,
+              cursorColor: AppColors.primary,
               decoration: const InputDecoration(
                 hintText: 'e.g. Introduction to Differentiation',
                 hintStyle: TextStyle(
@@ -584,7 +584,7 @@ class _HomeScreenState extends State<HomeScreen> {
             height: 22,
             child: CircularProgressIndicator(
               strokeWidth: 2,
-              color: AppColors.deepBlack,
+              color: AppColors.primary,
             ),
           ),
         ),
@@ -616,10 +616,11 @@ class _HomeScreenState extends State<HomeScreen> {
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 2,
-        mainAxisSpacing: 12,
-        crossAxisSpacing: 12,
-        childAspectRatio: 0.78,
+        // Single full-width column with comfortable vertical breathing room.
+        crossAxisCount: 1,
+        mainAxisSpacing: 14,
+        crossAxisSpacing: 0,
+        mainAxisExtent: 140,
       ),
       itemCount: lessons.length,
       itemBuilder: (context, index) {
@@ -708,7 +709,7 @@ class _ConfigPill extends StatelessWidget {
                 Text(
                   label,
                   style: const TextStyle(
-                    color: AppColors.darkGraphite,
+                    color: AppColors.primary,
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
                   ),
@@ -717,7 +718,7 @@ class _ConfigPill extends StatelessWidget {
                 const PwonyIcon(
                   PwonyIconKind.chevronDown,
                   size: 14,
-                  color: AppColors.mediumGraphite,
+                  color: AppColors.primary,
                 ),
               ],
             ),
@@ -779,8 +780,8 @@ class __StartButtonState extends State<_StartButton>
           child: FilledButton(
             onPressed: widget.onPressed,
             style: FilledButton.styleFrom(
-              backgroundColor: AppColors.pureBlack,
-              disabledBackgroundColor: AppColors.darkGraphite,
+              backgroundColor: AppColors.primary,
+              disabledBackgroundColor: AppColors.primaryMid,
               foregroundColor: AppColors.pureWhite,
               side:
                   BorderSide(color: AppColors.pureWhite.withValues(alpha: 0.22)),
@@ -901,7 +902,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               const Text(
                 'Lesson setup',
                 style: TextStyle(
-                  color: AppColors.deepBlack,
+                  color: AppColors.primary,
                   fontSize: 21,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.4,
@@ -972,7 +973,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               FilledButton(
                 onPressed: () => Navigator.of(context).pop(),
                 style: FilledButton.styleFrom(
-                  backgroundColor: AppColors.pureBlack,
+                  backgroundColor: AppColors.primary,
                   foregroundColor: AppColors.pureWhite,
                   side:
                       BorderSide(color: AppColors.pureWhite.withValues(alpha: 0.2)),
@@ -1022,10 +1023,10 @@ class _ConfigChoice extends StatelessWidget {
             curve: Curves.easeOutCubic,
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 11),
             decoration: BoxDecoration(
-              color: selected ? AppColors.pureBlack : AppColors.softWhite,
+              color: selected ? AppColors.primary : AppColors.softWhite,
               borderRadius: BorderRadius.circular(AppRadius.capsule),
               border: Border.all(
-                color: selected ? AppColors.pureBlack : AppColors.silver,
+                color: selected ? AppColors.primary : AppColors.silver,
               ),
               boxShadow: selected ? AppShadows.selectedChip : null,
             ),
@@ -1048,7 +1049,9 @@ class _ConfigChoice extends StatelessWidget {
 
 enum _SessionMenuAction { rename, delete, share }
 
-class _RecentSessionCard extends StatelessWidget {
+/// Full-width session card: diagonal slate-navy → steel → ice-white glass,
+/// layered frosted arcs, blue-tinted elevation and a physical press response.
+class _RecentSessionCard extends StatefulWidget {
   const _RecentSessionCard({
     required this.imageUrl,
     required this.title,
@@ -1064,174 +1067,179 @@ class _RecentSessionCard extends StatelessWidget {
   final ValueChanged<_SessionMenuAction> onMenuSelected;
 
   @override
+  State<_RecentSessionCard> createState() => _RecentSessionCardState();
+}
+
+class _RecentSessionCardState extends State<_RecentSessionCard> {
+  bool _pressed = false;
+
+  void _setPressed(bool value) {
+    if (_pressed != value && mounted) setState(() => _pressed = value);
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        boxShadow: AppShadows.sessionCard,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(22),
-        child: Material(
-          color: AppColors.pureWhite,
-          child: InkWell(
-            onTap: onTap,
-            splashColor: AppColors.pureWhite.withValues(alpha: 0.16),
-            highlightColor: AppColors.pureWhite.withValues(alpha: 0.08),
-            child: Stack(
-              fit: StackFit.expand,
-              children: <Widget>[
-                Image.network(
-                  imageUrl,
-                  fit: BoxFit.cover,
-                  // Monochrome treatment keeps every thumbnail in the same
-                  // black-and-white material language as the interface.
-                  color: AppColors.lightGraphite,
-                  colorBlendMode: BlendMode.saturation,
-                  errorBuilder: (context, error, stackTrace) => Container(
-                    color: AppColors.silver,
-                    alignment: Alignment.center,
-                    child: const PwonyIcon(
-                      PwonyIconKind.notes,
-                      size: 28,
-                      color: AppColors.mediumGraphite,
-                    ),
-                  ),
-                  loadingBuilder: (context, child, loadingProgress) {
-                    if (loadingProgress == null) return child;
-                    return Container(
-                      color: AppColors.softWhite,
-                      alignment: Alignment.center,
-                      child: const SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.darkGraphite,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-                // Gentle gradient, not a hard band, for caption legibility.
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
-                        stops: <double>[0.38, 1.0],
-                        colors: <Color>[
-                          Color(0x00000000),
-                          Color(0xD9000000),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-                const Positioned.fill(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.all(Radius.circular(22)),
-                      border: Border.fromBorderSide(
-                        BorderSide(
-                          color: Color(0x3DFFFFFF),
-                          width: 1,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-                Positioned(
-                  top: 8,
-                  right: 8,
-                  child: Material(
-                    color: Colors.black.withValues(alpha: 0.26),
-                    shape: const CircleBorder(),
-                    child: PopupMenuButton<_SessionMenuAction>(
-                      tooltip: 'Session options',
-                      icon: const PwonyIcon(
-                        PwonyIconKind.moreOptions,
-                        size: 18,
-                        color: AppColors.pureWhite,
-                      ),
-                      onSelected: onMenuSelected,
-                      color: AppColors.surfaceHigh,
-                      itemBuilder: (context) =>
-                          const <PopupMenuEntry<_SessionMenuAction>>[
-                        PopupMenuItem<_SessionMenuAction>(
-                          value: _SessionMenuAction.rename,
-                          child: Text('Rename'),
-                        ),
-                        PopupMenuItem<_SessionMenuAction>(
-                          value: _SessionMenuAction.delete,
-                          child: Text('Delete'),
-                        ),
-                        PopupMenuItem<_SessionMenuAction>(
-                          value: _SessionMenuAction.share,
-                          child: Text('Share'),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(12, 10, 10, 12),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.end,
-                      children: <Widget>[
-                        Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: <Widget>[
-                              Text(
-                                title,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  color: AppColors.pureWhite,
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
-                                  height: 1.2,
-                                  shadows: <Shadow>[
-                                    Shadow(
-                                      color: Color(0x80000000),
-                                      blurRadius: 4,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                timestamp,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  color: AppColors.pureWhite
-                                      .withValues(alpha: 0.86),
-                                  fontSize: 11,
-                                ),
-                              ),
+    final description = widget.timestamp == '—'
+        ? 'Not opened yet'
+        : 'Last opened ${widget.timestamp}';
+    return AnimatedScale(
+      scale: _pressed ? 0.98 : 1.0,
+      duration: const Duration(milliseconds: 180),
+      curve: Curves.easeOutCubic,
+      child: Listener(
+        onPointerDown: (PointerDownEvent _) => _setPressed(true),
+        onPointerUp: (PointerUpEvent _) => _setPressed(false),
+        onPointerCancel: (PointerCancelEvent _) => _setPressed(false),
+        child: Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(20),
+            boxShadow: AppShadows.sessionCard,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: Material(
+              color: AppColors.cardGradientStart,
+              child: InkWell(
+                onTap: widget.onTap,
+                splashColor: AppColors.pureWhite.withValues(alpha: 0.16),
+                highlightColor: AppColors.pureWhite.withValues(alpha: 0.06),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    // Exact diagonal surface gradient.
+                    const Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topLeft,
+                            end: Alignment.bottomRight,
+                            stops: <double>[0.0, 0.55, 1.0],
+                            colors: <Color>[
+                              AppColors.cardGradientStart,
+                              AppColors.cardGradientMid,
+                              AppColors.cardGradientEnd,
                             ],
                           ),
                         ),
-                        const SizedBox(width: 6),
-                        const Padding(
-                          padding: EdgeInsets.only(bottom: 2),
-                          child: PwonyIcon(
-                            PwonyIconKind.chevronRight,
-                            size: 16,
-                            color: AppColors.pureWhite,
+                      ),
+                    ),
+                    // Session imagery is kept as a faint underlay so the
+                    // specified gradient stays the dominant surface material.
+                    Positioned.fill(
+                      child: Opacity(
+                        opacity: 0.12,
+                        child: Image.network(
+                          widget.imageUrl,
+                          fit: BoxFit.cover,
+                          color: AppColors.lightGraphite,
+                          colorBlendMode: BlendMode.saturation,
+                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
+                          loadingBuilder: (context, child, progress) {
+                            if (progress == null) return child;
+                            return const SizedBox.shrink();
+                          },
+                        ),
+                      ),
+                    ),
+                    // Low-opacity curved glass arcs for layered depth.
+                    const Positioned.fill(
+                      child: CustomPaint(painter: _CardArcsPainter()),
+                    ),
+                    // Razor-thin highlight catching the top and left bevel.
+                    const Positioned.fill(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.all(Radius.circular(20)),
+                          border: Border(
+                            top: BorderSide(
+                              color: AppColors.cardEdgeHighlight,
+                              width: 1,
+                            ),
+                            left: BorderSide(
+                              color: AppColors.cardEdgeHighlight,
+                              width: 1,
+                            ),
                           ),
                         ),
-                      ],
+                      ),
                     ),
-                  ),
+                    Positioned(
+                      top: 8,
+                      right: 8,
+                      child: Material(
+                        color: AppColors.pureWhite.withValues(alpha: 0.1),
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: PopupMenuButton<_SessionMenuAction>(
+                          tooltip: 'Session options',
+                          icon: const PwonyIcon(
+                            PwonyIconKind.moreOptions,
+                            size: 18,
+                            color: AppColors.pureWhite,
+                          ),
+                          onSelected: widget.onMenuSelected,
+                          color: AppColors.cardGradientStart,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                          itemBuilder: (context) =>
+                              const <PopupMenuEntry<_SessionMenuAction>>[
+                            PopupMenuItem<_SessionMenuAction>(
+                              value: _SessionMenuAction.rename,
+                              child: Text('Rename',
+                                  style: TextStyle(color: AppColors.pureWhite)),
+                            ),
+                            PopupMenuItem<_SessionMenuAction>(
+                              value: _SessionMenuAction.delete,
+                              child: Text('Delete',
+                                  style: TextStyle(color: AppColors.pureWhite)),
+                            ),
+                            PopupMenuItem<_SessionMenuAction>(
+                              value: _SessionMenuAction.share,
+                              child: Text('Share',
+                                  style: TextStyle(color: AppColors.pureWhite)),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    // Title and description stay in the dark upper-left zone.
+                    Positioned(
+                      left: 18,
+                      right: 58,
+                      top: 44,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            widget.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: AppColors.pureWhite,
+                              fontSize: 16,
+                              fontWeight: FontWeight.w700,
+                              height: 1.2,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            description,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xD1FFFFFF), // rgba(255,255,255,0.82)
+                              fontSize: 12.5,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -1239,3 +1247,83 @@ class _RecentSessionCard extends StatelessWidget {
     );
   }
 }
+
+/// Curved, low-opacity glass arcs laid over the card gradient.
+class _CardArcsPainter extends CustomPainter {
+  const _CardArcsPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final Paint wide = Paint()
+      ..color = const Color(0x08FFFFFF)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = size.height * 0.3;
+    final Paint hairline = Paint()
+      ..color = const Color(0x14FFFFFF) // rgba(255, 255, 255, 0.08)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.2
+      ..isAntiAlias = true;
+
+    canvas.save();
+    canvas.clipRect(Offset.zero & size);
+
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width * -0.08, size.height * 1.05)
+        ..cubicTo(
+          size.width * 0.24,
+          size.height * 0.26,
+          size.width * 0.63,
+          size.height * 1.12,
+          size.width * 1.06,
+          size.height * 0.16,
+        ),
+      wide,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width * -0.08, size.height * 1.05)
+        ..cubicTo(
+          size.width * 0.24,
+          size.height * 0.26,
+          size.width * 0.63,
+          size.height * 1.12,
+          size.width * 1.06,
+          size.height * 0.16,
+        ),
+      hairline,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width * -0.05, size.height * 1.18)
+        ..cubicTo(
+          size.width * 0.34,
+          size.height * 0.62,
+          size.width * 0.72,
+          size.height * 1.2,
+          size.width * 1.05,
+          size.height * 0.46,
+        ),
+      hairline,
+    );
+    canvas.drawPath(
+      Path()
+        ..moveTo(size.width * 0.06, size.height * -0.1)
+        ..cubicTo(
+          size.width * 0.42,
+          size.height * 0.5,
+          size.width * 0.7,
+          size.height * -0.16,
+          size.width * 1.04,
+          size.height * 0.62,
+        ),
+      hairline,
+    );
+
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(covariant _CardArcsPainter oldDelegate) => false;
+}
+

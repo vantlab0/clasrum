@@ -99,14 +99,18 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
         renderBox.localToGlobal(Offset.zero, ancestor: overlayBox);
     final targetSize = renderBox.size;
     final screenSize = overlayBox.size;
-    const menuWidth = 228.0;
+    const menuWidth = 280.0;
     const edge = 12.0;
+    const rightInset = 10.0;
     final top = (targetOffset.dy + targetSize.height + 8).clamp(
       edge,
       screenSize.height - edge - 8,
     );
-    final desiredLeft = targetOffset.dx + targetSize.width - menuWidth;
-    final left = desiredLeft.clamp(edge, screenSize.width - menuWidth - edge);
+    // Right-align the enlarged menu close to the viewport edge.
+    final left = (screenSize.width - menuWidth - rightInset).clamp(
+      edge,
+      screenSize.width - menuWidth - edge,
+    );
 
     _entry = OverlayEntry(
       builder: (context) {
@@ -355,7 +359,7 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                                   PwonyIconKind.profile,
                                   size: widget.size * 0.5,
                                   color: widget.light
-                                      ? AppColors.darkGraphite
+                                      ? AppColors.primary
                                       : AppColors.muted,
                                 ),
                               ),
@@ -364,7 +368,7 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                               PwonyIconKind.profile,
                               size: widget.size * 0.5,
                               color: widget.light
-                                  ? AppColors.darkGraphite
+                                  ? AppColors.primary
                                   : AppColors.muted,
                             ),
                     ),
@@ -395,10 +399,9 @@ class _AccountDropdownMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final Color foreground =
-        light ? AppColors.darkGraphite : AppColors.white;
+    final Color foreground = light ? AppColors.primary : AppColors.white;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(22),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
@@ -406,7 +409,7 @@ class _AccountDropdownMenu extends StatelessWidget {
             color: light
                 ? AppColors.pureWhite.withValues(alpha: 0.94)
                 : AppColors.surface.withValues(alpha: 0.58),
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: BorderRadius.circular(22),
             border: Border.all(
               color: light
                   ? AppColors.pureWhite.withValues(alpha: 0.9)
@@ -422,7 +425,7 @@ class _AccountDropdownMenu extends StatelessWidget {
                     ),
                   ],
           ),
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(vertical: 12),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
@@ -494,11 +497,11 @@ class _MenuItemState extends State<_MenuItem> {
     final active = _hovered || _pressed;
     final bg = active
         ? (widget.light
-            ? AppColors.darkGraphite.withValues(alpha: 0.06)
+            ? AppColors.primary.withValues(alpha: 0.07)
             : AppColors.white.withValues(alpha: 0.06))
         : Colors.transparent;
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       child: MouseRegion(
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -511,22 +514,22 @@ class _MenuItemState extends State<_MenuItem> {
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 140),
             curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 17),
             decoration: BoxDecoration(
               color: bg,
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: BorderRadius.circular(14),
             ),
             child: Row(
               children: <Widget>[
-                PwonyIcon(widget.icon, size: 18, color: widget.foreground),
-                const SizedBox(width: 12),
+                PwonyIcon(widget.icon, size: 20, color: widget.foreground),
+                const SizedBox(width: 14),
                 Expanded(
                   child: Text(
                     widget.label,
                     style: TextStyle(
                       color: widget.foreground,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w500,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
                 ),

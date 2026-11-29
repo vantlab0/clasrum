@@ -265,7 +265,9 @@ class _MonochromeLiquidGlassNavBarState
             showWhenUnlinked: false,
             targetAnchor: Alignment.topRight,
             followerAnchor: Alignment.bottomRight,
-            offset: const Offset(0, -14),
+            // Shift right so the enlarged menu sits ~10px from the viewport
+            // edge, and lift it clear of the dock.
+            offset: const Offset(10, -18),
             child: FadeTransition(
               opacity: _popoverFade,
               child: ScaleTransition(
@@ -274,15 +276,16 @@ class _MonochromeLiquidGlassNavBarState
                 child: Material(
                   color: Colors.transparent,
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(26),
+                    borderRadius: BorderRadius.circular(28),
                     child: BackdropFilter(
                       filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                       child: Container(
-                        width: 215,
-                        padding: const EdgeInsets.all(8),
+                        // Larger surface with generous item height.
+                        width: 280,
+                        padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: AppColors.pureWhite.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(26),
+                          borderRadius: BorderRadius.circular(28),
                           border: Border.all(
                             color: AppColors.pureWhite.withValues(alpha: 0.9),
                           ),
@@ -310,28 +313,34 @@ class _MonochromeLiquidGlassNavBarState
 
   Widget _buildPopoverItem(String title) {
     return InkWell(
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(20),
+      splashColor: AppColors.primary.withValues(alpha: 0.12),
+      highlightColor: AppColors.primary.withValues(alpha: 0.05),
       onTap: () {
         _toggleMenu();
         widget.onMenuActionSelected?.call(title);
       },
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
         child: Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: <Widget>[
-            Text(
-              title,
-              style: const TextStyle(
-                color: AppColors.darkGraphite,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+            Flexible(
+              child: Text(
+                title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ),
             const PwonyIcon(
               PwonyIconKind.chevronRight,
-              size: 16,
-              color: AppColors.mediumGraphite,
+              size: 18,
+              color: AppColors.primary,
             ),
           ],
         ),
@@ -411,7 +420,7 @@ class _MonochromeLiquidGlassNavBarState
                               item.icon,
                               size: 22,
                               color: isSelected
-                                  ? AppColors.deepBlack
+                                  ? AppColors.primary
                                   : AppColors.mediumGraphite,
                             ),
                           ),
@@ -422,7 +431,7 @@ class _MonochromeLiquidGlassNavBarState
                               curve: Curves.easeOutCubic,
                               style: TextStyle(
                                 color: isSelected
-                                    ? AppColors.deepBlack
+                                    ? AppColors.primary
                                     : AppColors.mediumGraphite,
                                 fontSize: isSelected ? 14 : 13,
                                 fontWeight: isSelected
@@ -462,7 +471,7 @@ class _MonochromeLiquidGlassNavBarState
                   size: const Size(78, 78),
                   painter: _OrganicLiquidPainter(
                     progress: _morphController.value,
-                    color: AppColors.pureBlack.withValues(alpha: 0.2),
+                    color: AppColors.primary.withValues(alpha: 0.22),
                   ),
                 );
               },
@@ -487,8 +496,8 @@ class _MonochromeLiquidGlassNavBarState
                         height: 68,
                         decoration: BoxDecoration(
                           shape: BoxShape.circle,
-                          color: AppColors.pureBlack.withValues(
-                            alpha: _isMenuOpen ? 0.98 : 0.92,
+                          color: AppColors.primary.withValues(
+                            alpha: _isMenuOpen ? 0.98 : 0.94,
                           ),
                           border: Border.all(
                             color: AppColors.pureWhite.withValues(alpha: 0.28),

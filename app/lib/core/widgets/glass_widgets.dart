@@ -273,7 +273,7 @@ class SecondaryActionButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final foreground = light ? AppColors.darkGraphite : AppColors.white;
+    final foreground = light ? AppColors.primary : AppColors.white;
     final style = OutlinedButton.styleFrom(
       foregroundColor: foreground,
       minimumSize: Size(compact ? 0 : 64, compact ? 40 : 44),
