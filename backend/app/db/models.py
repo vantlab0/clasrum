@@ -109,6 +109,7 @@ class Lesson(IdMixin, TimestampMixin, Base):
     )
     topic: Mapped[str] = mapped_column(String(500), nullable=False)
     subject: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    learning_description: Mapped[str | None] = mapped_column(Text, nullable=True)
     learning_level: Mapped[str] = mapped_column(String(32), default="high_school", nullable=False)
     duration_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="created", nullable=False)

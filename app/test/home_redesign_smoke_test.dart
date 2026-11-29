@@ -22,10 +22,15 @@ Widget _app(AppStorage storage) {
   );
 }
 
+Finder _semantics(String label) => find.byWidgetPredicate(
+      (widget) => widget is Semantics && widget.properties.label == label,
+    );
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('home renders and config sheet stays synchronized', (tester) async {
+  testWidgets('home keeps a minimal input bar and dedicated setup sheet',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
     await tester.pumpWidget(_app(storage));
@@ -34,18 +39,25 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(find.text('What do you want to learn today?'), findsOneWidget);
     expect(find.text('Recent sessions'), findsOneWidget);
-    expect(find.text('30 min'), findsOneWidget);
-    expect(find.text('Beginner'), findsOneWidget);
+    // The inline bar no longer carries level or duration controls.
+    expect(find.text('Beginner'), findsNothing);
+    expect(find.text('30 min'), findsNothing);
 
-    await tester.tap(find.bySemanticsLabel(RegExp(r'Duration')));
+    await tester.tap(_semantics('Lesson setup'));
     await tester.pumpAndSettle();
     expect(find.text('Lesson setup'), findsOneWidget);
-    await tester.tap(find.text('45 min'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Done'));
-    await tester.pumpAndSettle();
+    expect(find.text('TOPIC'), findsOneWidget);
+    expect(find.text('DURATION'), findsOneWidget);
+    expect(find.text('LEARNING CONTEXT'), findsOneWidget);
+    expect(_semantics('Generate learning description with AI'), findsOneWidget);
+    expect(find.text('Start Learning'), findsOneWidget);
 
+    await tester.tap(_semantics('Duration: 45 min'));
+    await tester.pumpAndSettle();
     expect(find.text('45 min'), findsOneWidget);
+
+    await tester.tap(_semantics('Close Lesson setup'));
+    await tester.pumpAndSettle();
     // Persistence still happens in _createLesson(), exactly as before.
     expect(storage.defaultDurationMinutes, isNull);
     expect(tester.takeException(), isNull);

@@ -169,14 +169,21 @@ class _ProfileScreenState extends State<ProfileScreen> {
           context: context,
           barrierColor: Colors.black.withValues(alpha: 0.55),
           builder: (context) => AlertDialog(
-            title: const Text('Delete all your data?'),
+            backgroundColor: AppColors.pureWhite,
+            surfaceTintColor: Colors.transparent,
+            title: const Text(
+              'Delete all your data?',
+              style: TextStyle(color: AppColors.primary),
+            ),
             content: const Text(
               'This permanently removes your lessons, transcripts, board history, '
               'notes and learning memory. It cannot be undone.',
+              style: TextStyle(color: AppColors.darkGraphite),
             ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
+                style: TextButton.styleFrom(foregroundColor: AppColors.primary),
                 child: const Text('Cancel'),
               ),
               FilledButton(
@@ -258,95 +265,93 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomPad = 110 + MediaQuery.paddingOf(context).bottom;
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: _loading
-            ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-            : ListView(
-                padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPad),
-                children: <Widget>[
-                  _buildHeader(context),
-                  const SizedBox(height: 24),
-                  if (_student == null)
-                    _signedOutState()
-                  else ...[
-                    _group(
-                      title: 'Account',
-                      children: <Widget>[
-                        _infoRow('Name',
-                            _student!['display_name'] as String? ?? '—'),
-                        _divider(),
-                        _infoRow('Email', _student!['email'] as String? ?? '—'),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    _group(
-                      title: 'Learning defaults',
-                      children: <Widget>[
-                        _infoRow(
-                          'Level',
-                          levelLabel(_student!['default_level'] as String? ??
-                              widget.storage.defaultLearningLevel ??
-                              'beginner'),
-                        ),
-                        _divider(),
-                        _infoRow(
-                          'Duration',
-                          durationLabel(
-                            (_student!['default_duration_minutes'] as int?) ??
-                                widget.storage.defaultDurationMinutes ??
-                                30,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    _group(
-                      title: 'Account actions',
-                      children: <Widget>[
-                        _actionRow(
-                          icon: PwonyIconKind.logout,
-                          label: 'Sign out',
-                          onTap: _signOut,
-                        ),
-                        _divider(),
-                        _actionRow(
-                          icon: PwonyIconKind.delete,
-                          label: _deleting
-                              ? 'Deleting data…'
-                              : 'Delete all my data',
-                          subtitle:
-                              'Removes lessons, transcripts, board history, notes and memory.',
-                          onTap: _deleting ? null : _deleteMyData,
-                          showChevron: !_deleting,
-                          trailing: _deleting
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : null,
-                        ),
-                      ],
-                    ),
-                  ],
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(_error!,
-                        style: const TextStyle(
-                            color: AppColors.white, fontSize: 13)),
-                  ],
-                ],
+    if (_loading) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: 320),
+        child: Center(
+          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+        ),
+      );
+    }
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
+      children: <Widget>[
+        _buildHeader(),
+        const SizedBox(height: 22),
+        if (_student == null)
+          _signedOutState()
+        else ...[
+          _group(
+            title: 'Account',
+            children: <Widget>[
+              _infoRow('Name', _student!['display_name'] as String? ?? '—'),
+              _divider(),
+              _infoRow('Email', _student!['email'] as String? ?? '—'),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _group(
+            title: 'Learning defaults',
+            children: <Widget>[
+              _infoRow(
+                'Level',
+                levelLabel(_student!['default_level'] as String? ??
+                    widget.storage.defaultLearningLevel ??
+                    'beginner'),
               ),
-      ),
+              _divider(),
+              _infoRow(
+                'Duration',
+                durationLabel(
+                  (_student!['default_duration_minutes'] as int?) ??
+                      widget.storage.defaultDurationMinutes ??
+                      30,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          _group(
+            title: 'Account actions',
+            children: <Widget>[
+              _actionRow(
+                icon: PwonyIconKind.logout,
+                label: 'Sign out',
+                onTap: _signOut,
+              ),
+              _divider(),
+              _actionRow(
+                icon: PwonyIconKind.delete,
+                label: _deleting ? 'Deleting data…' : 'Delete all my data',
+                subtitle:
+                    'Removes lessons, transcripts, board history, notes and memory.',
+                onTap: _deleting ? null : _deleteMyData,
+                showChevron: !_deleting,
+                trailing: _deleting
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.primary,
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ],
+        if (_error != null) ...[
+          const SizedBox(height: 12),
+          Text(_error!,
+              style: const TextStyle(
+                  color: AppColors.darkGraphite, fontSize: 13)),
+        ],
+      ],
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader() {
     final name = _student?['display_name'] as String? ?? 'Profile';
     final email = _student?['email'] as String?;
     return Row(
@@ -356,11 +361,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           height: 48,
           decoration: BoxDecoration(
             shape: BoxShape.circle,
-            color: AppColors.surface.withValues(alpha: 0.6),
-            border: Border.all(color: AppColors.border.withValues(alpha: 0.6)),
+            color: AppColors.softWhite,
+            border: Border.all(color: AppColors.silver),
           ),
           child: const PwonyIcon(PwonyIconKind.profile,
-              color: AppColors.muted, size: 22),
+              color: AppColors.primary, size: 22),
         ),
         const SizedBox(width: 14),
         Expanded(
@@ -369,16 +374,18 @@ class _ProfileScreenState extends State<ProfileScreen> {
             children: <Widget>[
               Text(
                 name,
-                style: Theme.of(context)
-                    .textTheme
-                    .titleLarge
-                    ?.copyWith(fontWeight: FontWeight.w600),
+                style: const TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 19,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: -0.2,
+                ),
               ),
               if (email != null && email.isNotEmpty) ...[
                 const SizedBox(height: 2),
                 Text(email,
-                    style:
-                        const TextStyle(color: AppColors.muted, fontSize: 13)),
+                    style: const TextStyle(
+                        color: AppColors.mediumGraphite, fontSize: 13)),
               ],
             ],
           ),
@@ -389,22 +396,25 @@ class _ProfileScreenState extends State<ProfileScreen> {
 
   Widget _signedOutState() {
     return GlassContainer(
+      light: true,
       radius: 18,
       padding: const EdgeInsets.all(20),
-      blurSigma: 8,
-      backgroundOpacity: 0.3,
+      blurSigma: 12,
+      backgroundOpacity: 0.84,
+      borderOpacity: 0.9,
       child: const Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: <Widget>[
           Text('Not signed in',
               style: TextStyle(
-                  color: AppColors.white,
+                  color: AppColors.primary,
                   fontSize: 16,
                   fontWeight: FontWeight.w600)),
           SizedBox(height: 6),
           Text(
             'Sign in to view your account details and learning data.',
-            style: TextStyle(color: AppColors.muted, fontSize: 14, height: 1.5),
+            style: TextStyle(
+                color: AppColors.mediumGraphite, fontSize: 14, height: 1.5),
           ),
         ],
       ),
@@ -420,17 +430,19 @@ class _ProfileScreenState extends State<ProfileScreen> {
           child: Text(
             title,
             style: const TextStyle(
-              color: AppColors.muted,
+              color: AppColors.mediumGraphite,
               fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
           ),
         ),
         GlassContainer(
+          light: true,
           radius: 18,
           padding: EdgeInsets.zero,
-          blurSigma: 8,
-          backgroundOpacity: 0.3,
+          blurSigma: 12,
+          backgroundOpacity: 0.84,
+          borderOpacity: 0.9,
           child: Column(children: children),
         ),
       ],
@@ -444,7 +456,8 @@ class _ProfileScreenState extends State<ProfileScreen> {
         children: <Widget>[
           Expanded(
             child: Text(label,
-                style: const TextStyle(color: AppColors.muted, fontSize: 14)),
+                style: const TextStyle(
+                    color: AppColors.mediumGraphite, fontSize: 14)),
           ),
           const SizedBox(width: 12),
           Flexible(
@@ -452,7 +465,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               value,
               textAlign: TextAlign.right,
               style: const TextStyle(
-                  color: AppColors.white,
+                  color: AppColors.primary,
                   fontSize: 14,
                   fontWeight: FontWeight.w500),
             ),
@@ -471,7 +484,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
     Widget? trailing,
   }) {
     final enabled = onTap != null;
-    final color = enabled ? AppColors.white : AppColors.muted;
+    final color = enabled ? AppColors.darkGraphite : AppColors.lightGraphite;
     return Material(
       type: MaterialType.transparency,
       child: InkWell(
@@ -480,7 +493,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: <Widget>[
-              PwonyIcon(icon, size: 20, color: AppColors.muted),
+              PwonyIcon(
+                icon,
+                size: 20,
+                color: enabled ? AppColors.primary : AppColors.lightGraphite,
+              ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -495,7 +512,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
                       const SizedBox(height: 2),
                       Text(subtitle,
                           style: const TextStyle(
-                              color: AppColors.muted,
+                              color: AppColors.mediumGraphite,
                               fontSize: 12,
                               height: 1.4)),
                     ],
@@ -505,8 +522,9 @@ class _ProfileScreenState extends State<ProfileScreen> {
               if (trailing != null)
                 trailing
               else if (showChevron)
-                const PwonyIcon(PwonyIconKind.chevronRight,
-                    size: 18, color: AppColors.muted),
+                PwonyIcon(PwonyIconKind.chevronRight,
+                    size: 18,
+                    color: enabled ? AppColors.primary : AppColors.lightGraphite),
             ],
           ),
         ),
@@ -519,6 +537,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         thickness: 1,
         indent: 16,
         endIndent: 16,
-        color: AppColors.border.withValues(alpha: 0.35),
+        color: AppColors.silver,
       );
 }

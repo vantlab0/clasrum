@@ -7,10 +7,15 @@ import 'package:http/http.dart' as http;
 import '../../core/config.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
+import '../../core/widgets/feature_input_card.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../core/widgets/pwony_icons.dart';
+import '../../services/learning_context_service.dart';
 
-/// Test Yourself screen — generate a quick AI-grounded quiz from a topic.
+/// Test Yourself entry sheet — generate a quick AI-grounded quiz from a topic.
+///
+/// Generation and assessment stay in the existing backend quiz service; this
+/// widget only presents the flow with the Home input-card language.
 class TestYourselfScreen extends StatefulWidget {
   const TestYourselfScreen({
     super.key,
@@ -18,12 +23,20 @@ class TestYourselfScreen extends StatefulWidget {
     required this.storage,
     this.initialTopic,
     this.initialNoteContent,
+    this.initialDescription,
+    this.initialLessonId,
+    this.initialSubject,
+    this.initialClassLevel,
   });
 
   final AppConfig config;
   final AppStorage storage;
   final String? initialTopic;
   final String? initialNoteContent;
+  final String? initialDescription;
+  final String? initialLessonId;
+  final String? initialSubject;
+  final String? initialClassLevel;
 
   @override
   State<TestYourselfScreen> createState() => _TestYourselfScreenState();
@@ -58,6 +71,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
   static const List<int> _durationOptions = <int>[5, 10, 15, 20];
 
   late final TextEditingController _topicController;
+  late final TextEditingController _descriptionController;
   Timer? _timer;
   DateTime? _startedAt;
 
@@ -71,20 +85,31 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
   List<QuizQuestion> _questions = const <QuizQuestion>[];
   final Map<int, int> _selectedAnswers = <int, int>{};
   String? _error;
+  String? _lessonId;
+  String? _subject;
+  String? _classLevel;
 
   @override
   void initState() {
     super.initState();
-    final String seed = widget.initialNoteContent != null
-        ? _firstLine(widget.initialNoteContent!)
-        : (widget.initialTopic?.trim() ?? '');
+    final String seed = widget.initialTopic?.trim().isNotEmpty == true
+        ? widget.initialTopic!.trim()
+        : (widget.initialNoteContent != null
+            ? _firstLine(widget.initialNoteContent!)
+            : '');
+    _lessonId = widget.initialLessonId;
+    _subject = widget.initialSubject;
+    _classLevel = widget.initialClassLevel;
     _topicController = TextEditingController(text: seed);
+    _descriptionController =
+        TextEditingController(text: widget.initialDescription ?? '');
   }
 
   @override
   void dispose() {
     _timer?.cancel();
     _topicController.dispose();
+    _descriptionController.dispose();
     super.dispose();
   }
 
@@ -106,9 +131,30 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     };
   }
 
-  Future<String> _resolveLessonId(String topic) async {
+  Future<String> _generateDescription(String topic) async {
+    final service = LearningContextService(
+      config: widget.config,
+      storage: widget.storage,
+    );
+    try {
+      return await service.generate(
+        topic: topic,
+        learningLevel: _classLevel ?? widget.storage.defaultLearningLevel,
+      );
+    } finally {
+      service.close();
+    }
+  }
+
+  Future<String> _resolveLessonId(String topic, String description) async {
+    final String? existing = _lessonId;
+    if (existing != null && existing.isNotEmpty) return existing;
+
     final String? lastLesson = widget.storage.lastLessonId;
-    if (lastLesson != null && lastLesson.isNotEmpty) return lastLesson;
+    if (lastLesson != null && lastLesson.isNotEmpty) {
+      _lessonId = lastLesson;
+      return lastLesson;
+    }
 
     final String level = widget.storage.defaultLearningLevel ?? 'high_school';
     final http.Response response = await http.post(
@@ -117,7 +163,8 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
       body: jsonEncode(<String, dynamic>{
         'topic': topic,
         'learning_level': level,
-        'duration_minutes': widget.storage.defaultDurationMinutes ?? 30,
+        'duration_minutes': _durationMinutes,
+        if (description.isNotEmpty) 'description': description,
       }),
     );
     if (response.statusCode != 200) {
@@ -126,6 +173,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     final Map<String, dynamic> body =
         jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
     final String id = body['id'] as String;
+    _lessonId = id;
     await widget.storage.setLastLessonId(id);
     await widget.storage.markLessonOpened(id);
     return id;
@@ -134,13 +182,10 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
   Future<void> _generateQuiz() async {
     final String topic = _topicController.text.trim();
     if (topic.length < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Enter a topic with at least 2 characters.'),
-        ),
-      );
+      setState(() => _error = 'Enter a topic with at least 2 characters.');
       return;
     }
+    final String description = _descriptionController.text.trim();
 
     setState(() {
       _isGenerating = true;
@@ -156,7 +201,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     });
 
     try {
-      final String lessonId = await _resolveLessonId(topic);
+      final String lessonId = await _resolveLessonId(topic, description);
       final http.Response response = await http.post(
         widget.config.apiUri('/lessons/$lessonId/quiz/generate'),
         headers: _authHeaders,
@@ -164,8 +209,9 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
           'topic': topic,
           'question_count': _questionCount,
           'duration_minutes': _durationMinutes,
-          'subject': null,
-          'class_level': widget.storage.defaultLearningLevel,
+          'subject': _subject,
+          'class_level': _classLevel ?? widget.storage.defaultLearningLevel,
+          if (description.isNotEmpty) 'description': description,
         }),
       );
 
@@ -246,208 +292,94 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     return '${minutes.toString().padLeft(2, '0')}:${remainder.toString().padLeft(2, '0')}';
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        child: _isGenerating
-            ? _buildLoadingState()
-            : _showingResults
-                ? _buildResultsState()
-                : _questions.isNotEmpty
-                    ? _buildQuizState()
-                    : _buildLandingState(),
-      ),
+  Widget _questionCountSelector() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        const Text(
+          'QUESTIONS',
+          style: TextStyle(
+            color: AppColors.mediumGraphite,
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 0.9,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: <Widget>[
+            for (final count in _questionOptions)
+              _CountChoice(
+                label: '$count',
+                selected: count == _questionCount,
+                enabled: !_isGenerating,
+                onTap: () => setState(() => _questionCount = count),
+              ),
+          ],
+        ),
+      ],
     );
   }
 
-  Widget _buildHeader() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 4, 16, 4),
-      child: Row(
-        children: <Widget>[
-          IconButton(
-            tooltip: 'Back',
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const PwonyIcon(PwonyIconKind.back, size: 22),
+  @override
+  Widget build(BuildContext context) {
+    if (_isGenerating) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: 320),
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+              SizedBox(height: 16),
+              Text(
+                'Creating your quiz…',
+                style: TextStyle(color: AppColors.mediumGraphite, fontSize: 14),
+              ),
+            ],
           ),
-          const SizedBox(width: 8),
-          const Text(
-            'Test Yourself',
-            style: TextStyle(
-              color: AppColors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-        ],
-      ),
-    );
+        ),
+      );
+    }
+    if (_showingResults) return _buildResultsState();
+    if (_questions.isNotEmpty) return _buildQuizState();
+    return _buildLandingState();
   }
 
   Widget _buildLandingState() {
     return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
       child: Column(
+        mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          _buildHeader(),
-          const SizedBox(height: 16),
-          const Text(
-            'How well do you understand it?',
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              color: AppColors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w600,
-            ),
-          ),
-          const SizedBox(height: 6),
           const Text(
             'Create a quick test and see what you have learned.',
-            textAlign: TextAlign.center,
             style: TextStyle(
-              color: AppColors.muted,
+              color: AppColors.mediumGraphite,
               fontSize: 14,
-              height: 1.5,
+              height: 1.45,
             ),
           ),
-          const SizedBox(height: 20),
-          GlassContainer(
-            radius: AppRadius.lg,
-            padding: const EdgeInsets.all(16),
-            blurSigma: 10,
-            backgroundOpacity: 0.6,
-            borderOpacity: 0.6,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                TextField(
-                  controller: _topicController,
-                  onSubmitted: (_) => _generateQuiz(),
-                  style: const TextStyle(color: AppColors.white),
-                  decoration: InputDecoration(
-                    hintText: 'Enter the topic you want to practise…',
-                    hintStyle: const TextStyle(color: AppColors.muted),
-                    filled: true,
-                    fillColor: AppColors.surface.withValues(alpha: 0.7),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                      borderSide: BorderSide(
-                        color: AppColors.border.withValues(alpha: 0.7),
-                      ),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                      borderSide: BorderSide(
-                        color: AppColors.border.withValues(alpha: 0.7),
-                      ),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(AppRadius.lg),
-                      borderSide: BorderSide(
-                        color: AppColors.glassTint.withValues(alpha: 0.85),
-                        width: 1.4,
-                      ),
-                    ),
-                    contentPadding: const EdgeInsets.symmetric(
-                      horizontal: 18,
-                      vertical: 14,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                const Text(
-                  'Questions',
-                  style: TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: _questionOptions
-                      .map(
-                        (count) => _Chip(
-                          label: '$count',
-                          selected: count == _questionCount,
-                          onTap: () => setState(() => _questionCount = count),
-                        ),
-                      )
-                      .toList(),
-                ),
-                const SizedBox(height: 12),
-                const Text(
-                  'Duration',
-                  style: TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: _durationOptions
-                      .map(
-                        (minutes) => _Chip(
-                          label: '$minutes min',
-                          selected: minutes == _durationMinutes,
-                          onTap: () => setState(() {
-                            _durationMinutes = minutes;
-                            _remainingSeconds = minutes * 60;
-                          }),
-                        ),
-                      )
-                      .toList(),
-                ),
-              ],
-            ),
-          ),
-          if (_error != null) ...<Widget>[
-            const SizedBox(height: 12),
-            Text(
-              _error!,
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: AppColors.white, fontSize: 13),
-            ),
-          ],
-          const SizedBox(height: 16),
-          ElevatedButton(
-            onPressed: _isGenerating ? null : _generateQuiz,
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.accent,
-              foregroundColor: AppColors.white,
-              minimumSize: const Size(0, 48),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-              ),
-            ),
-            child: const Text(
-              'Generate Test',
-              style: TextStyle(fontWeight: FontWeight.w600),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildLoadingState() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: const <Widget>[
-          CircularProgressIndicator(strokeWidth: 2),
-          SizedBox(height: 16),
-          Text(
-            'Creating your quiz…',
-            style: TextStyle(color: AppColors.muted, fontSize: 14),
+          const SizedBox(height: 18),
+          FeatureInputCard(
+            topicController: _topicController,
+            descriptionController: _descriptionController,
+            onGenerateDescription: _generateDescription,
+            duration: _durationMinutes,
+            durationOptions: _durationOptions,
+            onDurationChanged: (value) => setState(() {
+              _durationMinutes = value;
+              _remainingSeconds = value * 60;
+            }),
+            extraContent: _questionCountSelector(),
+            actionLabel: 'Start Test',
+            actionIcon: PwonyIconKind.startLearning,
+            actionError: _error,
+            loading: _isGenerating,
+            onAction: _generateQuiz,
           ),
         ],
       ),
@@ -457,19 +389,19 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
   Widget _buildQuizState() {
     final QuizQuestion question = _questions[_currentIndex];
     final int? selected = _selectedAnswers[_currentIndex];
-    final int progress = _questions.length;
 
-    return Column(
-      children: <Widget>[
-        _buildHeader(),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          child: Row(
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
             children: <Widget>[
               Text(
-                'Question ${_currentIndex + 1}/$progress',
+                'Question ${_currentIndex + 1}/${_questions.length}',
                 style: const TextStyle(
-                  color: AppColors.muted,
+                  color: AppColors.mediumGraphite,
                   fontSize: 12,
                 ),
               ),
@@ -477,30 +409,35 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
               Text(
                 _formatClock(_remainingSeconds),
                 style: const TextStyle(
-                  color: AppColors.white,
+                  color: AppColors.primary,
                   fontSize: 13,
                   fontWeight: FontWeight.w600,
                 ),
               ),
             ],
           ),
-        ),
-        Expanded(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(16),
+          const SizedBox(height: 14),
+          GlassContainer(
+            light: true,
+            radius: AppRadius.card,
+            blurSigma: 18,
+            backgroundOpacity: 0.82,
+            borderOpacity: 0.9,
+            padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
             child: Column(
+              mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: <Widget>[
                 Text(
                   question.question,
                   style: const TextStyle(
-                    color: AppColors.white,
-                    fontSize: 21,
+                    color: AppColors.primary,
+                    fontSize: 19,
                     fontWeight: FontWeight.w600,
                     height: 1.35,
                   ),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
                 for (int i = 0; i < question.options.length; i++) ...<Widget>[
                   _AnswerOption(
                     label: question.options[i],
@@ -511,36 +448,44 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
                   ),
                   const SizedBox(height: 10),
                 ],
-                const SizedBox(height: 12),
-                Row(
-                  children: <Widget>[
-                    if (_currentIndex > 0)
-                      TextButton(
-                        onPressed: () => setState(() => _currentIndex -= 1),
-                        child: const Text('Previous'),
-                      ),
-                    const Spacer(),
-                    ElevatedButton(
-                      onPressed: _currentIndex >= _questions.length - 1
-                          ? _submitQuiz
-                          : () => setState(() => _currentIndex += 1),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: AppColors.accent,
-                        foregroundColor: AppColors.white,
-                      ),
-                      child: Text(
-                        _currentIndex >= _questions.length - 1
-                            ? 'Submit'
-                            : 'Next',
-                      ),
-                    ),
-                  ],
-                ),
               ],
             ),
           ),
-        ),
-      ],
+          const SizedBox(height: 16),
+          Row(
+            children: <Widget>[
+              if (_currentIndex > 0)
+                OutlinedButton(
+                  onPressed: () => setState(() => _currentIndex -= 1),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.primary,
+                    side: const BorderSide(color: AppColors.silver),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(AppRadius.capsule),
+                    ),
+                  ),
+                  child: const Text('Previous'),
+                ),
+              const Spacer(),
+              FilledButton(
+                onPressed: _currentIndex >= _questions.length - 1
+                    ? _submitQuiz
+                    : () => setState(() => _currentIndex += 1),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.primary,
+                  foregroundColor: AppColors.pureWhite,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.capsule),
+                  ),
+                ),
+                child: Text(
+                  _currentIndex >= _questions.length - 1 ? 'Submit' : 'Next',
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -552,91 +497,114 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
         ? Duration.zero
         : DateTime.now().difference(_startedAt!);
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const PwonyIcon(
-              PwonyIconKind.startLearning,
-              size: 52,
-              color: AppColors.white,
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          GlassContainer(
+            light: true,
+            radius: AppRadius.card,
+            padding: const EdgeInsets.symmetric(vertical: 34, horizontal: 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                const PwonyIcon(
+                  PwonyIconKind.startLearning,
+                  size: 44,
+                  color: AppColors.primary,
+                ),
+                const SizedBox(height: 18),
+                Text(
+                  '$correct / $total correct',
+                  style: const TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 24,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '$percentage% • ${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}',
+                  style: const TextStyle(
+                    color: AppColors.mediumGraphite,
+                    fontSize: 14,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 16),
-            Text(
-              '$correct / $total correct',
-              style: const TextStyle(
-                color: AppColors.white,
-                fontSize: 24,
-                fontWeight: FontWeight.w600,
+          ),
+          const SizedBox(height: 20),
+          FilledButton(
+            onPressed: () => setState(() {
+              _questions = const <QuizQuestion>[];
+              _selectedAnswers.clear();
+              _showingResults = false;
+              _timerRunning = false;
+              _remainingSeconds = _durationMinutes * 60;
+            }),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppColors.primary,
+              foregroundColor: AppColors.pureWhite,
+              minimumSize: const Size(double.infinity, 52),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(AppRadius.capsule),
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              '$percentage% • ${elapsed.inMinutes}:${(elapsed.inSeconds % 60).toString().padLeft(2, '0')}',
-              style: const TextStyle(color: AppColors.muted, fontSize: 14),
+            child: const Text(
+              'Try another topic',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
-            const SizedBox(height: 24),
-            ElevatedButton(
-              onPressed: () => setState(() {
-                _questions = const <QuizQuestion>[];
-                _selectedAnswers.clear();
-                _showingResults = false;
-                _timerRunning = false;
-                _remainingSeconds = _durationMinutes * 60;
-              }),
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.accent,
-                foregroundColor: AppColors.white,
-                minimumSize: const Size(0, 46),
-              ),
-              child: const Text('Try another topic'),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 }
 
-class _Chip extends StatelessWidget {
-  const _Chip({
+class _CountChoice extends StatelessWidget {
+  const _CountChoice({
     required this.label,
     required this.selected,
+    required this.enabled,
     required this.onTap,
   });
 
   final String label;
   final bool selected;
+  final bool enabled;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(999),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-          decoration: BoxDecoration(
-            color: selected
-                ? AppColors.glassTint.withValues(alpha: 0.14)
-                : AppColors.surface.withValues(alpha: 0.7),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: selected
-                  ? AppColors.glassTint.withValues(alpha: 0.8)
-                  : AppColors.border.withValues(alpha: 0.7),
+    return Semantics(
+      button: true,
+      selected: selected,
+      enabled: enabled,
+      label: 'Questions: $label',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: enabled ? onTap : null,
+          borderRadius: BorderRadius.circular(AppRadius.capsule),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 200),
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.primary : AppColors.softWhite,
+              borderRadius: BorderRadius.circular(AppRadius.capsule),
+              border: Border.all(
+                color: selected ? AppColors.primary : AppColors.silver,
+              ),
             ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              color: selected ? AppColors.white : AppColors.muted,
-              fontSize: 12,
-              fontWeight: FontWeight.w600,
+            child: Text(
+              label,
+              style: TextStyle(
+                color: selected ? AppColors.pureWhite : AppColors.primary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ),
@@ -663,24 +631,23 @@ class _AnswerOption extends StatelessWidget {
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(AppRadius.md),
-        child: Container(
-          width: double.infinity,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
           padding: const EdgeInsets.all(14),
           decoration: BoxDecoration(
             color: selected
-                ? AppColors.glassTint.withValues(alpha: 0.14)
-                : AppColors.surface.withValues(alpha: 0.7),
+                ? AppColors.primary.withValues(alpha: 0.08)
+                : AppColors.softWhite,
             borderRadius: BorderRadius.circular(AppRadius.md),
             border: Border.all(
-              color: selected
-                  ? AppColors.glassTint.withValues(alpha: 0.8)
-                  : AppColors.border.withValues(alpha: 0.7),
+              color: selected ? AppColors.primary : AppColors.silver,
+              width: selected ? 1.3 : 1.0,
             ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              color: AppColors.white,
+              color: AppColors.darkGraphite,
               fontSize: 14,
               height: 1.4,
               fontWeight: selected ? FontWeight.w600 : FontWeight.w400,

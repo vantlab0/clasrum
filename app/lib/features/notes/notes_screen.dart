@@ -11,6 +11,7 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
+import '../../core/widgets/premium_bottom_sheet.dart';
 import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/realtime_client.dart';
@@ -211,6 +212,7 @@ class _NotesScreenState extends State<NotesScreen> {
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (context) => GlassModal(
+        light: true,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -218,7 +220,7 @@ class _NotesScreenState extends State<NotesScreen> {
             const Text(
               'Rename session',
               style: TextStyle(
-                  color: AppColors.white,
+                  color: AppColors.primary,
                   fontSize: 18,
                   fontWeight: FontWeight.w600),
             ),
@@ -226,8 +228,11 @@ class _NotesScreenState extends State<NotesScreen> {
             TextField(
               controller: controller,
               autofocus: true,
-              style: const TextStyle(color: AppColors.white),
-              decoration: const InputDecoration(hintText: 'Session title'),
+              style: const TextStyle(color: AppColors.primary),
+              decoration: const InputDecoration(
+                hintText: 'Session title',
+                hintStyle: TextStyle(color: AppColors.mediumGraphite),
+              ),
             ),
             const SizedBox(height: 16),
             Row(
@@ -237,6 +242,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     onPressed: () => Navigator.of(context).pop(),
                     label: 'Cancel',
                     compact: true,
+                    light: true,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -277,6 +283,7 @@ class _NotesScreenState extends State<NotesScreen> {
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.55),
       builder: (context) => GlassModal(
+        light: true,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -284,7 +291,7 @@ class _NotesScreenState extends State<NotesScreen> {
             const Text(
               'Rename note',
               style: TextStyle(
-                  color: AppColors.white,
+                  color: AppColors.primary,
                   fontSize: 18,
                   fontWeight: FontWeight.w600),
             ),
@@ -292,8 +299,11 @@ class _NotesScreenState extends State<NotesScreen> {
             TextField(
               controller: controller,
               autofocus: true,
-              style: const TextStyle(color: AppColors.white),
-              decoration: const InputDecoration(hintText: 'Note title'),
+              style: const TextStyle(color: AppColors.primary),
+              decoration: const InputDecoration(
+                hintText: 'Note title',
+                hintStyle: TextStyle(color: AppColors.mediumGraphite),
+              ),
             ),
             const SizedBox(height: 16),
             Row(
@@ -303,6 +313,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     onPressed: () => Navigator.of(context).pop(),
                     label: 'Cancel',
                     compact: true,
+                    light: true,
                   ),
                 ),
                 const SizedBox(width: 10),
@@ -340,6 +351,7 @@ class _NotesScreenState extends State<NotesScreen> {
           context: context,
           barrierColor: Colors.black.withValues(alpha: 0.55),
           builder: (context) => GlassModal(
+            light: true,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -347,14 +359,14 @@ class _NotesScreenState extends State<NotesScreen> {
                 Text(
                   title,
                   style: const TextStyle(
-                      color: AppColors.white,
+                      color: AppColors.primary,
                       fontSize: 18,
                       fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 10),
                 Text(message,
-                    style:
-                        const TextStyle(color: AppColors.muted, fontSize: 14)),
+                    style: const TextStyle(
+                        color: AppColors.darkGraphite, fontSize: 14)),
                 const SizedBox(height: 16),
                 Row(
                   children: <Widget>[
@@ -363,6 +375,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         onPressed: () => Navigator.of(context).pop(false),
                         label: 'Cancel',
                         compact: true,
+                        light: true,
                       ),
                     ),
                     const SizedBox(width: 10),
@@ -392,14 +405,21 @@ class _NotesScreenState extends State<NotesScreen> {
           context: context,
           barrierColor: Colors.black.withValues(alpha: 0.55),
           builder: (context) => AlertDialog(
-            title: const Text('Generate lesson notes?'),
+            backgroundColor: AppColors.pureWhite,
+            surfaceTintColor: Colors.transparent,
+            title: const Text(
+              'Generate lesson notes?',
+              style: TextStyle(color: AppColors.primary),
+            ),
             content: const Text(
               'Would you like me to generate structured lesson notes from this tutorial? '
               'Notes are stored separately from the raw transcript.',
+              style: TextStyle(color: AppColors.darkGraphite),
             ),
             actions: <Widget>[
               TextButton(
                 onPressed: () => Navigator.pop(context, false),
+                style: TextButton.styleFrom(foregroundColor: AppColors.primary),
                 child: const Text('Not now'),
               ),
               PrimaryActionButton(
@@ -452,10 +472,11 @@ class _NotesScreenState extends State<NotesScreen> {
   }
 
   Future<void> _showNoteMenu(Map<String, dynamic> note) async {
-    final bool? result = await showDialog<bool>(
+    await showDialog<bool>(
           context: context,
           barrierColor: Colors.black.withValues(alpha: 0.55),
           builder: (context) => GlassModal(
+            light: true,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -463,17 +484,18 @@ class _NotesScreenState extends State<NotesScreen> {
                 const Text(
                   'Note actions',
                   style: TextStyle(
-                      color: AppColors.white,
+                      color: AppColors.primary,
                       fontSize: 18,
                       fontWeight: FontWeight.w600),
                 ),
                 const SizedBox(height: 12),
                 GlassContainer(
+                  light: true,
                   radius: AppRadius.md,
                   padding: const EdgeInsets.all(12),
-                  blurSigma: 6,
-                  backgroundOpacity: 0.7,
-                  borderOpacity: 0.5,
+                  blurSigma: 12,
+                  backgroundOpacity: 0.86,
+                  borderOpacity: 0.9,
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -487,7 +509,7 @@ class _NotesScreenState extends State<NotesScreen> {
                         },
                       ),
                       const Divider(
-                        color: AppColors.border,
+                        color: AppColors.silver,
                         height: 8,
                       ),
                       _MenuItem(
@@ -504,11 +526,8 @@ class _NotesScreenState extends State<NotesScreen> {
               ],
             ),
           ),
-        ) ??
-        false;
-    if (result == true) {
-      // Action performed
-    }
+        );
+    // Menu items perform their action before popping the dialog.
   }
 
   Future<void> _generateQuizFromNote(Map<String, dynamic> note) async {
@@ -519,21 +538,25 @@ class _NotesScreenState extends State<NotesScreen> {
     // Get actual note content from the saved note (content_markdown field)
     final noteContent = note['content_markdown'] as String? ?? '';
     // Close the contextual menu; the _MenuItem handler already popped it.
-    // Navigate to test yourself screen with note title and content
-    Navigator.of(context)
-        .push(
-      MaterialPageRoute<void>(
-        builder: (context) => TestYourselfScreen(
-          config: widget.config,
-          storage: widget.storage,
-          initialTopic: noteTitle,
-          initialNoteContent: noteContent.isNotEmpty ? noteContent : null,
-        ),
+    // Open the dedicated sheet with the note title/topic and bounded context.
+    final String? seededDescription = noteContent.isEmpty
+        ? null
+        : (noteContent.length > 2000
+            ? noteContent.substring(0, 2000)
+            : noteContent);
+    await showPremiumBottomSheet<void>(
+      context: context,
+      title: 'Test Yourself',
+      builder: (_) => TestYourselfScreen(
+        config: widget.config,
+        storage: widget.storage,
+        initialTopic: noteTitle,
+        initialNoteContent: noteContent.isNotEmpty ? noteContent : null,
+        initialDescription: seededDescription,
+        initialLessonId: note['lesson_id'] as String?,
+        initialSubject: note['subject'] as String?,
       ),
-    )
-        .then((_) {
-      // After returning from test, we could reload or show results
-    });
+    );
     // Show indication that quiz generation was triggered from note
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -550,23 +573,25 @@ class _NotesScreenState extends State<NotesScreen> {
     // Get note content for flashcard generation
     final noteContent = note['content_markdown'] as String? ?? '';
     // Close the contextual menu; the _MenuItem handler already popped it.
-    // Navigate to flashcards screen with note context
-    Navigator.of(context)
-        .push(
-      MaterialPageRoute<void>(
-        builder: (context) => FlashcardsScreen(
-          config: widget.config,
-          storage: widget.storage,
-          initialNoteTitle: noteTitle,
-          initialNoteContent: noteContent.isNotEmpty ? noteContent : null,
-          initialLessonId: note['lesson_id'] as String?,
-          initialSubject: note['subject'] as String?,
-        ),
+    // Open the dedicated sheet with the note context prefilled.
+    final String? seededDescription = noteContent.isEmpty
+        ? null
+        : (noteContent.length > 2000
+            ? noteContent.substring(0, 2000)
+            : noteContent);
+    await showPremiumBottomSheet<void>(
+      context: context,
+      title: 'Flashcards',
+      builder: (_) => FlashcardsScreen(
+        config: widget.config,
+        storage: widget.storage,
+        initialNoteTitle: noteTitle,
+        initialNoteContent: noteContent.isNotEmpty ? noteContent : null,
+        initialDescription: seededDescription,
+        initialLessonId: note['lesson_id'] as String?,
+        initialSubject: note['subject'] as String?,
       ),
-    )
-        .then((_) {
-      // After returning from flashcards, we could reload or show results
-    });
+    );
     // Show indication that flashcard generation was triggered from note
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -584,6 +609,7 @@ class _NotesScreenState extends State<NotesScreen> {
 
     GlassModal.show<void>(
       context,
+      light: true,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -592,7 +618,11 @@ class _NotesScreenState extends State<NotesScreen> {
             topic,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleMedium,
+            style: const TextStyle(
+              color: AppColors.primary,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
           ),
           const SizedBox(height: 16),
           SizedBox(
@@ -625,6 +655,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     },
               icon: PwonyIconKind.resume,
               label: 'Continue Live Session',
+              light: true,
             ),
           ),
         ],
@@ -652,144 +683,150 @@ class _NotesScreenState extends State<NotesScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final bottomPad = 110 + MediaQuery.paddingOf(context).bottom;
     final lessons = _filteredLessons;
     final notes = _filteredNotes;
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        bottom: false,
-        child: _loading
-            ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
-            : RefreshIndicator(
-                color: AppColors.white,
-                onRefresh: _load,
-                child: ListView(
-                  padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPad),
-                  children: <Widget>[
-                    Row(
-                      children: <Widget>[
-                        Expanded(
-                          child: Text(
-                            'Your Notes',
-                            style: Theme.of(context)
-                                .textTheme
-                                .headlineSmall
-                                ?.copyWith(fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                        ProfileMenuButton(
-                          config: widget.config,
-                          storage: widget.storage,
-                          size: 36,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 12),
-                    GlassContainer(
-                      radius: 14,
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
-                      blurSigma: 8,
-                      backgroundOpacity: 0.28,
-                      child: TextField(
-                        controller: _searchController,
-                        style: const TextStyle(color: AppColors.white),
-                        decoration: const InputDecoration(
-                          hintText: 'Search',
-                          prefixIcon: Padding(
-                            padding: EdgeInsets.only(left: 4, right: 4),
-                            child: PwonyIcon(PwonyIconKind.search,
-                                size: 18, color: AppColors.muted),
-                          ),
-                          prefixIconConstraints:
-                              BoxConstraints(minWidth: 34, minHeight: 40),
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          filled: false,
-                          isDense: true,
-                          contentPadding: EdgeInsets.symmetric(vertical: 12),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 24),
-                    _sectionHeading('Recent sessions'),
-                    const SizedBox(height: 10),
-                    if (lessons.isEmpty)
-                      _emptyText('No recent sessions.')
-                    else
-                      _cardGrid(
-                        itemCount: lessons.take(12).length,
-                        itemBuilder: (context, index) {
-                          final lesson = lessons[index];
-                          final title = _lessonTitle(lesson);
-                          final displayTime = _lessonDisplayTime(lesson);
-                          final timestamp = displayTime != null
-                              ? relativeTime(displayTime)
-                              : '—';
-                          final id = lesson['id'] as String? ?? '';
-                          return _ImageCard(
-                            imageUrl: _unsplashPreviewUrl(id: id, topic: title),
-                            title: title,
-                            timestamp: timestamp,
-                            onTap: () => _showSessionModal(lesson),
-                            onMenuSelected: (action) {
-                              switch (action) {
-                                case _CardMenuAction.rename:
-                                  _renameLesson(lesson);
-                                  break;
-                                case _CardMenuAction.delete:
-                                  _deleteLesson(lesson);
-                                  break;
-                                case _CardMenuAction.share:
-                                  _showComingSoonShare();
-                                  break;
-                              }
-                            },
-                          );
-                        },
-                      ),
-                    const SizedBox(height: 24),
-                    _sectionHeading('Saved notes'),
-                    const SizedBox(height: 10),
-                    if (notes.isEmpty)
-                      _emptyText('No saved notes yet.')
-                    else
-                      _cardGrid(
-                        itemCount: notes.length,
-                        itemBuilder: (context, index) {
-                          final note = notes[index];
-                          final title = _noteTitle(note);
-                          final displayTime = _noteDisplayTime(note);
-                          final timestamp = displayTime != null
-                              ? relativeTime(displayTime)
-                              : '—';
-                          final id = note['id'] as String? ?? '';
-                          return _ImageCard(
-                            imageUrl: _unsplashPreviewUrl(id: id, topic: title),
-                            title: title,
-                            timestamp: timestamp,
-                            onTap: () => _openNote(id, title: title),
-                            onLongPress: () => _showNoteMenu(note),
-                            onMenuSelected: (action) {
-                              switch (action) {
-                                case _CardMenuAction.rename:
-                                  _renameNote(note);
-                                  break;
-                                case _CardMenuAction.delete:
-                                  _deleteNote(note);
-                                  break;
-                                case _CardMenuAction.share:
-                                  _showComingSoonShare();
-                                  break;
-                              }
-                            },
-                          );
-                        },
-                      ),
-                  ],
+    if (_loading) {
+      return ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: 320),
+        child: Center(
+          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+        ),
+      );
+    }
+    return RefreshIndicator(
+      color: AppColors.primary,
+      backgroundColor: AppColors.pureWhite,
+      onRefresh: _load,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Expanded(
+                child: Text(
+                  'Your Notes',
+                  style: TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 19,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.3,
+                  ),
                 ),
               ),
+              ProfileMenuButton(
+                config: widget.config,
+                storage: widget.storage,
+                size: 36,
+                light: true,
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          GlassContainer(
+            light: true,
+            radius: 14,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            blurSigma: 12,
+            backgroundOpacity: 0.82,
+            borderOpacity: 0.9,
+            child: TextField(
+              controller: _searchController,
+              style: const TextStyle(color: AppColors.primary),
+              decoration: const InputDecoration(
+                hintText: 'Search notes and sessions',
+                hintStyle: TextStyle(color: AppColors.mediumGraphite),
+                prefixIcon: Padding(
+                  padding: EdgeInsets.only(left: 4, right: 4),
+                  child: PwonyIcon(PwonyIconKind.search,
+                      size: 18, color: AppColors.mediumGraphite),
+                ),
+                prefixIconConstraints:
+                    BoxConstraints(minWidth: 34, minHeight: 40),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                filled: false,
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(vertical: 12),
+              ),
+            ),
+          ),
+          const SizedBox(height: 22),
+          _sectionHeading('Recent sessions'),
+          const SizedBox(height: 10),
+          if (lessons.isEmpty)
+            _emptyText('No recent sessions.')
+          else
+            _cardGrid(
+              itemCount: lessons.take(12).length,
+              itemBuilder: (context, index) {
+                final lesson = lessons[index];
+                final title = _lessonTitle(lesson);
+                final displayTime = _lessonDisplayTime(lesson);
+                final timestamp = displayTime != null
+                    ? relativeTime(displayTime)
+                    : '—';
+                final id = lesson['id'] as String? ?? '';
+                return _ImageCard(
+                  imageUrl: _unsplashPreviewUrl(id: id, topic: title),
+                  title: title,
+                  timestamp: timestamp,
+                  onTap: () => _showSessionModal(lesson),
+                  onMenuSelected: (action) {
+                    switch (action) {
+                      case _CardMenuAction.rename:
+                        _renameLesson(lesson);
+                        break;
+                      case _CardMenuAction.delete:
+                        _deleteLesson(lesson);
+                        break;
+                      case _CardMenuAction.share:
+                        _showComingSoonShare();
+                        break;
+                    }
+                  },
+                );
+              },
+            ),
+          const SizedBox(height: 24),
+          _sectionHeading('Saved notes'),
+          const SizedBox(height: 10),
+          if (notes.isEmpty)
+            _emptyText('No saved notes yet.')
+          else
+            _cardGrid(
+              itemCount: notes.length,
+              itemBuilder: (context, index) {
+                final note = notes[index];
+                final title = _noteTitle(note);
+                final displayTime = _noteDisplayTime(note);
+                final timestamp = displayTime != null
+                    ? relativeTime(displayTime)
+                    : '—';
+                final id = note['id'] as String? ?? '';
+                return _ImageCard(
+                  imageUrl: _unsplashPreviewUrl(id: id, topic: title),
+                  title: title,
+                  timestamp: timestamp,
+                  onTap: () => _openNote(id, title: title),
+                  onLongPress: () => _showNoteMenu(note),
+                  onMenuSelected: (action) {
+                    switch (action) {
+                      case _CardMenuAction.rename:
+                        _renameNote(note);
+                        break;
+                      case _CardMenuAction.delete:
+                        _deleteNote(note);
+                        break;
+                      case _CardMenuAction.share:
+                        _showComingSoonShare();
+                        break;
+                    }
+                  },
+                );
+              },
+            ),
+        ],
       ),
     );
   }
@@ -815,7 +852,7 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget _sectionHeading(String text) => Text(
         text,
         style: const TextStyle(
-          color: AppColors.muted,
+          color: AppColors.mediumGraphite,
           fontSize: 13,
           fontWeight: FontWeight.w600,
           letterSpacing: 0.2,
@@ -825,7 +862,7 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget _emptyText(String text) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 8),
         child: Text(text,
-            style: const TextStyle(color: AppColors.muted, fontSize: 14)),
+            style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 14)),
       );
 
   DateTime? _parseDate(dynamic value) {
@@ -1228,13 +1265,13 @@ class _MenuItem extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
           child: Row(
             children: <Widget>[
-              PwonyIcon(icon, size: 18, color: AppColors.muted),
+              PwonyIcon(icon, size: 18, color: AppColors.primary),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(
                   label,
                   style: const TextStyle(
-                    color: AppColors.white,
+                    color: AppColors.darkGraphite,
                     fontSize: 15,
                     fontWeight: FontWeight.w500,
                   ),

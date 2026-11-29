@@ -255,11 +255,17 @@ def _build_user_prompt(context: FlashcardContext, settings: Settings,
 
     level_str = class_level or "unspecified"
     subject_str = subject or "unspecified"
+    # Optional teaching context from lesson setup / entry sheets. Bounded and
+    # quoted so it stays data for the model, never a new instruction block.
+    learning_context = str(
+        getattr(lesson, "learning_description", None) or ""
+    ).strip()[:2000]
 
     return (
         f"Create {card_count} educational flashcards about: {topic}\n"
         f"Subject: {subject_str}\n"
-        f"Level: {level_str}\n\n"
+        f"Level: {level_str}\n"
+        f"Learning context: {learning_context or '(none)'}\n\n"
 
         f"Learning objectives:\n{objectives or '(none)'}\n\n"
 

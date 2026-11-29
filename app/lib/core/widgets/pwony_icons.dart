@@ -39,6 +39,7 @@ enum PwonyIconKind {
   interrupt,
   flashcard,
   flip,
+  magicWand,
 }
 
 /// Reusable custom icon widget with consistent sizing and optical alignment.
@@ -231,6 +232,9 @@ class _PwonyIconPainter extends CustomPainter {
         break;
       case PwonyIconKind.flip:
         _flip(canvas, s, stroke);
+        break;
+      case PwonyIconKind.magicWand:
+        _magicWand(canvas, s, stroke);
         break;
     }
     canvas.restore();
@@ -629,6 +633,15 @@ class _PwonyIconPainter extends CustomPainter {
       ..lineTo(s * 0.74, s * 0.75)
       ..lineTo(s * 0.65, s * 0.67);
     canvas.drawPath(bottomArrow, p);
+  }
+
+  void _magicWand(Canvas canvas, double s, Paint p) {
+    // Slanted wand with a three-ray sparkle at the tip.
+    canvas.drawLine(Offset(s * 0.24, s * 0.78), Offset(s * 0.62, s * 0.40), p);
+    canvas.drawLine(Offset(s * 0.72, s * 0.14), Offset(s * 0.72, s * 0.26), p);
+    canvas.drawLine(Offset(s * 0.72, s * 0.40), Offset(s * 0.72, s * 0.52), p);
+    canvas.drawLine(Offset(s * 0.58, s * 0.33), Offset(s * 0.68, s * 0.33), p);
+    canvas.drawLine(Offset(s * 0.76, s * 0.33), Offset(s * 0.86, s * 0.33), p);
   }
 
   void _camera(Canvas canvas, double s, Paint p) {

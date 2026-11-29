@@ -274,7 +274,7 @@ Auth:
 Lessons:
 | method | path | body/query | response |
 |---|---|---|---|
-| POST | `/lessons` | `{topic, learning_level, duration_minutes, subject?}` | `LessonDetail` (creates DB lesson + LangGraph state) |
+| POST | `/lessons` | `{topic, learning_level, duration_minutes, subject?, description?}` | `LessonDetail` (creates DB lesson + LangGraph state; optional description is stored as `lessons.learning_description` and added to tutor instructions) |
 | GET | `/lessons` | `?status=&limit=&offset=` | `{items: [LessonSummary]}` |
 | GET | `/lessons/{id}` | — | `LessonDetail` |
 | POST | `/lessons/{id}/resume` | — | `{lesson, board: BoardSnapshotEnvelope, transcript_cursor, needs_notes_prompt}` |
@@ -284,9 +284,16 @@ Lessons:
 | GET | `/lessons/{id}/transcript` | — | `{entries: [TranscriptEntry]}` |
 | GET | `/lessons/{id}/notes` | — | `{notes: NoteSummary[]}` |
 | POST | `/lessons/{id}/notes/generate` | `{consent: true}` | `{note: NoteDetail, status: "pending"\|"ready"}` (consent false ⇒ 422) |
+| POST | `/lessons/{id}/flashcards/generate` | `{topic, subject?, class_level?, description?}` | `FlashcardSetSummary` — optional description feeds the shared generation prompt |
+| POST | `/lessons/{id}/quiz/generate` | `{topic, question_count?, duration_minutes?, subject?, class_level?, description?}` | `QuizGenerationResponse` — uses the same generation prompt as flashcards |
 | GET | `/notes` | `?limit=` | `{items: [NoteSummary]}` — includes transcript-only sessions? **No**: only structured notes; transcripts are reachable via `/lessons/{id}/transcript`. |
 | GET | `/notes/{note_id}` | — | `NoteDetail` |
 | GET | `/healthz` | — | `{status:"ok", version, db:"ok", qwen_configured: bool}` |
+
+AI helpers:
+| method | path | body/query | response |
+|---|---|---|---|
+| POST | `/ai/learning-context` | `{topic, learning_level?}` | `{description: str}` — topic-specific teaching brief for lesson setup; no state is created |
 
 DTOs:
 ```
@@ -363,7 +370,8 @@ Typed questions are **not** part of the realtime contract: Qwen-Omni realtime
 accepts audio (and image) input only — there is no text turn, so a typed
 question cannot be answered by the live tutor. The Live screen therefore
 requires a working microphone for the AI teacher (with a clear permission/error
-state), and typed input is limited to the topic field on Home.
+state). Typed input is limited to lesson setup on Home: topic, duration and the
+optional learning-context description; none of these create a text turn.
 
 ### Qwen Realtime wire facts (verified against DashScope)
 
@@ -447,7 +455,7 @@ library (`setup()` on startup), **not** by Alembic.
 | `student_learning_profiles` | student_id PK/FK, level, default_duration_minutes, preferences JSON | profile |
 | `student_concept_mastery` | student_id, subject, concept, mastery_level 0–5, status, attempts, correct_answers, misconceptions JSON, updated_at; uq(student_id, subject, concept) | graph/memory |
 | `student_learning_observations` | id, student_id, lesson_id, subject, concept, observation, kind, created_at | graph/memory |
-| `lessons` | id, student_id, topic, subject, learning_level, duration_minutes, status, current_concept, progress, started_at, last_activity_at, ended_at, board_revision, transcript_id? | lessons service |
+| `lessons` | id, student_id, topic, subject, learning_description?, learning_level, duration_minutes, status, current_concept, progress, started_at, last_activity_at, ended_at, board_revision, transcript_id? | lessons service |
 | `lesson_plans` | id, lesson_id uq, objectives JSON, concepts JSON, created_at, updated_at | graph/lessons |
 | `lesson_checkpoints` | id, lesson_id uq, langgraph_thread_id, state JSON (denormalized resume info), created_at, updated_at | graph (LangGraph checkpoint remains authoritative; this is a **resume index only**) | 
 | `lesson_transcripts` | id, lesson_id uq, content JSONB optional | transcript |

@@ -119,6 +119,8 @@ async def create_lesson(
         duration_minutes=request.duration_minutes,
         status=LessonStatus.CREATED,
     )
+    # Persist the optional teaching context supplied by the Home setup sheet.
+    lesson.learning_description = request.description
     now = utcnow()
     lesson.started_at = now
     lesson.last_activity_at = now

@@ -130,7 +130,7 @@ async def generate_quiz(
                 card_count=payload.question_count,
             )
         else:
-            result = await generate_offline(context, refined_topic, payload.subject, payload.class_level)
+            result = generate_offline(context, refined_topic, payload.subject, payload.class_level)
     except Exception as exc:  # noqa: BLE001 - generation failure path
         logger.warning("quiz generation failed for lesson %s: %s", lesson.id, exc)
         raise errors.internal_error(

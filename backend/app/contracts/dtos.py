@@ -174,6 +174,9 @@ class CreateLessonRequest(WireModel):
     learning_level: str = Field(default="high_school", min_length=1, max_length=32)
     duration_minutes: int = Field(ge=1, le=600)
     subject: str | None = Field(default=None, max_length=120)
+    # Optional teaching context captured in the Home lesson-setup sheet. It is
+    # stored on the lesson and injected into the realtime tutor's instructions.
+    description: str | None = Field(default=None, max_length=2000)
 
     @field_validator("topic")
     @classmethod
@@ -190,6 +193,33 @@ class CreateLessonRequest(WireModel):
             return None
         value = value.strip()
         return value or None
+
+    @field_validator("description")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+
+class LearningContextRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    topic: str = Field(min_length=2, max_length=500)
+    learning_level: str | None = Field(default=None, max_length=32)
+
+    @field_validator("topic")
+    @classmethod
+    def _trim_topic(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("topic must be at least 2 characters")
+        return value
+
+
+class LearningContextResponse(WireModel):
+    description: str
 
 
 class EndLessonRequest(WireModel):
@@ -287,6 +317,14 @@ class CreateFlashcardSetRequest(WireModel):
     topic: str = Field(min_length=2, max_length=500)
     subject: str | None = Field(default=None, max_length=120)
     class_level: str | None = Field(default=None, max_length=32)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("description")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class FlashcardSetSummary(WireModel):
@@ -331,6 +369,14 @@ class QuizGenerationRequest(WireModel):
     duration_minutes: int = Field(default=5, ge=1, le=60)
     subject: str | None = Field(default=None, max_length=120)
     class_level: str | None = Field(default=None, max_length=32)
+    description: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("description")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip() or None
 
 
 class QuizGenerationResponse(WireModel):

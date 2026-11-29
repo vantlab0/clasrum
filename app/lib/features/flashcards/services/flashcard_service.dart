@@ -52,6 +52,7 @@ class FlashcardService {
     required String learningLevel,
     required int durationMinutes,
     String? subject,
+    String? description,
   }) async {
     final response = await _http.post(
       config.apiUri('/lessons'),
@@ -62,6 +63,8 @@ class FlashcardService {
         'duration_minutes': durationMinutes,
         if (subject != null && subject.trim().isNotEmpty)
           'subject': subject.trim(),
+        if (description != null && description.trim().isNotEmpty)
+          'description': description.trim(),
       }),
     );
     final body = _decodeObject(response);
@@ -82,6 +85,7 @@ class FlashcardService {
     required String topic,
     String? subject,
     String? classLevel,
+    String? description,
   }) async {
     final response = await _http.post(
       config.apiUri('/lessons/$lessonId/flashcards/generate'),
@@ -92,6 +96,8 @@ class FlashcardService {
           'subject': subject.trim(),
         if (classLevel != null && classLevel.trim().isNotEmpty)
           'class_level': classLevel.trim(),
+        if (description != null && description.trim().isNotEmpty)
+          'description': description.trim(),
       }),
     );
     final body = _decodeObject(response);

@@ -1,0 +1,66 @@
+import 'dart:convert';
+
+import 'package:http/http.dart' as http;
+
+import '../core/config.dart';
+import '../core/errors.dart';
+import '../core/storage.dart';
+
+/// Thin client for the existing backend AI helper that drafts a topic-specific
+/// teaching brief. The backend owns the model call and its offline fallback;
+/// this service only parses the response and surfaces friendly errors.
+class LearningContextService {
+  LearningContextService({
+    required this.config,
+    required this.storage,
+    http.Client? httpClient,
+  }) : _http = httpClient ?? http.Client();
+
+  final AppConfig config;
+  final AppStorage storage;
+  final http.Client _http;
+
+  Map<String, String> get _headers {
+    final token = storage.token;
+    return <String, String>{
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
+
+  Future<String> generate({
+    required String topic,
+    String? learningLevel,
+  }) async {
+    final response = await _http.post(
+      config.apiUri('/ai/learning-context'),
+      headers: _headers,
+      body: jsonEncode(<String, dynamic>{
+        'topic': topic.trim(),
+        if (learningLevel != null && learningLevel.trim().isNotEmpty)
+          'learning_level': learningLevel.trim(),
+      }),
+    );
+
+    Map<String, dynamic> body = const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) body = decoded;
+    } catch (_) {}
+
+    if (response.statusCode != 200) {
+      throw ApiException.fromEnvelope(statusCode: response.statusCode, body: body);
+    }
+
+    final description = body['description'];
+    if (description is! String || description.trim().isEmpty) {
+      throw const ApiException(
+        code: 'internal_error',
+        message: 'The classroom did not return a description.',
+      );
+    }
+    return description.trim();
+  }
+
+  void close() => _http.close();
+}

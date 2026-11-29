@@ -288,97 +288,94 @@ class _VideosScreenState extends State<VideosScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      body: SafeArea(
-        top: true,
-        child: Column(
-          children: <Widget>[
-            _buildHeader(context),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-              child: GlassContainer(
-                radius: AppRadius.lg,
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                blurSigma: 8,
-                backgroundOpacity: 0.6,
-                borderOpacity: 0.5,
-                child: Row(
-                  children: <Widget>[
-                    const PwonyIcon(
-                      PwonyIconKind.search,
-                      size: 18,
-                      color: AppColors.muted,
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: TextField(
-                        controller: _searchController,
-                        onSubmitted: (_) => _performSearch(),
-                        style: const TextStyle(color: AppColors.white),
-                        decoration: const InputDecoration(
-                          border: InputBorder.none,
-                          enabledBorder: InputBorder.none,
-                          focusedBorder: InputBorder.none,
-                          filled: false,
-                          hintText: 'What do you want to learn today?',
-                          hintStyle: TextStyle(color: AppColors.muted),
-                          isDense: true,
-                        ),
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Search',
-                      onPressed: _isSearching ? null : _performSearch,
-                      icon: const PwonyIcon(
-                        PwonyIconKind.chevronRight,
-                        size: 18,
-                        color: AppColors.white,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+    return Column(
+      mainAxisSize: MainAxisSize.max,
+      children: <Widget>[
+        _buildHeader(),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 12),
+          child: GlassContainer(
+            light: true,
+            radius: AppRadius.lg,
+            padding: const EdgeInsets.symmetric(
+              horizontal: 16,
+              vertical: 10,
             ),
-            if (_hasRefinement && (_refinedQuery ?? '').isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 10),
-                child: Text(
-                  'Refined to: $_refinedQuery',
-                  style: const TextStyle(
-                    color: AppColors.muted,
-                    fontSize: 11,
+            blurSigma: 12,
+            backgroundOpacity: 0.86,
+            borderOpacity: 0.9,
+            child: Row(
+              children: <Widget>[
+                const PwonyIcon(
+                  PwonyIconKind.search,
+                  size: 18,
+                  color: AppColors.mediumGraphite,
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: TextField(
+                    controller: _searchController,
+                    onSubmitted: (_) => _performSearch(),
+                    style: const TextStyle(color: AppColors.primary),
+                    decoration: const InputDecoration(
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      hintText: 'What do you want to learn today?',
+                      hintStyle: TextStyle(color: AppColors.mediumGraphite),
+                      isDense: true,
+                    ),
                   ),
                 ),
-              ),
-            Expanded(child: _buildBody()),
-          ],
+                IconButton(
+                  tooltip: 'Search',
+                  onPressed: _isSearching ? null : _performSearch,
+                  icon: const PwonyIcon(
+                    PwonyIconKind.chevronRight,
+                    size: 18,
+                    color: AppColors.primary,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
-      ),
+        if (_hasRefinement && (_refinedQuery ?? '').isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Text(
+              'Refined to: $_refinedQuery',
+              style: const TextStyle(
+                color: AppColors.mediumGraphite,
+                fontSize: 11,
+              ),
+            ),
+          ),
+        Expanded(child: _buildBody()),
+      ],
     );
   }
 
-  Widget _buildHeader(BuildContext context) {
+  Widget _buildHeader() {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 4, 16, 8),
+      padding: const EdgeInsets.fromLTRB(24, 2, 24, 10),
       child: Row(
         children: <Widget>[
-          IconButton(
-            tooltip: 'Back',
-            onPressed: () => Navigator.of(context).maybePop(),
-            icon: const PwonyIcon(PwonyIconKind.back, size: 22),
-          ),
-          const SizedBox(width: 8),
-          const Text(
-            'Discover Videos',
-            style: TextStyle(
-              color: AppColors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w600,
+          const Expanded(
+            child: Text(
+              'Find educational videos for any topic.',
+              style: TextStyle(
+                color: AppColors.mediumGraphite,
+                fontSize: 13.5,
+                height: 1.4,
+              ),
             ),
+          ),
+          const PwonyIcon(
+            PwonyIconKind.play,
+            size: 20,
+            color: AppColors.primary,
           ),
         ],
       ),
@@ -391,11 +388,11 @@ class _VideosScreenState extends State<VideosScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: <Widget>[
-            CircularProgressIndicator(strokeWidth: 2),
+            CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
             SizedBox(height: 16),
             Text(
               'Searching for videos…',
-              style: TextStyle(color: AppColors.muted, fontSize: 14),
+              style: TextStyle(color: AppColors.mediumGraphite, fontSize: 14),
             ),
           ],
         ),
@@ -409,7 +406,7 @@ class _VideosScreenState extends State<VideosScreen> {
           child: Text(
             _errorMessage!,
             textAlign: TextAlign.center,
-            style: const TextStyle(color: AppColors.muted, fontSize: 14),
+            style: const TextStyle(color: AppColors.darkGraphite, fontSize: 14),
           ),
         ),
       );
@@ -419,7 +416,7 @@ class _VideosScreenState extends State<VideosScreen> {
 
     if (_historyLoading) {
       return const Center(
-        child: CircularProgressIndicator(strokeWidth: 2),
+        child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
       );
     }
 
@@ -434,14 +431,14 @@ class _VideosScreenState extends State<VideosScreen> {
             const PwonyIcon(
               PwonyIconKind.play,
               size: 46,
-              color: AppColors.muted,
+              color: AppColors.primaryMid,
             ),
             const SizedBox(height: 16),
             const Text(
               'Search for a topic to find educational videos.',
               textAlign: TextAlign.center,
               style: TextStyle(
-                color: AppColors.muted,
+                color: AppColors.mediumGraphite,
                 fontSize: 14,
                 height: 1.5,
               ),
@@ -455,7 +452,7 @@ class _VideosScreenState extends State<VideosScreen> {
   Widget _buildResultsList() {
     return ListView.builder(
       controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       itemCount: _results.length,
       itemBuilder: (context, index) {
         final VideoSearchResult video = _results[index];
@@ -472,18 +469,19 @@ class _VideosScreenState extends State<VideosScreen> {
 
   Widget _buildHistoryList() {
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
       itemCount: _history.length,
       itemBuilder: (context, index) {
         final VideoHistoryEntry entry = _history[index];
         return Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: GlassContainer(
+            light: true,
             radius: AppRadius.md,
             padding: const EdgeInsets.all(10),
-            blurSigma: 6,
-            backgroundOpacity: 0.6,
-            borderOpacity: 0.4,
+            blurSigma: 12,
+            backgroundOpacity: 0.86,
+            borderOpacity: 0.9,
             child: Row(
               children: <Widget>[
                 ClipRRect(
@@ -504,7 +502,7 @@ class _VideosScreenState extends State<VideosScreen> {
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
-                          color: AppColors.white,
+                          color: AppColors.primary,
                           fontSize: 13,
                           fontWeight: FontWeight.w500,
                         ),
@@ -515,7 +513,7 @@ class _VideosScreenState extends State<VideosScreen> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                            color: AppColors.muted,
+                            color: AppColors.mediumGraphite,
                             fontSize: 11,
                           ),
                         ),
@@ -533,12 +531,12 @@ class _VideosScreenState extends State<VideosScreen> {
   Widget _thumbnail(String? url) {
     if (url == null || url.isEmpty) {
       return const ColoredBox(
-        color: AppColors.surfaceHigh,
+        color: AppColors.softWhite,
         child: Center(
           child: PwonyIcon(
             PwonyIconKind.play,
             size: 20,
-            color: AppColors.muted,
+            color: AppColors.primaryMid,
           ),
         ),
       );
@@ -548,12 +546,12 @@ class _VideosScreenState extends State<VideosScreen> {
       fit: BoxFit.cover,
       errorBuilder: (context, error, stackTrace) {
         return const ColoredBox(
-          color: AppColors.surfaceHigh,
+          color: AppColors.softWhite,
           child: Center(
             child: PwonyIcon(
               PwonyIconKind.play,
               size: 20,
-              color: AppColors.muted,
+              color: AppColors.primaryMid,
             ),
           ),
         );
@@ -571,11 +569,12 @@ class _VideoCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return GlassContainer(
+      light: true,
       radius: AppRadius.md,
       padding: const EdgeInsets.all(8),
-      blurSigma: 6,
-      backgroundOpacity: 0.6,
-      borderOpacity: 0.4,
+      blurSigma: 12,
+      backgroundOpacity: 0.86,
+      borderOpacity: 0.9,
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(12),
@@ -600,7 +599,7 @@ class _VideoCard extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: AppColors.white,
+                      color: AppColors.primary,
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                       height: 1.3,
@@ -612,7 +611,7 @@ class _VideoCard extends StatelessWidget {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
-                      color: AppColors.muted,
+                      color: AppColors.mediumGraphite,
                       fontSize: 11,
                     ),
                   ),
@@ -628,12 +627,12 @@ class _VideoCard extends StatelessWidget {
   Widget _thumbnail(String? url) {
     if (url == null || url.isEmpty) {
       return const ColoredBox(
-        color: AppColors.surfaceHigh,
+        color: AppColors.softWhite,
         child: Center(
           child: PwonyIcon(
             PwonyIconKind.play,
             size: 22,
-            color: AppColors.muted,
+            color: AppColors.primaryMid,
           ),
         ),
       );
@@ -643,12 +642,12 @@ class _VideoCard extends StatelessWidget {
       fit: BoxFit.cover,
       errorBuilder: (context, error, stackTrace) {
         return const ColoredBox(
-          color: AppColors.surfaceHigh,
+          color: AppColors.softWhite,
           child: Center(
             child: PwonyIcon(
               PwonyIconKind.play,
               size: 22,
-              color: AppColors.muted,
+              color: AppColors.primaryMid,
             ),
           ),
         );

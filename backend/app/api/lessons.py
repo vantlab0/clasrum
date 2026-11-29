@@ -257,6 +257,9 @@ async def generate_flashcards(
             "topic must be at least 2 characters",
         )
     lesson = await require_lesson_owner(lesson_id, student, db)
+    # Optional sheet-local context becomes teaching context for generation.
+    if payload.description is not None:
+        lesson.learning_description = payload.description
     flashcard_set = await request_flashcard_generation(db, lesson, payload)
     # Commit before yielding to the background task so it can see the row from
     # its own session (FastAPI runs background tasks before dependency teardown).
@@ -289,6 +292,9 @@ async def generate_quiz_endpoint(
 ) -> dtos.QuizGenerationResponse:
     """Generate a multiple-choice quiz on the given topic."""
     lesson = await require_lesson_owner(lesson_id, student, db)
+    # Same context line feeds the shared flashcard/quiz prompt builder.
+    if payload.description is not None:
+        lesson.learning_description = payload.description
     result = await generate_quiz(db, lesson, payload)
     return result
 

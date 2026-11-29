@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'core/config.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
+import 'core/widgets/premium_bottom_sheet.dart';
 import 'core/widgets/pwony_icons.dart';
 import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
@@ -16,8 +17,9 @@ import 'features/test_yourself/test_yourself_screen.dart';
 import 'features/videos/videos_screen.dart';
 import 'services/realtime_client.dart';
 
-/// App shell: three primary destinations in a frosted liquid-glass pill dock,
-/// plus a morphing circular orb that opens the monochrome feature popover.
+/// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
+/// Every other destination — including Notes and Profile — is presented as a
+/// premium modal bottom sheet through [showPremiumBottomSheet].
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -47,6 +49,7 @@ class _AppShellState extends State<AppShell> {
         storage: widget.storage,
       );
 
+  /// Live Tutorial keeps its original full-screen route and client scope.
   void _openLive(String lessonId) {
     _client().connect(lessonId: lessonId);
     Navigator.of(context).push(
@@ -59,32 +62,77 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  void _selectFeature(int index) {
-    final Widget target = switch (index) {
-      0 => FlashcardsScreen(
-          config: widget.config,
-          storage: widget.storage,
-        ),
-      1 => VideosScreen(
-          config: widget.config,
-          storage: widget.storage,
-        ),
-      _ => TestYourselfScreen(
-          config: widget.config,
-          storage: widget.storage,
-        ),
-    };
-    Navigator.of(context)
-        .push(
-      MaterialPageRoute<void>(builder: (_) => target),
-    )
-        .then((_) {
-      if (mounted) setState(() {});
-    });
+  /// One shared entry point for all sheet-presented destinations. Reused
+  /// screens keep their callbacks and storage; only their presentation is new.
+  Future<void> _showSheet({
+    required PremiumSheetBuilder builder,
+    String? title,
+  }) async {
+    await showPremiumBottomSheet<void>(
+      context: context,
+      title: title,
+      builder: builder,
+    );
+    // Sheets can change persisted state (notes, lesson defaults, quiz data).
+    // Rebuilding the shell refreshes the always-mounted Home destination.
+    if (mounted) setState(() {});
   }
 
-  /// The popover reports its selected action as a label; map it back to the
-  /// existing feature navigation so routes stay untouched.
+  Future<void> _selectFeature(int index) {
+    final String title = switch (index) {
+      0 => 'Flashcards',
+      1 => 'Discover Videos',
+      _ => 'Test Yourself',
+    };
+    return _showSheet(
+      title: title,
+      builder: (_) => switch (index) {
+        0 => FlashcardsScreen(
+            config: widget.config,
+            storage: widget.storage,
+          ),
+        1 => VideosScreen(
+            config: widget.config,
+            storage: widget.storage,
+          ),
+        _ => TestYourselfScreen(
+            config: widget.config,
+            storage: widget.storage,
+          ),
+      },
+    );
+  }
+
+  Future<void> _showNotesSheet() {
+    return _showSheet(
+      title: 'Notes',
+      builder: (_) => NotesScreen(
+        config: widget.config,
+        storage: widget.storage,
+        onContinueLesson: _openLive,
+      ),
+    );
+  }
+
+  Future<void> _showProfileSheet() {
+    return _showSheet(
+      title: 'Profile',
+      builder: (_) => ProfileScreen(
+        config: widget.config,
+        storage: widget.storage,
+      ),
+    );
+  }
+
+  Future<void> _showFeatureMenu() {
+    return _showSheet(
+      title: 'Explore',
+      builder: (_) => FeatureMenuSheet(onActionSelected: _onMenuActionSelected),
+    );
+  }
+
+  /// The menu sheet reports its selected action as a label; map it back to the
+  /// existing feature selection so screens and callbacks stay untouched.
   void _onMenuActionSelected(String action) {
     final int? featureIndex = switch (action) {
       'Flashcards' => 0,
@@ -95,6 +143,19 @@ class _AppShellState extends State<AppShell> {
     if (featureIndex != null) _selectFeature(featureIndex);
   }
 
+  /// Home is the only embedded destination; Notes and Profile now open sheets.
+  void _onTabChanged(int value) {
+    switch (value) {
+      case 1:
+        _showNotesSheet();
+        return;
+      case 2:
+        _showProfileSheet();
+        return;
+    }
+    if (_index != 0 && mounted) setState(() => _index = 0);
+  }
+
   @override
   Widget build(BuildContext context) {
     return RealtimeClientScope(
@@ -102,24 +163,10 @@ class _AppShellState extends State<AppShell> {
       child: Scaffold(
         backgroundColor: AppColors.background,
         extendBody: true,
-        body: IndexedStack(
-          index: _index,
-          children: <Widget>[
-            HomeScreen(
-              config: widget.config,
-              storage: widget.storage,
-              onStartLesson: _openLive,
-            ),
-            NotesScreen(
-              config: widget.config,
-              storage: widget.storage,
-              onContinueLesson: _openLive,
-            ),
-            ProfileScreen(
-              config: widget.config,
-              storage: widget.storage,
-            ),
-          ],
+        body: HomeScreen(
+          config: widget.config,
+          storage: widget.storage,
+          onStartLesson: _openLive,
         ),
         bottomNavigationBar: SafeArea(
           top: false,
@@ -134,8 +181,8 @@ class _AppShellState extends State<AppShell> {
                 alignment: Alignment.center,
                 child: MonochromeLiquidGlassNavBar(
                   selectedIndex: _index,
-                  onTabChanged: (value) => setState(() => _index = value),
-                  onMenuActionSelected: _onMenuActionSelected,
+                  onTabChanged: _onTabChanged,
+                  onMenuOpened: _showFeatureMenu,
                 ),
               ),
             ),
@@ -154,31 +201,27 @@ class LiquidNavItem {
   final PwonyIconKind icon;
 }
 
-/// Pale frosted monochrome glass dock paired with an organically morphing
-/// glossy black orb that opens the feature popover.
+/// Pale frosted monochrome glass dock paired with an organic glossy orb that
+/// opens the feature sheet.
 class MonochromeLiquidGlassNavBar extends StatefulWidget {
   const MonochromeLiquidGlassNavBar({
     super.key,
     required this.selectedIndex,
     required this.onTabChanged,
-    this.onMenuActionSelected,
+    this.onMenuOpened,
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
       LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
       LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
-    this.menuActions = const <String>[
-      'Flashcards',
-      'Discover Videos',
-      'Test Yourself',
-    ],
   });
 
   final int selectedIndex;
   final ValueChanged<int> onTabChanged;
-  final ValueChanged<String>? onMenuActionSelected;
+
+  /// Opens the feature menu as a modal bottom sheet instead of a popover.
+  final VoidCallback? onMenuOpened;
   final List<LiquidNavItem> items;
-  final List<String> menuActions;
 
   @override
   State<MonochromeLiquidGlassNavBar> createState() =>
@@ -186,167 +229,8 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
 }
 
 class _MonochromeLiquidGlassNavBarState
-    extends State<MonochromeLiquidGlassNavBar> with TickerProviderStateMixin {
-  late final AnimationController _morphController;
-  late final AnimationController _menuController;
-  late final Animation<double> _iconProgress;
-  late final Animation<double> _popoverFade;
-  late final Animation<double> _popoverScale;
-
-  bool _isMenuOpen = false;
-  OverlayEntry? _popoverEntry;
-  final LayerLink _orbLayerLink = LayerLink();
-
-  @override
-  void initState() {
-    super.initState();
-    // Continuous subtle organic morphing of the layer behind the orb.
-    _morphController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 7500),
-    )..repeat(reverse: true);
-
-    // Hamburger-to-X morph and popover entrance.
-    _menuController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 420),
-    );
-    _iconProgress = CurvedAnimation(
-      parent: _menuController,
-      curve: Curves.easeInOutCubic,
-    );
-    _popoverFade = CurvedAnimation(
-      parent: _menuController,
-      curve: Curves.easeOutCubic,
-    );
-    _popoverScale = Tween<double>(begin: 0.92, end: 1.0).animate(
-      CurvedAnimation(parent: _menuController, curve: Curves.easeOutBack),
-    );
-  }
-
-  @override
-  void dispose() {
-    _removePopover();
-    _morphController.dispose();
-    _menuController.dispose();
-    super.dispose();
-  }
-
-  void _toggleMenu() {
-    setState(() => _isMenuOpen = !_isMenuOpen);
-    if (_isMenuOpen) {
-      _menuController.forward();
-      _showPopover();
-    } else {
-      _menuController.reverse();
-      _removePopover();
-    }
-  }
-
-  void _removePopover() {
-    _popoverEntry?.remove();
-    _popoverEntry = null;
-  }
-
-  void _showPopover() {
-    _removePopover();
-    _popoverEntry = OverlayEntry(
-      builder: (context) => Stack(
-        children: <Widget>[
-          // Tap anywhere outside the popover to dismiss it.
-          Positioned.fill(
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: _toggleMenu,
-            ),
-          ),
-          CompositedTransformFollower(
-            link: _orbLayerLink,
-            showWhenUnlinked: false,
-            targetAnchor: Alignment.topRight,
-            followerAnchor: Alignment.bottomRight,
-            // Shift right so the enlarged menu sits ~10px from the viewport
-            // edge, and lift it clear of the dock.
-            offset: const Offset(10, -18),
-            child: FadeTransition(
-              opacity: _popoverFade,
-              child: ScaleTransition(
-                scale: _popoverScale,
-                alignment: Alignment.bottomRight,
-                child: Material(
-                  color: Colors.transparent,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(28),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-                      child: Container(
-                        // Larger surface with generous item height.
-                        width: 280,
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: AppColors.pureWhite.withValues(alpha: 0.94),
-                          borderRadius: BorderRadius.circular(28),
-                          border: Border.all(
-                            color: AppColors.pureWhite.withValues(alpha: 0.9),
-                          ),
-                          boxShadow: AppShadows.floatingDock,
-                        ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: <Widget>[
-                            for (final action in widget.menuActions)
-                              _buildPopoverItem(action),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-    Overlay.of(context).insert(_popoverEntry!);
-  }
-
-  Widget _buildPopoverItem(String title) {
-    return InkWell(
-      borderRadius: BorderRadius.circular(20),
-      splashColor: AppColors.primary.withValues(alpha: 0.12),
-      highlightColor: AppColors.primary.withValues(alpha: 0.05),
-      onTap: () {
-        _toggleMenu();
-        widget.onMenuActionSelected?.call(title);
-      },
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 18),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: <Widget>[
-            Flexible(
-              child: Text(
-                title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-            const PwonyIcon(
-              PwonyIconKind.chevronRight,
-              size: 18,
-              color: AppColors.primary,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
+    extends State<MonochromeLiquidGlassNavBar> {
+  void _toggleMenu() => widget.onMenuOpened?.call();
 
   @override
   Widget build(BuildContext context) {
@@ -456,66 +340,49 @@ class _MonochromeLiquidGlassNavBarState
   }
 
   Widget _buildMenuOrb() {
-    return CompositedTransformTarget(
-      link: _orbLayerLink,
-      child: SizedBox(
-        width: 78,
-        height: 78,
-        child: Stack(
-          alignment: Alignment.center,
-          children: <Widget>[
-            AnimatedBuilder(
-              animation: _morphController,
-              builder: (context, _) {
-                return CustomPaint(
-                  size: const Size(78, 78),
-                  painter: _OrganicLiquidPainter(
-                    progress: _morphController.value,
-                    color: AppColors.primary.withValues(alpha: 0.22),
-                  ),
-                );
-              },
+    return SizedBox(
+      width: 78,
+      height: 78,
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          const CustomPaint(
+            size: Size(78, 78),
+            painter: _OrganicLiquidPainter(
+              progress: 0.35,
+              color: Color(0x382B3E5C), // AppColors.primary at 22% opacity
             ),
-            GestureDetector(
-              onTap: _toggleMenu,
-              child: Semantics(
-                button: true,
-                label: 'Toggle features',
-                child: Container(
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    boxShadow: AppShadows.floatingDock,
-                  ),
-                  child: ClipOval(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 350),
-                        curve: Curves.easeOutBack,
-                        width: 68,
-                        height: 68,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: AppColors.primary.withValues(
-                            alpha: _isMenuOpen ? 0.98 : 0.94,
-                          ),
-                          border: Border.all(
-                            color: AppColors.pureWhite.withValues(alpha: 0.28),
-                          ),
+          ),
+          GestureDetector(
+            onTap: _toggleMenu,
+            child: Semantics(
+              button: true,
+              label: 'Open features',
+              child: Container(
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  boxShadow: AppShadows.floatingDock,
+                ),
+                child: ClipOval(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 350),
+                      curve: Curves.easeOutBack,
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: AppColors.primary.withValues(alpha: 0.94),
+                        border: Border.all(
+                          color: AppColors.pureWhite.withValues(alpha: 0.28),
                         ),
-                        child: Center(
-                          child: AnimatedBuilder(
-                            animation: _iconProgress,
-                            builder: (context, _) {
-                              return CustomPaint(
-                                size: const Size(26, 26),
-                                painter: _HamburgerPainter(
-                                  progress: _iconProgress.value,
-                                  color: AppColors.pureWhite,
-                                ),
-                              );
-                            },
-                          ),
+                      ),
+                      child: const Center(
+                        child: PwonyIcon(
+                          PwonyIconKind.menu,
+                          size: 26,
+                          color: AppColors.pureWhite,
                         ),
                       ),
                     ),
@@ -523,7 +390,110 @@ class _MonochromeLiquidGlassNavBarState
                 ),
               ),
             ),
-          ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Feature menu presented with the same premium sheet pattern as every other
+/// destination. It replaces the old anchored glass popover.
+class FeatureMenuSheet extends StatelessWidget {
+  const FeatureMenuSheet({
+    super.key,
+    required this.onActionSelected,
+  });
+
+  final ValueChanged<String> onActionSelected;
+
+  static const List<({String label, PwonyIconKind icon})> _actions =
+      <({String label, PwonyIconKind icon})>[
+    (label: 'Flashcards', icon: PwonyIconKind.flashcard),
+    (label: 'Discover Videos', icon: PwonyIconKind.play),
+    (label: 'Test Yourself', icon: PwonyIconKind.startLearning),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          for (final action in _actions)
+            _FeatureMenuTile(
+              label: action.label,
+              icon: action.icon,
+              onTap: () {
+                Navigator.of(context).pop();
+                onActionSelected(action.label);
+              },
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FeatureMenuTile extends StatelessWidget {
+  const _FeatureMenuTile({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+  });
+
+  final String label;
+  final PwonyIconKind icon;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        splashColor: AppColors.primary.withValues(alpha: 0.08),
+        highlightColor: AppColors.primary.withValues(alpha: 0.04),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 42,
+                height: 42,
+                decoration: BoxDecoration(
+                  color: AppColors.softWhite,
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppColors.silver),
+                ),
+                child: Center(
+                  child: PwonyIcon(
+                    icon,
+                    size: 20,
+                    color: AppColors.primary,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Text(
+                  label,
+                  style: const TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const PwonyIcon(
+                PwonyIconKind.chevronRight,
+                size: 18,
+                color: AppColors.mediumGraphite,
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -574,78 +544,5 @@ class _OrganicLiquidPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _OrganicLiquidPainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.color != color;
-}
-
-/// Morphs the custom three-line hamburger glyph into a close (X) glyph.
-/// 0.0 = menu, 1.0 = close; white stroke only, no glow or colored edges.
-class _HamburgerPainter extends CustomPainter {
-  const _HamburgerPainter({
-    required this.progress,
-    required this.color,
-  });
-
-  final double progress;
-  final Color color;
-
-  static Offset _lerp(Offset a, Offset b, double t) =>
-      Offset(a.dx + (b.dx - a.dx) * t, a.dy + (b.dy - a.dy) * t);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final double t = progress.clamp(0.0, 1.0);
-    final double strokeWidth = size.width * 0.06;
-    final Paint paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = strokeWidth
-      ..strokeCap = StrokeCap.round;
-
-    canvas.drawLine(
-      _lerp(
-        Offset(size.width * 0.30, size.height * 0.36),
-        Offset(size.width * 0.35, size.height * 0.35),
-        t,
-      ),
-      _lerp(
-        Offset(size.width * 0.70, size.height * 0.36),
-        Offset(size.width * 0.65, size.height * 0.65),
-        t,
-      ),
-      paint,
-    );
-
-    final double middleAlpha = (1.0 - t).clamp(0.0, 1.0);
-    if (middleAlpha > 0.01) {
-      final Paint middlePaint = Paint()
-        ..color = color.withValues(alpha: middleAlpha)
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = strokeWidth
-        ..strokeCap = StrokeCap.round;
-      final double shrink = 0.2 * t;
-      canvas.drawLine(
-        Offset(size.width * (0.30 + shrink), size.height * 0.50),
-        Offset(size.width * (0.70 - shrink), size.height * 0.50),
-        middlePaint,
-      );
-    }
-
-    canvas.drawLine(
-      _lerp(
-        Offset(size.width * 0.30, size.height * 0.64),
-        Offset(size.width * 0.65, size.height * 0.35),
-        t,
-      ),
-      _lerp(
-        Offset(size.width * 0.70, size.height * 0.64),
-        Offset(size.width * 0.35, size.height * 0.65),
-        t,
-      ),
-      paint,
-    );
-  }
-
-  @override
-  bool shouldRepaint(covariant _HamburgerPainter oldDelegate) =>
       oldDelegate.progress != progress || oldDelegate.color != color;
 }
