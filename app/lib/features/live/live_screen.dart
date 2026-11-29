@@ -796,12 +796,12 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
-  int? _responseIdFromPayload(Map<String, dynamic> payload) {
+  String? _responseIdFromPayload(Map<String, dynamic> payload) {
     final value = payload['response_id'] ?? payload['responseId'];
-    if (value is int) return value;
-    if (value is num) return value.toInt();
-    if (value is String) return int.tryParse(value);
-    return null;
+    if (value == null) return null;
+    // Qwen uses ids like "resp_abc123". int.tryParse always returned null,
+    // making stale-response filtering inert. Keep them as opaque strings.
+    return value.toString();
   }
 
   Future<void> _confirmExit() async {

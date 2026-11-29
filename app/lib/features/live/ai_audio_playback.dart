@@ -26,7 +26,7 @@ class _AudioChunk {
   });
 
   final Int16List samples;
-  final int? responseId;
+  final String? responseId;
   final int sequence;
 }
 
@@ -37,11 +37,12 @@ class _AudioChunk {
 /// - `flutter_pcm_sound` has no native pause primitive; this controller
 ///   preserves playback position by keeping app-side buffered frames and only
 ///   feeding while in the [AiPlaybackState.playing] state.
-/// - To keep pauses responsive, feed-ahead is kept small via a low threshold.
+/// - A deeper jitter buffer (300 ms by default) keeps speech continuous on
+///   unstable networks; a 120 ms buffer underran on every mobile handover.
 class AiAudioPlaybackController extends ChangeNotifier {
   AiAudioPlaybackController({
     this.defaultSampleRate = 24000,
-    this.feedThresholdMs = 120,
+    this.feedThresholdMs = 300,
   });
 
   final int defaultSampleRate;
@@ -60,8 +61,9 @@ class AiAudioPlaybackController extends ChangeNotifier {
   bool _feedInFlight = false;
   bool _playbackEnabled = false; // user intent (not paused)
   bool _responseDone = false;
-  int? _activeResponseId;
+  String? _activeResponseId;
   int _nextSequence = 0;
+  int _lastEnqueuedSequence = -1;
 
   final Queue<_AudioChunk> _queue = Queue<_AudioChunk>();
   String? _lastError;
@@ -110,7 +112,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     required String base64Pcm16,
     int? sampleRate,
     int? sequence,
-    int? responseId,
+    String? responseId,
   }) async {
     if (_disposed) return;
     try {
@@ -130,8 +132,15 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (samples.isEmpty) return;
 
       final seq = sequence ?? _nextSequence++;
-      if (sequence != null && sequence >= _nextSequence) {
-        _nextSequence = sequence + 1;
+      // The backend already dedups/sorts, but a retransmit over a flaky socket
+      // can still deliver a frame twice. Drop duplicates/stale frames so the
+      // native player never gets the same PCM twice.
+      if (sequence != null) {
+        if (_lastEnqueuedSequence >= 0 && sequence <= _lastEnqueuedSequence) {
+          return;
+        }
+        _lastEnqueuedSequence = sequence;
+        if (sequence >= _nextSequence) _nextSequence = sequence + 1;
       }
 
       _activeResponseId ??= responseId;
@@ -160,7 +169,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   }
 
   /// Marks the current response audio as fully received.
-  void markDone({int? responseId}) {
+  void markDone({String? responseId}) {
     if (_disposed) return;
     if (responseId != null &&
         _activeResponseId != null &&
@@ -208,10 +217,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// Stops playback for the current (interrupted) response and clears only its
   /// buffered audio. Newer response audio (different response id) is preserved.
   Future<void> interrupt(
-      {int? interruptedResponseId, bool keepNewer = true}) async {
+      {String? interruptedResponseId, bool keepNewer = true}) async {
     if (_disposed) return;
     _playbackEnabled = false;
     _responseDone = false;
+    _lastEnqueuedSequence = -1;
 
     if (keepNewer && interruptedResponseId != null) {
       _queue.removeWhere((c) => c.responseId == interruptedResponseId);
@@ -233,6 +243,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     if (_disposed) return;
     _playbackEnabled = false;
     _responseDone = false;
+    _lastEnqueuedSequence = -1;
     _queue.clear();
     _activeResponseId = null;
     try {

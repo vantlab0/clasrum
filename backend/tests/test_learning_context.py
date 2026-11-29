@@ -109,9 +109,16 @@ def test_generation_prompt_includes_learning_context():
         lesson=SimpleNamespace(learning_description="Explain osmosis visually."),
         plan=dtos.LessonPlan(objectives=["Understand osmosis"]),
         transcript=[],
-        board_elements=[],
+        board_elements=[
+            {
+                "element_id": "e1",
+                "type": "write_text",
+                "payload": {"text": "Osmosis moves water across a membrane"},
+            }
+        ],
     )
     prompt = _build_user_prompt(
         context, get_settings(), "Osmosis", "Biology", "high_school", 5
     )
     assert "Explain osmosis visually." in prompt
+    assert "Osmosis moves water across a membrane" in prompt

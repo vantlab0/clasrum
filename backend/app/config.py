@@ -77,6 +77,11 @@ class Settings(BaseSettings):
     board_director_api_key: str = ""  # falls back to effective_notes_api_key / qwen_api_key
     board_director_timeout_seconds: float = 90.0
 
+    # --- YouTube Data API (video discovery) -------------------------------
+    # Optional. Without a key the endpoint returns an honest empty result
+    # instead of raising AttributeError.
+    youtube_api_key: str = ""
+
     # --- board / lesson behaviour -----------------------------------------
     board_snapshot_interval_events: int = 40
     board_snapshot_keep: int = 5

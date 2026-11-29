@@ -70,7 +70,10 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
-MAX_AUTO_CONTINUES_PER_TURN = 120
+# A long cap allowed the tutor to keep talking to itself for minutes when a
+# student went silent. Keep automatic teaching (so a lesson still progresses),
+# but bound it to a handful of steps per student turn.
+MAX_AUTO_CONTINUES_PER_TURN = 8
 AUTO_CONTINUE_COOLDOWN_SECONDS = 1.0
 
 # Diagnostic threshold for an unusually long audio gate. It never releases
@@ -1154,7 +1157,14 @@ class LessonRealtimeHub:
                 }:
                     socket.last_qwen_transcript_at = time.monotonic()
                     response_id = str(event.get("response_id") or socket.active_response_id or "")
-                    if response_id and response_id in socket.response_lifecycles:
+                    # Student ASR is not text spoken by the tutor. Marking it as
+                    # response text made empty tutor turns eligible for the
+                    # auto-continue loop (the model appeared to reply itself).
+                    if (
+                        response_id
+                        and response_id in socket.response_lifecycles
+                        and etype != "conversation.item.input_audio_transcription.completed"
+                    ):
                         socket.response_lifecycles[response_id].has_text = True
                     entry = self._transcript_entry_from_qwen(lesson_id, event)
                     if entry is not None:
@@ -1360,6 +1370,24 @@ class LessonRealtimeHub:
                 elif socket.active_response_id == response_id:
                     socket.active_response_id = None
             await self._clear_response_request_guard(socket, reason="stream_end")
+            # A Qwen transport that drops on a flaky network used to end the
+            # loop silently: audio stopped with no retry hint and every later
+            # append/create failed quietly. Tell the client so it can retry.
+            if not socket.closed.is_set():
+                logger.warning(
+                    "qwen stream ended unexpectedly lesson=%s lease=%s",
+                    lesson_id, socket.lease_id,
+                )
+                await _send_error(
+                    socket,
+                    "qwen_unavailable",
+                    "The tutor connection was interrupted. Reconnecting…",
+                    retryable=True,
+                )
+                try:
+                    await socket.websocket.close(code=CLOSE_QWEN_UNAVAILABLE)
+                except Exception:  # pragma: no cover - best effort
+                    pass
 
     async def _handle_qwen_tool_call(
         self,
@@ -3186,7 +3214,22 @@ class LessonRealtimeHub:
         text = str(event.get("transcript") or event.get("text") or "").strip()
         if not text:
             return None
-        speaker = "tutor" if event.get("speaker") != "student" else "student"
+        # DashScope's input_audio_transcription events have no `speaker` field.
+        # They are always the student's own speech; response.audio_transcript.*
+        # events are the tutor. Classifying by event type prevents student words
+        # from being shown as tutor speech and from driving tutor-only triggers.
+        etype = str(event.get("type") or "")
+        if etype == "conversation.item.input_audio_transcription.completed":
+            speaker = "student"
+        elif etype in {
+            "response.audio_transcript.delta",
+            "response.audio_transcript.done",
+            "response.output_audio_transcript.delta",
+            "response.output_audio_transcript.done",
+        }:
+            speaker = "tutor"
+        else:
+            speaker = "student" if event.get("speaker") == "student" else "tutor"
         now = datetime.now(timezone.utc)
         return {
             "id": uuid.uuid4().hex,

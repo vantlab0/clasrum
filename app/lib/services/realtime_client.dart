@@ -167,6 +167,9 @@ class RealtimeClient extends ChangeNotifier {
   StreamSubscription<dynamic>? _subscription;
   Timer? _heartbeat;
   Timer? _connectTimeout;
+  Timer? _reconnectTimer;
+  int _reconnectAttempts = 0;
+  bool _intentionallyDisconnected = false;
   bool _disposed = false;
 
   // ----------------------------------------------------------------- connect --
@@ -177,6 +180,9 @@ class RealtimeClient extends ChangeNotifier {
   /// friendly message and never leak stack traces.
   Future<void> connect({required String lessonId}) async {
     _disposed = false;
+    _intentionallyDisconnected = false;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _lessonId = lessonId;
     _lastError = null;
     final token = storage.token;
@@ -217,6 +223,9 @@ class RealtimeClient extends ChangeNotifier {
 
   /// Close the socket cleanly.
   Future<void> disconnect() async {
+    _intentionallyDisconnected = true;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _stopHeartbeat();
     _connectTimeout?.cancel();
     _connectTimeout = null;
@@ -414,6 +423,9 @@ class RealtimeClient extends ChangeNotifier {
         break;
       case RealtimeMessageType.sessionReady:
         _leaseId = decoded['lease_id'] as String?;
+        _reconnectAttempts = 0;
+        _reconnectTimer?.cancel();
+        _reconnectTimer = null;
         _connectTimeout?.cancel();
         _connectTimeout = null;
         if (_state == ConnectionState.connecting) {
@@ -466,8 +478,13 @@ class RealtimeClient extends ChangeNotifier {
   void _onError(Object error, StackTrace? stack) {
     if (_disposed) return;
     _debug('ws error: $error');
-    _fail(ConnectionState.error, 'network_error',
-        'Voice connection interrupted. Check your internet connection and retry.');
+    _stopHeartbeat();
+    _connectTimeout?.cancel();
+    _connectTimeout = null;
+    if (_intentionallyDisconnected || _lessonId == null) return;
+    _lastError = 'Voice connection interrupted. Reconnecting…';
+    _errorController.add(_lastError!);
+    _scheduleReconnect();
   }
 
   void _onDone() {
@@ -485,7 +502,6 @@ class RealtimeClient extends ChangeNotifier {
     } catch (_) {}
     _channel = null;
     _subscription = null;
-    _lessonId = null;
     _leaseId = null;
     if (wasConnecting) {
       if (_lastError == null) {
@@ -500,7 +516,33 @@ class RealtimeClient extends ChangeNotifier {
       _setState(ConnectionState.error);
       return;
     }
-    if (!_disposed) _setState(ConnectionState.disconnected);
+    if (_intentionallyDisconnected || _lessonId == null) {
+      _setState(ConnectionState.disconnected);
+      return;
+    }
+    // A drop after session.ready used to end audio permanently until the user
+    // tapped Retry. Retry automatically with bounded exponential backoff.
+    _lastError = 'Voice connection interrupted. Reconnecting…';
+    _errorController.add(_lastError!);
+    _scheduleReconnect();
+  }
+
+  void _scheduleReconnect() {
+    if (_disposed || _intentionallyDisconnected || _lessonId == null) return;
+    _reconnectTimer?.cancel();
+    final attempt = ++_reconnectAttempts;
+    final seconds = attempt >= 4 ? 8 : 1 << (attempt - 1);
+    final jitterMs = (attempt * 173) % 400;
+    final delay = Duration(seconds: seconds, milliseconds: jitterMs);
+    _debug('reconnect attempt=$attempt in ${delay.inMilliseconds}ms');
+    _reconnectTimer = Timer(delay, () async {
+      _reconnectTimer = null;
+      if (_disposed || _intentionallyDisconnected) return;
+      final lessonId = _lessonId;
+      if (lessonId == null) return;
+      _setState(ConnectionState.connecting);
+      await connect(lessonId: lessonId);
+    });
   }
 
   void _fail(
@@ -606,6 +648,9 @@ class RealtimeClient extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _intentionallyDisconnected = true;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _stopHeartbeat();
     _connectTimeout?.cancel();
     _connectTimeout = null;

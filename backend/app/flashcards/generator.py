@@ -22,6 +22,7 @@ from app.config import Settings
 from app.contracts import dtos
 from app.db.models import Lesson, LessonFlashcardSet, LessonFlashcard
 from app.flashcards.context import FlashcardContext
+from app.notes.board_context import element_text
 from app.core import errors as core_errors
 
 logger = logging.getLogger(__name__)
