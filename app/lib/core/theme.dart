@@ -27,9 +27,29 @@ abstract final class AppColors {
 
   /// Legacy error alias. Errors are now neutral white on black, never red.
   static const Color red = white;
+
+  // ── Premium monochrome light system ──────────────────────────────────
+  // These tokens drive the frosted-white home surface and the cinematic
+  // gradient. They are intentionally neutral: no hue may enter this system.
+  static const Color pureWhite = Color(0xFFFFFFFF);
+  static const Color softWhite = Color(0xFFF7F7F7);
+  static const Color silver = Color(0xFFE5E5E5);
+  static const Color lightGraphite = Color(0xFFBDBDBD);
+  static const Color mediumGraphite = Color(0xFF777777);
+  static const Color darkGraphite = Color(0xFF292929);
+  static const Color deepBlack = Color(0xFF080808);
+  static const Color pureBlack = Color(0xFF000000);
+
+  /// Gradient stops for the cinematic background (top → bottom).
+  static const Color gradientTop = pureWhite;
+  static const Color gradientUpper = Color(0xFFD8D8D8);
+  static const Color gradientMiddle = mediumGraphite;
+  static const Color gradientLower = darkGraphite;
+  static const Color gradientBottom = Color(0xFF050505);
 }
 
 abstract final class AppSpacing {
+  static const double xxs = 2;
   static const double xs = 4;
   static const double sm = 8;
   static const double md = 12;
@@ -43,6 +63,71 @@ abstract final class AppRadius {
   static const double md = 14;
   static const double lg = 20;
   static const double xl = 28;
+  static const double card = 22;
+  static const double sheet = 32;
+  static const double capsule = 999;
+}
+
+/// Restrained, realistic elevation for the light-glass material language.
+/// Shadow alphas stay low so glass reads as physical without looking heavy.
+abstract final class AppShadows {
+  static const List<BoxShadow> lightGlass = <BoxShadow>[
+    BoxShadow(
+      color: Color(0x1A000000),
+      blurRadius: 30,
+      spreadRadius: -8,
+      offset: Offset(0, 14),
+    ),
+    BoxShadow(
+      color: Color(0x0A000000),
+      blurRadius: 8,
+      offset: Offset(0, 2),
+    ),
+  ];
+
+  static const List<BoxShadow> floatingDock = <BoxShadow>[
+    BoxShadow(
+      color: Color(0x99000000),
+      blurRadius: 34,
+      spreadRadius: -6,
+      offset: Offset(0, 16),
+    ),
+    BoxShadow(
+      color: Color(0x40000000),
+      blurRadius: 10,
+      offset: Offset(0, 3),
+    ),
+  ];
+
+  /// Shadow for the black capsule primary action on a glass surface.
+  static const List<BoxShadow> primaryAction = <BoxShadow>[
+    BoxShadow(
+      color: Color(0x5A000000),
+      blurRadius: 16,
+      spreadRadius: -3,
+      offset: Offset(0, 8),
+    ),
+  ];
+
+  static const List<BoxShadow> sessionCard = <BoxShadow>[
+    BoxShadow(
+      color: Color(0x33000000),
+      blurRadius: 18,
+      spreadRadius: -4,
+      offset: Offset(0, 8),
+    ),
+  ];
+
+  /// Micro-elevation for compact controls and selected states.
+  static const List<BoxShadow> subtlePill = <BoxShadow>[
+    BoxShadow(color: Color(0x12000000), blurRadius: 8, offset: Offset(0, 2)),
+  ];
+  static const List<BoxShadow> selectedChip = <BoxShadow>[
+    BoxShadow(color: Color(0x33000000), blurRadius: 10, offset: Offset(0, 4)),
+  ];
+  static const List<BoxShadow> activeTab = <BoxShadow>[
+    BoxShadow(color: Color(0x1F000000), blurRadius: 10, offset: Offset(0, 3)),
+  ];
 }
 
 abstract final class AppTheme {

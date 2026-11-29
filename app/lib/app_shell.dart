@@ -154,8 +154,8 @@ class LiquidNavItem {
   final PwonyIconKind icon;
 }
 
-/// Borderless, matte-frosted monochrome liquid glass navigation dock paired
-/// with an organically morphing circular menu orb.
+/// Pale frosted monochrome glass dock paired with an organically morphing
+/// glossy black orb that opens the feature popover.
 class MonochromeLiquidGlassNavBar extends StatefulWidget {
   const MonochromeLiquidGlassNavBar({
     super.key,
@@ -274,22 +274,19 @@ class _MonochromeLiquidGlassNavBarState
                 child: Material(
                   color: Colors.transparent,
                   child: ClipRRect(
-                    borderRadius: BorderRadius.circular(28),
+                    borderRadius: BorderRadius.circular(26),
                     child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 28, sigmaY: 28),
+                      filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
                       child: Container(
                         width: 215,
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.06),
-                          borderRadius: BorderRadius.circular(28),
-                          boxShadow: <BoxShadow>[
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.85),
-                              blurRadius: 36,
-                              offset: const Offset(0, 18),
-                            ),
-                          ],
+                          color: AppColors.pureWhite.withValues(alpha: 0.94),
+                          borderRadius: BorderRadius.circular(26),
+                          border: Border.all(
+                            color: AppColors.pureWhite.withValues(alpha: 0.9),
+                          ),
+                          boxShadow: AppShadows.floatingDock,
                         ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
@@ -325,16 +322,16 @@ class _MonochromeLiquidGlassNavBarState
           children: <Widget>[
             Text(
               title,
-              style: TextStyle(
-                color: Colors.white.withValues(alpha: 0.82),
+              style: const TextStyle(
+                color: AppColors.darkGraphite,
                 fontSize: 14,
                 fontWeight: FontWeight.w500,
               ),
             ),
-            PwonyIcon(
+            const PwonyIcon(
               PwonyIconKind.chevronRight,
               size: 16,
-              color: Colors.white.withValues(alpha: 0.4),
+              color: AppColors.mediumGraphite,
             ),
           ],
         ),
@@ -356,98 +353,93 @@ class _MonochromeLiquidGlassNavBarState
   }
 
   Widget _buildFrostedDock() {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(999),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 26, sigmaY: 26),
-        child: Container(
-          padding: const EdgeInsets.all(8),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.045),
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.9),
-                blurRadius: 40,
-                offset: const Offset(0, 20),
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(AppRadius.capsule),
+        boxShadow: AppShadows.floatingDock,
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AppRadius.capsule),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          child: Container(
+            padding: const EdgeInsets.all(7),
+            decoration: BoxDecoration(
+              color: AppColors.pureWhite.withValues(alpha: 0.84),
+              borderRadius: BorderRadius.circular(AppRadius.capsule),
+              border: Border.all(
+                color: AppColors.pureWhite.withValues(alpha: 0.78),
               ),
-            ],
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: List<Widget>.generate(widget.items.length, (index) {
-              final LiquidNavItem item = widget.items[index];
-              final bool isSelected = index == widget.selectedIndex;
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: List<Widget>.generate(widget.items.length, (index) {
+                final LiquidNavItem item = widget.items[index];
+                final bool isSelected = index == widget.selectedIndex;
 
-              return Semantics(
-                button: true,
-                selected: isSelected,
-                label: item.label,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => widget.onTabChanged(index),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 520),
-                    curve: Curves.easeOutBack,
-                    height: 58,
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isSelected ? 24 : 18,
-                    ),
-                    decoration: BoxDecoration(
-                      color: isSelected
-                          ? Colors.white.withValues(alpha: 0.14)
-                          : Colors.transparent,
-                      borderRadius: BorderRadius.circular(999),
-                      boxShadow: isSelected
-                          ? <BoxShadow>[
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.45),
-                                blurRadius: 16,
-                                offset: const Offset(0, 6),
-                              ),
-                            ]
-                          : null,
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        AnimatedScale(
-                          scale: isSelected ? 1.06 : 1.0,
-                          duration: const Duration(milliseconds: 420),
-                          curve: Curves.easeOutBack,
-                          child: PwonyIcon(
-                            item.icon,
-                            size: 23,
-                            color: isSelected
-                                ? Colors.white
-                                : Colors.white.withValues(alpha: 0.52),
+                return Semantics(
+                  button: true,
+                  selected: isSelected,
+                  label: item.label,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => widget.onTabChanged(index),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 320),
+                      curve: Curves.easeOutCubic,
+                      height: 56,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isSelected ? 18 : 14,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? AppColors.pureWhite.withValues(alpha: 0.96)
+                            : Colors.transparent,
+                        borderRadius:
+                            BorderRadius.circular(AppRadius.capsule),
+                        boxShadow:
+                            isSelected ? AppShadows.activeTab : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          AnimatedScale(
+                            scale: isSelected ? 1.0 : 0.96,
+                            duration: const Duration(milliseconds: 320),
+                            curve: Curves.easeOutCubic,
+                            child: PwonyIcon(
+                              item.icon,
+                              size: 22,
+                              color: isSelected
+                                  ? AppColors.deepBlack
+                                  : AppColors.mediumGraphite,
+                            ),
                           ),
-                        ),
-                        // Label expands only for the active tab.
-                        AnimatedSize(
-                          duration: const Duration(milliseconds: 460),
-                          curve: Curves.easeOutBack,
-                          child: isSelected
-                              ? Padding(
-                                  padding: const EdgeInsets.only(left: 10),
-                                  child: Text(
-                                    item.label,
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 15.5,
-                                      fontWeight: FontWeight.w600,
-                                      letterSpacing: -0.2,
-                                    ),
-                                  ),
-                                )
-                              : const SizedBox.shrink(),
-                        ),
-                      ],
+                          Padding(
+                            padding: EdgeInsets.only(left: isSelected ? 8 : 6),
+                            child: AnimatedDefaultTextStyle(
+                              duration: const Duration(milliseconds: 320),
+                              curve: Curves.easeOutCubic,
+                              style: TextStyle(
+                                color: isSelected
+                                    ? AppColors.deepBlack
+                                    : AppColors.mediumGraphite,
+                                fontSize: isSelected ? 14 : 13,
+                                fontWeight: isSelected
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                letterSpacing: -0.1,
+                              ),
+                              child: Text(item.label),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              );
-            }),
+                );
+              }),
+            ),
           ),
         ),
       ),
@@ -470,7 +462,7 @@ class _MonochromeLiquidGlassNavBarState
                   size: const Size(78, 78),
                   painter: _OrganicLiquidPainter(
                     progress: _morphController.value,
-                    color: Colors.white.withValues(alpha: 0.045),
+                    color: AppColors.pureBlack.withValues(alpha: 0.2),
                   ),
                 );
               },
@@ -480,39 +472,41 @@ class _MonochromeLiquidGlassNavBarState
               child: Semantics(
                 button: true,
                 label: 'Toggle features',
-                child: ClipOval(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutBack,
-                      width: 68,
-                      height: 68,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: Colors.white.withValues(
-                          alpha: _isMenuOpen ? 0.11 : 0.065,
-                        ),
-                        boxShadow: <BoxShadow>[
-                          BoxShadow(
-                            color: Colors.black.withValues(alpha: 0.85),
-                            blurRadius: 28,
-                            offset: const Offset(0, 14),
+                child: Container(
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    boxShadow: AppShadows.floatingDock,
+                  ),
+                  child: ClipOval(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 350),
+                        curve: Curves.easeOutBack,
+                        width: 68,
+                        height: 68,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: AppColors.pureBlack.withValues(
+                            alpha: _isMenuOpen ? 0.98 : 0.92,
                           ),
-                        ],
-                      ),
-                      child: Center(
-                        child: AnimatedBuilder(
-                          animation: _iconProgress,
-                          builder: (context, _) {
-                            return CustomPaint(
-                              size: const Size(26, 26),
-                              painter: _HamburgerPainter(
-                                progress: _iconProgress.value,
-                                color: Colors.white,
-                              ),
-                            );
-                          },
+                          border: Border.all(
+                            color: AppColors.pureWhite.withValues(alpha: 0.28),
+                          ),
+                        ),
+                        child: Center(
+                          child: AnimatedBuilder(
+                            animation: _iconProgress,
+                            builder: (context, _) {
+                              return CustomPaint(
+                                size: const Size(26, 26),
+                                painter: _HamburgerPainter(
+                                  progress: _iconProgress.value,
+                                  color: AppColors.pureWhite,
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),

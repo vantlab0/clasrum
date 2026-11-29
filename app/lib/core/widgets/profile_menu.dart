@@ -19,6 +19,7 @@ class ProfileMenuButton extends StatefulWidget {
     required this.storage,
     this.size = 36,
     this.avatarUrl,
+    this.light = false,
   });
 
   final AppConfig config;
@@ -28,6 +29,10 @@ class ProfileMenuButton extends StatefulWidget {
   /// Optional avatar image URL. If null/empty/unavailable, a custom profile
   /// icon is shown.
   final String? avatarUrl;
+
+  /// Light frosted variant for the white home surface. Menu actions are
+  /// unchanged; only the material and text contrast are adapted.
+  final bool light;
 
   @override
   State<ProfileMenuButton> createState() => _ProfileMenuButtonState();
@@ -131,6 +136,7 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                         onSettings: () => _handleSelection(_openSettings),
                         onUpgrade: () => _handleSelection(_openUpgrade),
                         onLogout: () => _handleSelection(_logout),
+                        light: widget.light,
                       ),
                     ),
                   ),
@@ -327,10 +333,15 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                   child: Ink(
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      color: AppColors.surface.withValues(alpha: 0.42),
+                      color: widget.light
+                          ? AppColors.pureWhite.withValues(alpha: 0.74)
+                          : AppColors.surface.withValues(alpha: 0.42),
                       border: Border.all(
-                        color: AppColors.glassTint.withValues(alpha: 0.4),
+                        color: widget.light
+                            ? AppColors.pureWhite.withValues(alpha: 0.95)
+                            : AppColors.glassTint.withValues(alpha: 0.4),
                       ),
+                      boxShadow: widget.light ? AppShadows.lightGlass : null,
                     ),
                     child: Center(
                       child: hasAvatar
@@ -343,14 +354,18 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                                 errorBuilder: (_, __, ___) => PwonyIcon(
                                   PwonyIconKind.profile,
                                   size: widget.size * 0.5,
-                                  color: AppColors.muted,
+                                  color: widget.light
+                                      ? AppColors.darkGraphite
+                                      : AppColors.muted,
                                 ),
                               ),
                             )
                           : PwonyIcon(
                               PwonyIconKind.profile,
                               size: widget.size * 0.5,
-                              color: AppColors.muted,
+                              color: widget.light
+                                  ? AppColors.darkGraphite
+                                  : AppColors.muted,
                             ),
                     ),
                   ),
@@ -370,32 +385,42 @@ class _AccountDropdownMenu extends StatelessWidget {
     required this.onSettings,
     required this.onUpgrade,
     required this.onLogout,
+    this.light = false,
   });
 
   final VoidCallback onSettings;
   final VoidCallback onUpgrade;
   final VoidCallback onLogout;
+  final bool light;
 
   @override
   Widget build(BuildContext context) {
+    final Color foreground =
+        light ? AppColors.darkGraphite : AppColors.white;
     return ClipRRect(
       borderRadius: BorderRadius.circular(18),
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
         child: Container(
           decoration: BoxDecoration(
-            color: AppColors.surface.withValues(alpha: 0.58),
+            color: light
+                ? AppColors.pureWhite.withValues(alpha: 0.94)
+                : AppColors.surface.withValues(alpha: 0.58),
             borderRadius: BorderRadius.circular(18),
             border: Border.all(
-              color: AppColors.glassTint.withValues(alpha: 0.45),
+              color: light
+                  ? AppColors.pureWhite.withValues(alpha: 0.9)
+                  : AppColors.glassTint.withValues(alpha: 0.45),
             ),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: AppColors.accent.withValues(alpha: 0.5),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
-              ),
-            ],
+            boxShadow: light
+                ? AppShadows.lightGlass
+                : <BoxShadow>[
+                    BoxShadow(
+                      color: AppColors.accent.withValues(alpha: 0.5),
+                      blurRadius: 24,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
           ),
           padding: const EdgeInsets.symmetric(vertical: 8),
           child: Column(
@@ -405,11 +430,15 @@ class _AccountDropdownMenu extends StatelessWidget {
                 icon: PwonyIconKind.settings,
                 label: 'Settings',
                 onTap: onSettings,
+                foreground: foreground,
+                light: light,
               ),
               _MenuItem(
                 icon: PwonyIconKind.upgradePro,
                 label: 'Upgrade to Pro',
                 onTap: onUpgrade,
+                foreground: foreground,
+                light: light,
               ),
               Padding(
                 padding:
@@ -417,13 +446,17 @@ class _AccountDropdownMenu extends StatelessWidget {
                 child: Divider(
                   height: 1,
                   thickness: 1,
-                  color: AppColors.border.withValues(alpha: 0.35),
+                  color: light
+                      ? AppColors.silver
+                      : AppColors.border.withValues(alpha: 0.35),
                 ),
               ),
               _MenuItem(
                 icon: PwonyIconKind.logout,
                 label: 'Logout',
                 onTap: onLogout,
+                foreground: foreground,
+                light: light,
               ),
             ],
           ),
@@ -438,11 +471,15 @@ class _MenuItem extends StatefulWidget {
     required this.icon,
     required this.label,
     required this.onTap,
+    required this.foreground,
+    this.light = false,
   });
 
   final PwonyIconKind icon;
   final String label;
   final VoidCallback onTap;
+  final Color foreground;
+  final bool light;
 
   @override
   State<_MenuItem> createState() => _MenuItemState();
@@ -455,8 +492,11 @@ class _MenuItemState extends State<_MenuItem> {
   @override
   Widget build(BuildContext context) {
     final active = _hovered || _pressed;
-    final bg =
-        active ? AppColors.white.withValues(alpha: 0.06) : Colors.transparent;
+    final bg = active
+        ? (widget.light
+            ? AppColors.darkGraphite.withValues(alpha: 0.06)
+            : AppColors.white.withValues(alpha: 0.06))
+        : Colors.transparent;
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
       child: MouseRegion(
@@ -478,13 +518,13 @@ class _MenuItemState extends State<_MenuItem> {
             ),
             child: Row(
               children: <Widget>[
-                PwonyIcon(widget.icon, size: 18, color: AppColors.white),
+                PwonyIcon(widget.icon, size: 18, color: widget.foreground),
                 const SizedBox(width: 12),
                 Expanded(
                   child: Text(
                     widget.label,
-                    style: const TextStyle(
-                      color: AppColors.white,
+                    style: TextStyle(
+                      color: widget.foreground,
                       fontSize: 14,
                       fontWeight: FontWeight.w500,
                     ),
