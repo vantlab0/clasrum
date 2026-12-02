@@ -15,7 +15,7 @@ API_BASE_URL="${API_BASE_URL:-https://realtime.avelut.xyz}"
 
 cd "$(dirname "$0")/../app"
 
-args=(build web --release --base-href "$BASE_HREF")
+args=(build web --release --no-wasm-dry-run --base-href "$BASE_HREF")
 if [[ -n "$API_BASE_URL" ]]; then
   args+=(--dart-define="API_BASE_URL=$API_BASE_URL")
 fi
