@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -15,7 +16,9 @@ import 'features/mingpt/mingpt_chat_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/test_yourself/test_yourself_screen.dart';
 import 'features/videos/videos_screen.dart';
+import 'features/topics/topics_bottom_drawer.dart';
 import 'services/realtime_client.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 /// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
 /// Every other destination — including Notes and Profile — is presented as a
@@ -123,6 +126,14 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
+  /// Opens the full-screen topics bottom drawer.
+  Future<void> _showTopicsSheet() {
+    return _showSheet(
+      title: 'Topics',
+      builder: (_) => const TopicsBottomDrawer(),
+    );
+  }
+
   Future<void> _showFeatureMenu() {
     return _showSheet(
       title: 'Explore',
@@ -142,14 +153,14 @@ class _AppShellState extends State<AppShell> {
     if (featureIndex != null) _selectFeature(featureIndex);
   }
 
-  /// Home is the only embedded destination; Notes and Profile now open sheets.
+  /// Home is the only embedded destination; Topics opens a bottom drawer.
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
         _showNotesSheet();
         return;
       case 2:
-        _showProfileSheet();
+        _showTopicsSheet();
         return;
     }
     if (_index != 0 && mounted) setState(() => _index = 0);
@@ -190,6 +201,7 @@ class _AppShellState extends State<AppShell> {
       ),
     );
   }
+
 }
 
 /// Data model for each navigation tab in the liquid glass dock.
@@ -211,7 +223,7 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
       LiquidNavItem(label: 'MinGPT', icon: PwonyIconKind.notes),
-      LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
+      LiquidNavItem(label: 'Topics', icon: PwonyIconKind.brainCircuit),
     ],
   });
 
@@ -299,13 +311,7 @@ class _MonochromeLiquidGlassNavBarState
                             scale: isSelected ? 1.0 : 0.96,
                             duration: const Duration(milliseconds: 320),
                             curve: Curves.easeOutCubic,
-                            child: PwonyIcon(
-                              item.icon,
-                              size: 22,
-                              color: isSelected
-                                  ? AppColors.primary
-                                  : AppColors.mediumGraphite,
-                            ),
+                            child: _navIcon(item.icon, isSelected),
                           ),
                           Padding(
                             padding: EdgeInsets.only(left: isSelected ? 8 : 6),
@@ -319,7 +325,7 @@ class _MonochromeLiquidGlassNavBarState
                                 fontSize: isSelected ? 14 : 13,
                                 fontWeight: isSelected
                                     ? FontWeight.w600
-                                    : FontWeight.w500,
+                                : FontWeight.w500,
                                 letterSpacing: -0.1,
                               ),
                               child: Text(item.label),
@@ -393,6 +399,20 @@ class _MonochromeLiquidGlassNavBarState
         ],
       ),
     );
+  }
+
+  /// Returns a nav icon widget, using SvgPicture for brainCircuit icon.
+  Widget _navIcon(PwonyIconKind kind, bool isSelected) {
+    final color = isSelected ? AppColors.primary : AppColors.mediumGraphite;
+    if (kind == PwonyIconKind.brainCircuit) {
+      return SvgPicture.asset(
+        'assets/icons/brain_circuit.svg',
+        width: 22,
+        height: 22,
+        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+      );
+    }
+    return PwonyIcon(kind, size: 22, color: color);
   }
 }
 

@@ -31,6 +31,9 @@ enum PwonyIconKind {
   // Additional UI glyphs for consistent replacement of generic icons.
   chevronDown,
   chevronRight,
+  brainCircuit, // brain integrated with electronic circuitry
+  course, // course icon
+  topic, // topic icon
   email,
   lock,
   visibility,
@@ -145,6 +148,12 @@ class _PwonyIconPainter extends CustomPainter {
       case PwonyIconKind.profile:
         _profile(canvas, s, stroke);
         break;
+      case PwonyIconKind.course:
+        _course(canvas, s, stroke);
+        break;
+      case PwonyIconKind.topic:
+        _topic(canvas, s, stroke);
+        break;
       case PwonyIconKind.back:
         _back(canvas, s, stroke);
         break;
@@ -244,6 +253,9 @@ class _PwonyIconPainter extends CustomPainter {
       case PwonyIconKind.magicWand:
         _magicWand(canvas, s, stroke);
         break;
+      case PwonyIconKind.brainCircuit:
+        // Handled by SvgPicture in the nav bar, no custom paint needed
+        break;
     }
     canvas.restore();
   }
@@ -283,6 +295,36 @@ class _PwonyIconPainter extends CustomPainter {
       ..cubicTo(s * 0.28, s * 0.58, s * 0.38, s * 0.52, s * 0.5, s * 0.52)
       ..cubicTo(s * 0.62, s * 0.52, s * 0.72, s * 0.58, s * 0.76, s * 0.78);
     canvas.drawPath(path, p);
+  }
+
+  void _course(Canvas canvas, double s, Paint p) {
+    // Mortarboard cap
+    canvas.drawArc(
+      Rect.fromCenter(center: Offset(s * 0.5, s * 0.5), width: s * 0.8, height: s * 0.4),
+      45,
+      90,
+      false,
+      p,
+    );
+    // Mortarboard tassel
+    canvas.drawLine(Offset(s * 0.5, s * 0.8), Offset(s * 0.5, s * 1.0), p);
+  }
+
+  void _topic(Canvas canvas, double s, Paint p) {
+    // Simple book shape
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(
+        Rect.fromLTWH(s * 0.1, s * 0.2, s * 0.8, s * 0.6),
+        Radius.circular(s * 0.08),
+      ),
+      p,
+    );
+    // Book pages
+    canvas.drawLine(Offset(s * 0.1, s * 0.3), Offset(s * 0.1, s * 0.7), p);
+    canvas.drawLine(Offset(s * 0.3, s * 0.3), Offset(s * 0.3, s * 0.7), p);
+    canvas.drawLine(Offset(s * 0.5, s * 0.3), Offset(s * 0.5, s * 0.7), p);
+    canvas.drawLine(Offset(s * 0.7, s * 0.3), Offset(s * 0.7, s * 0.7), p);
+    canvas.drawLine(Offset(s * 0.9, s * 0.3), Offset(s * 0.9, s * 0.7), p);
   }
 
   void _back(Canvas canvas, double s, Paint p) {

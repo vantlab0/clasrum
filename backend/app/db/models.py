@@ -118,6 +118,7 @@ class Lesson(IdMixin, TimestampMixin, Base):
     board_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_board_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     elapsed_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    mode: Mapped[str] = mapped_column(String(32), default="general_chat", nullable=False)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

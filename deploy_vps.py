@@ -7,7 +7,7 @@ HOST = "93.127.132.66"
 PORT = 10051
 USER = "administrator"
 PASSWORD = "7ma6w@ehZc"
-DOMAIN = "realtime.avelut.xyz"
+DOMAIN = "192.168.122.24:8000"
 
 def ssh_connect():
     client = paramiko.SSHClient()

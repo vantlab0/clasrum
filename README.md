@@ -145,4 +145,38 @@ indexes may evolve with Alembic migrations.
 * The Qwen API key stays in the backend; clients only get lesson-scoped JWTs.
 * `DELETE /api/v1/me/data` removes the student's lessons, transcripts, board
   history, notes and learning memory.
+
+## Deploying the Flutter web app (/clasrum/)
+
+The web build is served from **`https://realtime.avelut.xyz/clasrum/`**, not
+the domain root. `flutter build web` defaults to `<base href="/">`, which makes
+the browser resolve `manifest.json`, `flutter_bootstrap.js`, `main.dart.js`,
+`favicon.png`, `icons/...`, `canvaskit/...` against the domain root → 404 and a
+blank page.
+
+**Always build with `--base-href /clasrum/`.** Use the wrapper script:
+
+```bash
+scripts/build_web.sh            # flutter build web --release --base-href /clasrum/
+```
+
+Verify `build/web/index.html` contains `<base href="/clasrum/">`, then upload
+`build/web/*` to the web root (`/var/www/pwony-classroom/`) and reload nginx.
+`scripts/deploy.py` already builds with `/clasrum/` and configures nginx for
+`location /clasrum/ { alias /var/www/pwony-classroom/; }`.
+
+If you cannot rebuild/redeploy right away, hotfix an already-deployed build on
+the VPS (only the `<base href>` line is wrong):
+
+```bash
+sudo WEB_ROOT=/var/www/pwony-classroom /path/to/scripts/hotfix_base_href.sh
+# or directly:
+sudo sed -i -E 's#<base[[:space:]]+href="[^"]*"#<base href="/clasrum/"#' \
+  /var/www/pwony-classroom/index.html
+```
+
+The nginx config also keeps the legacy `/classroom/` path as a redirect to
+`/clasrum/`; note it's spelled **clasrum**. Confirm assets resolve:
+`curl -I https://realtime.avelut.xyz/clasrum/manifest.json` → `200`, and
+`curl -I https://realtime.avelut.xyz/clasrum/flutter_bootstrap.js` → `200`.
 \"# pwony\"  

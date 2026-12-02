@@ -8,7 +8,7 @@ HOST = "93.127.132.66"
 PORT = 10051
 USER = "administrator"
 PASSWORD = "7ma6w@ehZc"
-DOMAIN = "realtime.avelut.xyz"
+DOMAIN = "192.168.122.24:8000"
 LOCAL_BACKEND = os.path.join(os.getcwd(), "backend")
 
 def ssh_connect():
@@ -158,13 +158,21 @@ WantedBy=multi-user.target
     server_name {DOMAIN};
 
     location = /classroom {{
-        return 301 /classroom/;
+        return 301 /clasrum/;
     }}
 
     location /classroom/ {{
+        rewrite ^/classroom/(.*)$ /clasrum/$1 permanent;
+    }}
+
+    location = /clasrum {{
+        return 301 /clasrum/;
+    }}
+
+    location /clasrum/ {{
         alias /var/www/pwony-classroom/;
         index index.html;
-        try_files $uri $uri/ /classroom/index.html;
+        try_files $uri $uri/ /clasrum/index.html;
         add_header Cache-Control "no-cache";
     }}
 

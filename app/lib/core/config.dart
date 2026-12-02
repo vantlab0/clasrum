@@ -24,8 +24,8 @@ class AppConfig {
         _baseUri = Uri.parse(_normalize(apiBaseUrl));
 
   /// Production backend. Can be overridden at build/run time with:
-  /// `--dart-define=API_BASE_URL=https://realtime.avelut.xyz`
-  static const String defaultApiBaseUrl = 'https://realtime.avelut.xyz';
+  /// `--dart-define=API_BASE_URL=http://192.168.122.24:8000`
+  static const String defaultApiBaseUrl = 'http://192.168.122.24:8000';
 
   /// Constructs the configuration from build-time environment values.
   factory AppConfig.fromEnvironment() {

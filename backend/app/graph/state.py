@@ -11,7 +11,11 @@ corrupt/legacy state can never produce an out-of-range DTO.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, NotRequired, TypedDict
+from typing import Any, TypedDict
+try:
+    from typing_extensions import NotRequired  # type: ignore[assignment]
+except ImportError:  # pragma: no cover - Python < 3.11
+    from typing import NotRequired  # type: ignore[assignment]
 
 from app.db.constants import ConceptStatus, LessonStatus
 
@@ -150,6 +154,7 @@ def new_lesson_state(
     subject: str,
     learning_level: str,
     duration_minutes: int,
+    conversation_mode: str = "general_chat",
 ) -> LessonState:
     """Build a fresh, fully-populated state for a brand new lesson."""
     minutes = max(1, min(int(duration_minutes or 20), 240))
@@ -174,11 +179,13 @@ def new_lesson_state(
         status=LessonStatus.CREATED,
         recommended_action=None,
         last_updated=now_iso(),
+        conversation_mode=conversation_mode,
     )
 
 
 def state_from_lesson(lesson: Any) -> LessonState:
     """Build a minimal state from a ``Lesson`` ORM row (pre-graph bootstrap)."""
+    mode = getattr(lesson, "mode", "general_chat") or "general_chat"
     return new_lesson_state(
         lesson_id=lesson.id,
         student_id=lesson.student_id,
@@ -186,6 +193,7 @@ def state_from_lesson(lesson: Any) -> LessonState:
         subject=lesson.subject or "",
         learning_level=lesson.learning_level,
         duration_minutes=lesson.duration_minutes,
+        conversation_mode=mode,
     )
 
 

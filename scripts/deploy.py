@@ -2,7 +2,7 @@
 
 Idempotent-ish: safe to re-run. Uploads snapshots of ./backend and ./app, sets up
 a Python 3.12 virtualenv with uv, runs Alembic, installs a systemd service,
-builds the Flutter web app for /classroom/, and configures nginx for
+builds the Flutter web app for /clasrum/, and configures nginx for
 realtime.avelut.xyz so the backend, Flutter classroom, and existing Node realtime
 proxy can coexist.
 """
@@ -188,7 +188,7 @@ BOARD_SNAPSHOT_KEEP=5
         out = run(client, f"cd {REMOTE_BACKEND} && .venv/bin/python -m alembic upgrade head", timeout=300)
         print("    " + out.strip().splitlines()[-1] if out.strip() else "    done")
 
-        print("==> Building and deploying Flutter web (/classroom/)")
+        print("==> Building and deploying Flutter web (/clasrum/)")
         run(client, f"mkdir -p {REMOTE_WEB} /opt/pwony/app-src", sudo=True)
         run(client, "chown -R {user}:{user} /opt/pwony/app-src".format(user=USER), sudo=True)
         web_payload = make_tarball(LOCAL_APP, WEB_EXCLUDES)
@@ -209,7 +209,7 @@ BOARD_SNAPSHOT_KEEP=5
         supabase_anon_key = "sb_publishable_08eKb2lUGqluBUsG5Kb4Tg_cL9alEO-"
         run(
             client,
-            f"cd /opt/pwony/app-src && {flutter_bin} build web --release --base-href /classroom/ "
+            f"cd /opt/pwony/app-src && {flutter_bin} build web --release --base-href /clasrum/ "
             f"--dart-define=SUPABASE_URL={supabase_url} "
             f"--dart-define=SUPABASE_ANON_KEY={supabase_anon_key}",
             timeout=1800,
@@ -259,11 +259,11 @@ WantedBy=multi-user.target
         )
         print("    service started")
 
-        print("==> Configuring nginx (path-scoped; /classroom/ static, /permit2/ proxy, existing proxy kept at /)")
+        print("==> Configuring nginx (path-scoped; /clasrum/ static, /permit2/ proxy, existing proxy kept at /)")
         nginx = f"""# Managed by Pwony deploy script.
 # The hosting panel maps realtime.avelut.xyz -> this VM's port 10000, so nginx
 # listens there and splits traffic: /api, /healthz and docs go to the FastAPI
-# backend, /classroom/ serves the Flutter web app, /permit2/ proxies to the
+# backend, /clasrum/ serves the Flutter web app, /permit2/ proxies to the
 # Permit2 app, everything else (the LiveTeacher websocket proxy) stays on Node.
 server {{
     listen 80;
@@ -312,15 +312,24 @@ server {{
         proxy_set_header Host $host;
     }}
 
-    # --- AI Personal Classroom web (Flutter, /classroom/) ---------------
+    # --- AI Personal Classroom web (Flutter, /clasrum/) -----------------
+    # Keep the old path as a redirect so existing bookmarks keep working.
     location = /classroom {{
-        return 301 /classroom/;
+        return 301 /clasrum/;
     }}
 
     location /classroom/ {{
+        rewrite ^/classroom/(.*)$ /clasrum/$1 permanent;
+    }}
+
+    location = /clasrum {{
+        return 301 /clasrum/;
+    }}
+
+    location /clasrum/ {{
         alias {REMOTE_WEB}/;
         index index.html;
-        try_files $uri $uri/ /classroom/index.html;
+        try_files $uri $uri/ /clasrum/index.html;
         add_header Cache-Control "no-cache";
     }}
 
@@ -384,26 +393,32 @@ server {{
         proxy_health = run(client, "curl -sS -m 10 -H 'Host: realtime.avelut.xyz' http://127.0.0.1/healthz", check=False)
         classroom_head = run(
             client,
-            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/classroom/",
+            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/",
             check=False,
         ).strip()
         classroom_bootstrap = run(
             client,
-            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/classroom/flutter_bootstrap.js",
+            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/flutter_bootstrap.js",
+            check=False,
+        ).strip()
+        classroom_base_href = run(
+            client,
+            "curl -sS -m 10 -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/ | grep -o 'base href=\"[^\"]*\"' | head -1",
             check=False,
         ).strip()
         status = run(client, "systemctl is-active pwony", check=False).strip()
         print(f"    service: {status}")
         print(f"    direct:  {local_health.strip()[:200]}")
         print(f"    via nginx: {proxy_health.strip()[:200]}")
-        print(f"    classroom /: {classroom_head}")
-        print(f"    classroom flutter_bootstrap.js: {classroom_bootstrap}")
+        print(f"    clasrum /: {classroom_head}")
+        print(f"    clasrum flutter_bootstrap.js: {classroom_bootstrap}")
+        print(f"    clasrum base href: {classroom_base_href}")
 
         print("\n==> Done")
         print(f"    REST base:  https://{DOMAIN}/api/v1")
         print(f"    Health:     https://{DOMAIN}/healthz")
         print(f"    Docs:       https://{DOMAIN}/docs")
-        print(f"    Classroom:  https://{DOMAIN}/classroom/")
+        print(f"    Classroom:  https://{DOMAIN}/clasrum/")
         sftp.close()
         return 0
     finally:

@@ -9,15 +9,25 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 
 /// MinGPT chat interface, presented with the app's existing design tokens.
+///
+/// Supports two modes:
+/// - [conversationMode]: general_chat (default, shows sidebar button)
+/// - [conversationMode]: topic_learning (shows circular translucent BACK button)
 class MinGptChatScreen extends StatefulWidget {
   const MinGptChatScreen({
     super.key,
     required this.config,
-    required this.storage,
+    this.storage,
+    this.conversationMode = 'general_chat',
+    this.courseTitle,
+    this.topicTitle,
   });
 
   final AppConfig config;
-  final AppStorage storage;
+  final AppStorage? storage;
+  final String conversationMode;
+  final String? courseTitle;
+  final String? topicTitle;
 
   @override
   State<MinGptChatScreen> createState() => _MinGptChatScreenState();
@@ -56,7 +66,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
   }
 
   Map<String, String> get _authHeaders {
-    final token = widget.storage.token;
+    final token = widget.storage?.token;
     return <String, String>{
       if (token != null) 'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
@@ -191,7 +201,10 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
                       controller: _controller,
                       style: const TextStyle(color: AppColors.white),
                       decoration: InputDecoration(
-                        hintText: 'Ask MinGPT…',
+                        hintText:
+                            widget.conversationMode == 'topic_learning'
+                                ? 'Ask about ${widget.topicTitle ?? 'topic'}...'
+                                : 'Ask MinGPT…',
                         hintStyle:
                             const TextStyle(color: AppColors.mediumGraphite),
                         filled: true,
