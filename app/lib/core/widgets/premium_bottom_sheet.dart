@@ -16,6 +16,7 @@ Future<T?> showPremiumBottomSheet<T>({
   required BuildContext context,
   required PremiumSheetBuilder builder,
   String? title,
+  bool fullHeight = false,
 }) {
   return showModalBottomSheet<T>(
     context: context,
@@ -44,10 +45,12 @@ class PremiumBottomSheet extends StatelessWidget {
     super.key,
     required this.child,
     this.title,
+    this.fullHeight = false,
   });
 
   final Widget child;
   final String? title;
+  final bool fullHeight;
 
   @override
   Widget build(BuildContext context) {
@@ -61,6 +64,9 @@ class PremiumBottomSheet extends StatelessWidget {
       child: child,
     );
 
+    final double maxHeight = fullHeight
+        ? MediaQuery.sizeOf(context).height
+        : MediaQuery.sizeOf(context).height * 0.92;
     return ClipRRect(
       borderRadius: const BorderRadius.vertical(
         top: Radius.circular(AppRadius.sheet),
@@ -75,7 +81,7 @@ class PremiumBottomSheet extends StatelessWidget {
         ),
         child: ConstrainedBox(
           constraints: BoxConstraints(
-            maxHeight: MediaQuery.sizeOf(context).height * 0.92,
+            maxHeight: maxHeight,
           ),
           child: Padding(
             padding: EdgeInsets.only(bottom: keyboardInset),

@@ -58,6 +58,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     if settings.environment in {"development", "test"}:
         # Alembic owns production schema; dev/test get an idempotent create_all.
         await init_models()
+    else:
+        # Production must never run with the dev-only JWT secret or a weak one.
+        _DEV_JWT_DEFAULT = "dev-only-change-me-please-0123456789abcdef"
+        secret = (settings.jwt_secret or "").strip()
+        if not secret or secret == _DEV_JWT_DEFAULT or len(secret) < 32:
+            raise RuntimeError(
+                "JWT_SECRET must be set to a strong (>=32 char) value from the "
+                "environment in production; refusing to start with a dev default."
+            )
     await graph_service.init_persistence()
     # Wire the realtime hub into the board service so committed board events
     # publish to live sockets (best-effort; never rolls back persistence).

@@ -23,6 +23,14 @@ MASTERY_MIN = 0
 MASTERY_MAX = 5
 MAX_ASSESSMENT_RESULTS = 200
 
+# Conversation modes (persisted conversation metadata; server-authoritative).
+CONVERSATION_MODE_GENERAL_CHAT = "general_chat"
+CONVERSATION_MODE_TOPIC_LEARNING = "topic_learning"
+CONVERSATION_MODES = frozenset(
+    {CONVERSATION_MODE_GENERAL_CHAT, CONVERSATION_MODE_TOPIC_LEARNING}
+)
+DEFAULT_CONVERSATION_MODE = CONVERSATION_MODE_GENERAL_CHAT
+
 # Mastery status vocabulary shared with app.graph.memory.
 STATUS_NOT_STARTED = "not_started"
 STATUS_LEARNING = "learning"
@@ -42,6 +50,10 @@ class PlanConcept(TypedDict, total=False):
     status: str  # pending | in_progress | completed
     objectives: list[str]
     estimated_minutes: NotRequired[int]
+    # Optional per-concept enrichment (additive).
+    examples: NotRequired[list[dict[str, Any]]]
+    understanding_checks: NotRequired[list[dict[str, Any]]]
+    exercises: NotRequired[list[dict[str, Any]]]
 
 
 class TimingBudget(TypedDict, total=False):
@@ -57,11 +69,41 @@ class AssessmentCheckpoint(TypedDict, total=False):
     expected_answer: NotRequired[str]
 
 
-class LessonPlan(TypedDict, total=False):
-    """LessonPlan DTO payload (contract §5) plus additive planning metadata."""
+class TeachingStage(TypedDict, total=False):
+    """One teaching stage in the lesson (e.g. hook, build, check, wrap-up)."""
 
-    objectives: list[str]
+    name: str
+    description: str
+    order: int
+    concept_ids: list[str]
+
+
+class FinalAssessment(TypedDict, total=False):
+    """End-of-lesson assessment: questions + how completion is judged."""
+
+    description: str
+    questions: list[dict[str, Any]]
+    passing_criteria: list[str]
+
+
+class LessonPlan(TypedDict, total=False):
+    """LessonPlan DTO payload (contract §5) plus additive planning metadata.
+
+    Required by the MiniGPT topic-learning contract (persisted before
+    teaching starts): learning objectives, prerequisites, teaching stages,
+    concepts, examples, understanding checks, exercises, final assessment and
+    completion criteria.
+    """
+
+    objectives: list[str]               # learning objectives
+    prerequisites: list[str]            # what a student should already know
+    teaching_stages: list[TeachingStage]
     concepts: list[PlanConcept]
+    examples: list[dict[str, Any]]      # worked examples (per or cross concept)
+    understanding_checks: list[dict[str, Any]]
+    exercises: list[dict[str, Any]]
+    final_assessment: FinalAssessment
+    completion_criteria: list[str]
     timing_budget: TimingBudget
     assessment_checkpoints: list[AssessmentCheckpoint]
     generated_by: str
@@ -120,6 +162,7 @@ class LessonState(TypedDict, total=False):
     status: str
     recommended_action: str | None
     last_updated: str
+    conversation_mode: str  # general_chat | topic_learning (persisted, server-set)
 
 
 def now_iso() -> str:
@@ -179,7 +222,7 @@ def new_lesson_state(
         status=LessonStatus.CREATED,
         recommended_action=None,
         last_updated=now_iso(),
-        conversation_mode=conversation_mode,
+        conversation_mode=normalize_conversation_mode(conversation_mode),
     )
 
 
@@ -209,6 +252,12 @@ def _as_list(value: Any) -> list[Any]:
 
 def _known_strings(value: Any) -> list[str]:
     return [str(item) for item in _as_list(value) if isinstance(item, (str, int))]
+
+
+def normalize_conversation_mode(value: Any) -> str:
+    """Coerce a persisted conversation_mode to a known value (never trust input)."""
+    mode = str(value or "").strip().lower()
+    return mode if mode in CONVERSATION_MODES else DEFAULT_CONVERSATION_MODE
 
 
 def normalize_state(raw: Any) -> LessonState:
@@ -278,6 +327,7 @@ def normalize_state(raw: Any) -> LessonState:
         status=status,
         recommended_action=str(recommended) if recommended else None,
         last_updated=str(data.get("last_updated") or now_iso()),
+        conversation_mode=normalize_conversation_mode(data.get("conversation_mode")),
     )
 
 
@@ -316,6 +366,20 @@ def _normalize_plan(raw: dict[str, Any]) -> LessonPlan:
         plan["topic"] = str(raw["topic"])
     if raw.get("subject"):
         plan["subject"] = str(raw["subject"])
+    # additive MiniGPT structured-plan fields
+    plan["prerequisites"] = _known_strings(raw.get("prerequisites"))
+    plan["completion_criteria"] = _known_strings(raw.get("completion_criteria"))
+    plan["teaching_stages"] = [dict(item) for item in _as_list(raw.get("teaching_stages")) if isinstance(item, dict)]
+    plan["examples"] = [dict(item) for item in _as_list(raw.get("examples")) if isinstance(item, dict)]
+    plan["understanding_checks"] = [dict(item) for item in _as_list(raw.get("understanding_checks")) if isinstance(item, dict)]
+    plan["exercises"] = [dict(item) for item in _as_list(raw.get("exercises")) if isinstance(item, dict)]
+    fa = _as_dict(raw.get("final_assessment"))
+    if fa:
+        plan["final_assessment"] = FinalAssessment(
+            description=str(fa.get("description") or ""),
+            questions=[dict(q) for q in _as_list(fa.get("questions")) if isinstance(q, dict)],
+            passing_criteria=_known_strings(fa.get("passing_criteria")),
+        )
     return plan
 
 
@@ -410,6 +474,13 @@ def teaching_state(state: LessonState) -> dict[str, Any]:
 
 __all__ = [
     "AssessmentCheckpoint",
+    "FinalAssessment",
+    "TeachingStage",
+    "CONVERSATION_MODES",
+    "CONVERSATION_MODE_GENERAL_CHAT",
+    "CONVERSATION_MODE_TOPIC_LEARNING",
+    "DEFAULT_CONVERSATION_MODE",
+    "normalize_conversation_mode",
     "AssessmentResult",
     "ConceptStatus",
     "LessonPlan",

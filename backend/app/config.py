@@ -82,6 +82,13 @@ class Settings(BaseSettings):
     # instead of raising AttributeError.
     youtube_api_key: str = ""
 
+    # --- image retrieval (optional; Wikimedia Commons needs no key) -------
+    unsplash_access_key: str = ""
+    pexels_api_key: str = ""
+
+    # --- file storage (MiniGPT attachments, uploads) ----------------------
+    media_root: str = "data/uploads"
+
     # --- board / lesson behaviour -----------------------------------------
     board_snapshot_interval_events: int = 40
     board_snapshot_keep: int = 5

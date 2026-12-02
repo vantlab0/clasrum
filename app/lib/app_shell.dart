@@ -13,6 +13,7 @@ import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
 import 'features/mingpt/mingpt_chat_screen.dart';
+import 'services/conversation_service.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/test_yourself/test_yourself_screen.dart';
 import 'features/videos/videos_screen.dart';
@@ -106,12 +107,16 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Future<void> _showNotesSheet() {
-    return _showSheet(
-      title: 'MinGPT',
-      builder: (_) => MinGptChatScreen(
-        config: widget.config,
-        storage: widget.storage,
+  /// MiniGPT is a dedicated full-screen chat page, NOT an old Notes-style
+  /// bottom sheet. Opening it directly starts a NEW general_chat conversation.
+  Future<void> _openMiniGpt() {
+    return Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MinGptChatScreen(
+          config: widget.config,
+          storage: widget.storage,
+          conversationMode: ConversationMode.generalChat,
+        ),
       ),
     );
   }
@@ -128,10 +133,19 @@ class _AppShellState extends State<AppShell> {
 
   /// Opens the full-screen topics bottom drawer.
   Future<void> _showTopicsSheet() {
-    return _showSheet(
-      title: 'Topics',
-      builder: (_) => const TopicsBottomDrawer(),
+    return _showTopics(
+      config: widget.config,
+      storage: widget.storage,
     );
+  }
+
+  Future<void> _showTopics({required AppConfig config, required AppStorage storage}) {
+    return showPremiumBottomSheet<void>(
+      context: context,
+      title: 'Topics',
+      fullHeight: true,
+      builder: (_) => TopicsBottomDrawer(config: config, storage: storage),
+    ).then((_) { if (mounted) setState(() {}); });
   }
 
   Future<void> _showFeatureMenu() {
@@ -157,7 +171,7 @@ class _AppShellState extends State<AppShell> {
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
-        _showNotesSheet();
+        _openMiniGpt();
         return;
       case 2:
         _showTopicsSheet();
@@ -355,7 +369,7 @@ class _MonochromeLiquidGlassNavBarState
             size: Size(78, 78),
             painter: _OrganicLiquidPainter(
               progress: 0.35,
-              color: Color(0x382B3E5C), // AppColors.primary at 22% opacity
+              color: Color(0x381677FF), // AppColors.primary at 22% opacity
             ),
           ),
           GestureDetector(

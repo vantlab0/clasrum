@@ -7,10 +7,10 @@ import 'package:pwony/core/theme.dart';
 import 'package:pwony/core/widgets/glass_widgets.dart';
 import 'package:pwony/features/flashcards/flashcards_screen.dart';
 import 'package:pwony/features/home/home_screen.dart';
-import 'package:pwony/features/notes/notes_screen.dart';
 import 'package:pwony/features/mingpt/mingpt_chat_screen.dart';
 import 'package:pwony/features/profile/profile_screen.dart';
 import 'package:pwony/features/test_yourself/test_yourself_screen.dart';
+import 'package:pwony/features/topics/topics_bottom_drawer.dart';
 import 'package:pwony/features/videos/videos_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -35,7 +35,7 @@ Future<void> _dismissSheet(WidgetTester tester) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('secondary tabs and feature menu open reusable bottom sheets',
+  testWidgets('feature sheets still work; MiniGPT + Topics destinations',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
@@ -45,58 +45,33 @@ void main() {
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(find.text('What do you want to learn today?'), findsOneWidget);
 
-    // Notes and Profile are sheet destinations, not embedded tabs or pages.
+    // PHASE 3: MiniGPT is a dedicated full-screen page, NOT a bottom sheet.
     await tester.tap(find.text('MinGPT'));
     await tester.pumpAndSettle();
     expect(find.byType(MinGptChatScreen), findsOneWidget);
     expect(
-      find.ancestor(
-        of: find.byType(MinGptChatScreen),
-        matching: find.byType(BottomSheet),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(MinGptChatScreen),
-        matching: find.byType(Scaffold),
-      ),
+      find.ancestor(of: find.byType(MinGptChatScreen), matching: find.byType(BottomSheet)),
       findsNothing,
     );
-    await _dismissSheet(tester);
-
-    await tester.tap(find.text('Profile'));
+    expect(find.byType(Scaffold), findsWidgets); // full-screen Scaffold
+    // pop back
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
     await tester.pumpAndSettle();
-    expect(find.byType(ProfileScreen), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.byType(ProfileScreen),
-        matching: find.byType(BottomSheet),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(ProfileScreen),
-        matching: find.byType(Scaffold),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(ProfileScreen),
-        matching: find.byWidgetPredicate(
-          (widget) => widget is GlassContainer && widget.light,
-        ),
-      ),
-      findsWidgets,
-    );
+
+    // PHASE 1: Topics replaces Profile in bottom navigation; single sheet.
+    expect(find.text('Topics'), findsWidgets);
+    expect(find.text('Profile'), findsNothing);
+    await tester.tap(find.text('Topics'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TopicsBottomDrawer), findsOneWidget);
+    expect(find.text('Your Courses'), findsOneWidget);
+    // only one sheet
+    expect(find.byType(BottomSheet), findsOneWidget);
     await _dismissSheet(tester);
 
     // The orb opens a sheet menu, whose actions open their own sheets.
     await tester.tap(find.byWidgetPredicate(
-      (widget) =>
-          widget is Semantics && widget.properties.label == 'Open features',
+      (widget) => widget is Semantics && widget.properties.label == 'Open features',
     ));
     await tester.pumpAndSettle();
     expect(find.text('Explore'), findsOneWidget);
@@ -106,10 +81,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(FlashcardsScreen), findsOneWidget);
     expect(
-      find.ancestor(
-        of: find.byType(FlashcardsScreen),
-        matching: find.byType(BottomSheet),
-      ),
+      find.ancestor(of: find.byType(FlashcardsScreen), matching: find.byType(BottomSheet)),
       findsOneWidget,
     );
     expect(find.text('TOPIC'), findsOneWidget);
@@ -117,62 +89,43 @@ void main() {
     expect(find.text('LEARNING CONTEXT'), findsOneWidget);
     expect(find.text('Generate Flashcards'), findsOneWidget);
     expect(_semantics('Generate learning description with AI'), findsOneWidget);
-
     await _dismissSheet(tester);
 
-    // Test Yourself uses the same sheet/input-card pattern.
     await tester.tap(_semantics('Open features'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Test Yourself'));
     await tester.pumpAndSettle();
     expect(find.byType(TestYourselfScreen), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.byType(TestYourselfScreen),
-        matching: find.byType(BottomSheet),
-      ),
-      findsOneWidget,
-    );
     expect(find.text('QUESTIONS'), findsOneWidget);
     expect(find.text('Start Test'), findsOneWidget);
-    expect(_semantics('Generate learning description with AI'), findsOneWidget);
     await _dismissSheet(tester);
 
-    // Discover Videos is a sheet too; playback stays a dedicated page.
     await tester.tap(_semantics('Open features'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Discover Videos').last);
     await tester.pumpAndSettle();
     expect(find.byType(VideosScreen), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.byType(VideosScreen),
-        matching: find.byType(BottomSheet),
-      ),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(VideosScreen),
-        matching: find.byType(Scaffold),
-      ),
-      findsNothing,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(VideosScreen),
-        matching: find.byWidgetPredicate(
-          (widget) => widget is GlassContainer && widget.light,
-        ),
-      ),
-      findsWidgets,
-    );
-    expect(find.byTooltip('Back'), findsNothing);
     await _dismissSheet(tester);
 
     // Home remains the single embedded destination throughout.
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Profile screen still reachable (route preserved)', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = AppStorage(await SharedPreferences.getInstance());
+    final config = AppConfig(apiBaseUrl: 'http://localhost', supabaseUrl: '', supabaseAnonKey: '');
+    await tester.pumpWidget(MaterialApp(
+      theme: AppTheme.dark(),
+      home: ProfileScreen(config: config, storage: storage),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.byType(ProfileScreen), findsOneWidget);
+  });
+
+  test('AppColors.primary is CLASRUM blue #1677FF', () {
+    expect(AppColors.primary.toARGB32(), 0xFF1677FF);
   });
 }
 

@@ -1,0 +1,32 @@
+# Gitleaks configuration — secret scanning for CLASRUM.
+# https://github.com/gitleaks/gitleaks
+title = "CLASRUM secret scanning"
+
+[extend]
+useDefault = true
+
+# Allow obvious placeholders and test-only values; everything else is flagged.
+[allowlist]
+description = "placeholders, templates and test fixtures"
+paths = [
+  '''\.env\.example$''',
+  '''production\.env\.template$''',
+  '''app/web\.env$''',
+  '''docs/.*''',
+  '''backend/tests/.*''',
+  '''app/test/.*''',
+  '''\.gitleaks\.toml$''',
+]
+regexes = [
+  '''(?i)change[-_ ]?me''',
+  '''(?i)your[-_]?(api[-_]?key|secret|password|token)''',
+  '''sk-your-''',
+  '''(?i)classroom123''',
+  '''(?i)test-secret-do-not-use''',
+  '''(?i)do-not-use-in-production''',
+  '''(?i)dev-only-change-me''',
+  '''(?i)VALID_PASSWORD''',
+  '''(?i)DEMO_PASSWORD''',
+  '''(?i)classroom:classroom''',
+  '''sb_publishable_$''',
+]

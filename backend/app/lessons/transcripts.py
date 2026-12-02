@@ -66,6 +66,7 @@ async def append_transcript_entry(
     started_at: datetime | None = None,
     ended_at: datetime | None = None,
     transcript: LessonTranscript | None = None,
+    attachments: list | None = None,
 ) -> LessonTranscriptEntry:
     """Persist one transcript turn with an atomically allocated sequence.
 
@@ -98,6 +99,7 @@ async def append_transcript_entry(
             text=text,
             started_at=stamp,
             ended_at=ended_at,
+            attachments=list(attachments or []),
         )
         try:
             async with db.begin_nested():

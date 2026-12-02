@@ -9,9 +9,9 @@
 set -euo pipefail
 
 BASE_HREF="${WEB_BASE_HREF:-/clasrum/}"
-SUPABASE_URL="${SUPABASE_URL:-https://sazpockqjxeuthewdtku.supabase.co}"
-SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-sb_publishable_08eKb2lUGqluBUsG5Kb4Tg_cL9alEO-}"
-API_BASE_URL="${API_BASE_URL:-}"
+SUPABASE_URL="${SUPABASE_URL:-}"
+SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-}"
+API_BASE_URL="${API_BASE_URL:-https://realtime.avelut.xyz}"
 
 cd "$(dirname "$0")/../app"
 

@@ -17,10 +17,19 @@ import time
 
 import paramiko
 
-HOST = "93.127.132.66"
-PORT = 10051
-USER = "administrator"
-PASSWORD = "7ma6w@ehZc"
+HOST = os.environ.get("CLASRUM_SSH_HOST", "").strip()
+PORT = int(os.environ.get("CLASRUM_SSH_PORT", "22").strip() or "22")
+USER = os.environ.get("CLASRUM_SSH_USER", "").strip()
+PASSWORD = os.environ.get("CLASRUM_SSH_PASSWORD") or None
+KEY_FILE = os.environ.get("CLASRUM_SSH_KEY_FILE") or None
+SUDO_PASSWORD = os.environ.get("CLASRUM_SSH_SUDO_PASSWORD") or PASSWORD
+
+
+def _require(name: str, value: str | None) -> str:
+    if not value or not value.strip():
+        print(f"error: required environment variable {name} is not set", file=sys.stderr)
+        sys.exit(2)
+    return value.strip()
 
 DOMAIN = "realtime.avelut.xyz"
 REMOTE_ROOT = "/opt/pwony"
@@ -51,9 +60,19 @@ WEB_EXCLUDES = {
 
 
 def connect() -> paramiko.SSHClient:
+    if not PASSWORD and not KEY_FILE:
+        print("error: set CLASRUM_SSH_PASSWORD or CLASRUM_SSH_KEY_FILE", file=sys.stderr)
+        sys.exit(2)
     client = paramiko.SSHClient()
     client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    client.connect(HOST, port=PORT, username=USER, password=PASSWORD, timeout=30)
+    client.connect(
+        _require("CLASRUM_SSH_HOST", HOST),
+        port=PORT,
+        username=_require("CLASRUM_SSH_USER", USER),
+        password=PASSWORD,
+        key_filename=KEY_FILE,
+        timeout=30,
+    )
     return client
 
 
@@ -61,8 +80,8 @@ def run(client, cmd: str, *, sudo: bool = False, timeout: int = 600, check: bool
     if sudo:
         cmd = "sudo -S -p '' bash -lc " + shquote(cmd)
     stdin, stdout, stderr = client.exec_command(cmd, timeout=timeout)
-    if sudo:
-        stdin.write(PASSWORD + "\n")
+    if sudo and SUDO_PASSWORD:
+        stdin.write(SUDO_PASSWORD + "\n")
         stdin.flush()
     out = stdout.read().decode("utf-8", "replace")
     err = stderr.read().decode("utf-8", "replace")
@@ -143,7 +162,21 @@ def main() -> int:
             for line in existing_env.splitlines():
                 if line.startswith("JWT_SECRET="):
                     jwt_secret = line.split("=", 1)[1].strip()
-        jwt_secret = jwt_secret or secrets.token_hex(32)
+        # JWT secret: environment first, then preserve remote, else generate strong.
+        jwt_secret = (os.environ.get("CLASRUM_JWT_SECRET") or "").strip() or jwt_secret or secrets.token_hex(32)
+        # No secrets are hardcoded; everything sensitive comes from the environment.
+        qwen_api_key = os.environ.get("CLASRUM_QWEN_API_KEY", "").strip()
+        notes_api_key = os.environ.get("CLASRUM_NOTES_API_KEY", "").strip() or qwen_api_key
+        director_api_key = os.environ.get("CLASRUM_BOARD_DIRECTOR_API_KEY", "").strip() or notes_api_key
+        qwen_realtime_url = os.environ.get(
+            "CLASRUM_QWEN_REALTIME_URL",
+            "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+        ).strip()
+        notes_base_url = os.environ.get(
+            "CLASRUM_NOTES_BASE_URL",
+            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        ).strip()
+        supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
         env_content = f"""# Managed by scripts/deploy.py — production settings
 APP_NAME=míngbai
 ENVIRONMENT=production
@@ -157,12 +190,11 @@ JWT_SECRET={jwt_secret}
 JWT_EXPIRES_MINUTES=20160
 CORS_ORIGINS=["*"]
 
-SUPABASE_URL=https://sazpockqjxeuthewdtku.supabase.co
-SUPABASE_JWKS_URL=https://sazpockqjxeuthewdtku.supabase.co/auth/v1/.well-known/jwks.json
+SUPABASE_URL={supabase_url}
 SUPABASE_JWT_AUDIENCE=authenticated
 
-QWEN_API_KEY=
-QWEN_REALTIME_URL=wss://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime
+QWEN_API_KEY={qwen_api_key}
+QWEN_REALTIME_URL={qwen_realtime_url}
 QWEN_MODEL=qwen3.8-omni-flash-realtime
 QWEN_VOICE=Katerina
 QWEN_INPUT_SAMPLE_RATE=16000
@@ -170,12 +202,12 @@ QWEN_OUTPUT_SAMPLE_RATE=24000
 QWEN_TURN_DETECTION=manual
 
 NOTES_MODEL=qwen3.7-flash
-NOTES_BASE_URL=https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
-NOTES_API_KEY=sk-ws-H.DIYRHHR.61XA.MEUCIQDACyeZhYCl7Wd2X8za6CvKaQX4erEfQHmCEaIyu5dOwQIgfla7_W5DepkPZYUXqfFemSdNFzT8xTqBtbQbjxzrbGo
+NOTES_BASE_URL={notes_base_url}
+NOTES_API_KEY={notes_api_key}
 BOARD_DIRECTOR_MODEL=qwen3.7-flash
-BOARD_DIRECTOR_BASE_URL=https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1
+BOARD_DIRECTOR_BASE_URL={notes_base_url}
 BOARD_DIRECTOR_TIMEOUT_SECONDS=90
-BOARD_DIRECTOR_API_KEY=sk-ws-H.DIYRHHR.61XA.MEUCIQDACyeZhYCl7Wd2X8za6CvKaQX4erEfQHmCEaIyu5dOwQIgfla7_W5DepkPZYUXqfFemSdNFzT8xTqBtbQbjxzrbGo
+BOARD_DIRECTOR_API_KEY={director_api_key}
 
 BOARD_SNAPSHOT_INTERVAL_EVENTS=40
 BOARD_SNAPSHOT_KEEP=5
@@ -205,8 +237,8 @@ BOARD_SNAPSHOT_KEEP=5
         if flutter_bin == "MISSING":
             raise RuntimeError("Flutter is not installed on the VPS; cannot build web app")
         run(client, f"cd /opt/pwony/app-src && {flutter_bin} pub get", timeout=900)
-        supabase_url = "https://sazpockqjxeuthewdtku.supabase.co"
-        supabase_anon_key = "sb_publishable_08eKb2lUGqluBUsG5Kb4Tg_cL9alEO-"
+        supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
+        supabase_anon_key = os.environ.get("CLASRUM_SUPABASE_ANON_KEY", "").strip()
         run(
             client,
             f"cd /opt/pwony/app-src && {flutter_bin} build web --release --base-href /clasrum/ "

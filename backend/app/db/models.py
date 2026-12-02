@@ -119,6 +119,11 @@ class Lesson(IdMixin, TimestampMixin, Base):
     last_board_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     elapsed_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     mode: Mapped[str] = mapped_column(String(32), default="general_chat", nullable=False)
+    # MiniGPT topic-learning context (server-authoritative; nullable for general chat).
+    course_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    course_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    topic_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    topic_title: Mapped[str | None] = mapped_column(String(500), nullable=True)
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -152,6 +157,10 @@ class LessonPlan(IdMixin, TimestampMixin, Base):
     objectives: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     concepts: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     is_final: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Full structured lesson plan (prerequisites, stages, examples, checks,
+    # exercises, final assessment, completion criteria). objectives/concepts
+    # remain mirrored for backwards compatibility.
+    plan: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
     lesson: Mapped[Lesson] = relationship(back_populates="plan")
 
@@ -194,6 +203,7 @@ class LessonTranscriptEntry(IdMixin, Base):
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     speaker: Mapped[str] = mapped_column(String(16), nullable=False)  # tutor|student|system
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
@@ -344,3 +354,55 @@ class VideoSearchCache(IdMixin, TimestampMixin, Base):
     cache_key: Mapped[str] = mapped_column(String(255), nullable=False)
     cached_data: Mapped[str] = mapped_column(Text, nullable=False)
     cached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+class Course(IdMixin, TimestampMixin, Base):
+    """A student's learning course (topic library root). Owned by one student."""
+
+    __tablename__ = "courses"
+    __table_args__ = (Index("ix_course_student", "student_id"),)
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    artwork_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    topics: Mapped[list["CourseTopic"]] = relationship(
+        back_populates="course", cascade="all, delete-orphan",
+        order_by="CourseTopic.order_index",
+    )
+
+
+class CourseTopic(IdMixin, TimestampMixin, Base):
+    """One topic inside a course. Ordering preserved by order_index."""
+
+    __tablename__ = "course_topics"
+    __table_args__ = (Index("ix_course_topic_course", "course_id"),)
+
+    course_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("courses.id", ondelete="CASCADE"), nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    order_index: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    course: Mapped[Course] = relationship(back_populates="topics")
+
+
+class Upload(IdMixin, TimestampMixin, Base):
+    """A student-uploaded file (MiniGPT attachments, course artwork, …)."""
+
+    __tablename__ = "uploads"
+    __table_args__ = (Index("ix_upload_student", "student_id"),)
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    mime_type: Mapped[str] = mapped_column(String(200), default="application/octet-stream", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(1000), nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), default="file", nullable=False)  # image|document|file

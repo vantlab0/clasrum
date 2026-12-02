@@ -10,3 +10,9 @@ __pycache__/
 *.db-shm
 *.db-wal
 data/
+
+# Secrets / local env (never commit real values)
+*.env.local
+web.local.env
+app/web.local.env
+.secrets

@@ -267,6 +267,19 @@ class PlanConcept(WireModel):
 class LessonPlan(WireModel):
     objectives: list[str] = Field(default_factory=list)
     concepts: list[PlanConcept] = Field(default_factory=list)
+    # MiniGPT structured-plan additions (additive; optional).
+    prerequisites: list[str] = Field(default_factory=list)
+    teaching_stages: list[dict[str, Any]] = Field(default_factory=list)
+    examples: list[dict[str, Any]] = Field(default_factory=list)
+    understanding_checks: list[dict[str, Any]] = Field(default_factory=list)
+    exercises: list[dict[str, Any]] = Field(default_factory=list)
+    final_assessment: dict[str, Any] = Field(default_factory=dict)
+    completion_criteria: list[str] = Field(default_factory=list)
+    timing_budget: dict[str, Any] = Field(default_factory=dict)
+    assessment_checkpoints: list[dict[str, Any]] = Field(default_factory=list)
+    generated_by: str = "deterministic"
+    topic: str | None = None
+    subject: str | None = None
 
 
 class TeachingState(WireModel):
@@ -578,6 +591,7 @@ class TranscriptEntry(WireModel):
     text: str
     started_at: UTCDateTime
     ended_at: OptUTCDateTime = None
+    attachments: list[dict] = Field(default_factory=list, exclude_if=lambda value: not value)
 
 
 class TranscriptResponse(WireModel):

@@ -390,9 +390,78 @@ def generate_plan(
     if has_warmup and focus:
         lesson_objectives.insert(0, f"Rebuild fluency on prerequisite: {focus}.")
 
+    concept_ids = [c["id"] for c in concepts]
+
+    # Prerequisites: warmup focus when memory shows a gap, else foundational phrasing.
+    prerequisites: list[str] = []
+    if focus:
+        prerequisites.append(f"Recall the prerequisite: {focus}.")
+    prerequisites.append(f"Basic familiarity with {resolved_subject}.")
+    prerequisites.append(f"Willingness to attempt a problem on {topic} before seeing the answer.")
+
+    teaching_stages = [
+        {"name": "hook", "description": f"Activate prior knowledge and set the goal for {topic}.", "order": 1, "concept_ids": concept_ids[:1]},
+        {"name": "build", "description": "Introduce each concept one small step at a time with examples.", "order": 2, "concept_ids": concept_ids},
+        {"name": "check", "description": "Verify understanding with questions before moving on.", "order": 3, "concept_ids": concept_ids},
+        {"name": "practice", "description": "Guided then independent exercises.", "order": 4, "concept_ids": concept_ids},
+        {"name": "wrap_up", "description": "Recap key takeaways; address remaining misconceptions.", "order": 5, "concept_ids": concept_ids[-1:]},
+        {"name": "final_assessment", "description": "Final assessment against completion criteria.", "order": 6, "concept_ids": concept_ids},
+    ]
+
+    examples: list[dict[str, Any]] = []
+    exercises: list[dict[str, Any]] = []
+    understanding_checks: list[dict[str, Any]] = []
+    for concept in concepts:
+        cid = concept["id"]
+        examples.append({
+            "concept_id": cid,
+            "title": f"Worked example: {concept['title']}",
+            "kind": "worked_example",
+            "content": f"A concrete example that shows {concept['title']} in action on {topic}.",
+        })
+        exercises.append({
+            "id": f"ex_{cid}",
+            "concept_id": cid,
+            "kind": "practice",
+            "prompt": f"Apply {concept['title']} to a fresh example.",
+            "solution": "See the worked example; justify each step.",
+        })
+        understanding_checks.append({
+            "id": f"check_{cid}",
+            "concept_id": cid,
+            "question": f"Explain {concept['title']} in your own words with one example.",
+            "expected_answer": f"Accurate restatement of {concept['title']} plus a correct example.",
+        })
+
+    final_assessment = {
+        "description": f"End-of-lesson check covering all concepts of {topic}.",
+        "questions": [
+            {"id": f"final_{cid}", "concept_id": cid, "question": cp["prompt"], "expected_answer": cp.get("expected_answer")}
+            for cid, cp in zip(concept_ids, checkpoints)
+        ],
+        "passing_criteria": [
+            "Demonstrate every learning objective.",
+            "Resolve previously noted misconceptions.",
+        ],
+    }
+
+    completion_criteria = [
+        "Student can restate each concept accurately in their own words.",
+        "Student completes guided and independent exercises.",
+        "Student passes the final assessment against each learning objective.",
+        "Open misconceptions are corrected.",
+    ]
+
     return LessonPlan(
         objectives=lesson_objectives,
+        prerequisites=prerequisites,
+        teaching_stages=teaching_stages,
         concepts=concepts,
+        examples=examples,
+        understanding_checks=understanding_checks,
+        exercises=exercises,
+        final_assessment=final_assessment,
+        completion_criteria=completion_criteria,
         timing_budget=budget,
         assessment_checkpoints=checkpoints,
         generated_by="deterministic",

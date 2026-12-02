@@ -11,10 +11,13 @@ import 'dart:core';
 ///   --dart-define=SUPABASE_ANON_KEY=<anon-or-publishable-key>
 /// ```
 ///
-/// Defaults to the Android emulator loopback alias (`10.0.2.2`) because that is
-/// the most common development target. The iOS simulator reaches the host at
-/// `http://localhost:8000`, and a physical device needs the host LAN address —
-/// both are supplied through `--dart-define`.
+/// Without `API_BASE_URL`, builds target [defaultApiBaseUrl].
+///
+/// Production default is `https://realtime.avelut.xyz`. Local development is
+/// NOT broken by this default: pass `--dart-define=API_BASE_URL=...` (e.g.
+/// `http://10.0.2.2:8000` for the Android emulator, `http://localhost:8000`
+/// for the iOS simulator, or a LAN address for a physical device) at
+/// build/run time.
 class AppConfig {
   AppConfig({
     required String apiBaseUrl,
@@ -23,9 +26,9 @@ class AppConfig {
   })  : apiBaseUrl = _normalize(apiBaseUrl),
         _baseUri = Uri.parse(_normalize(apiBaseUrl));
 
-  /// Production backend. Can be overridden at build/run time with:
-  /// `--dart-define=API_BASE_URL=http://192.168.122.24:8000`
-  static const String defaultApiBaseUrl = 'http://192.168.122.24:8000';
+  /// Production backend origin. Can be overridden at build/run time with:
+  /// `--dart-define=API_BASE_URL=http://localhost:8000`
+  static const String defaultApiBaseUrl = 'https://realtime.avelut.xyz';
 
   /// Constructs the configuration from build-time environment values.
   factory AppConfig.fromEnvironment() {

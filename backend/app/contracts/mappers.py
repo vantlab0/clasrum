@@ -91,9 +91,25 @@ def plan_to_dto(plan: LessonPlan | dict[str, Any] | None) -> dtos.LessonPlan:
             )
         )
     concepts.sort(key=lambda c: c.order)
+    if isinstance(plan, dict):
+        extra = plan
+    else:
+        extra = plan.model_dump() if hasattr(plan, "model_dump") else {}
     return dtos.LessonPlan(
         objectives=[str(o) for o in objectives],
         concepts=concepts,
+        prerequisites=[str(p) for p in (extra.get("prerequisites") or [])],
+        teaching_stages=[d for d in (extra.get("teaching_stages") or []) if isinstance(d, dict)],
+        examples=[d for d in (extra.get("examples") or []) if isinstance(d, dict)],
+        understanding_checks=[d for d in (extra.get("understanding_checks") or []) if isinstance(d, dict)],
+        exercises=[d for d in (extra.get("exercises") or []) if isinstance(d, dict)],
+        final_assessment=extra.get("final_assessment") if isinstance(extra.get("final_assessment"), dict) else {},
+        completion_criteria=[str(c) for c in (extra.get("completion_criteria") or [])],
+        timing_budget=extra.get("timing_budget") if isinstance(extra.get("timing_budget"), dict) else {},
+        assessment_checkpoints=[d for d in (extra.get("assessment_checkpoints") or []) if isinstance(d, dict)],
+        generated_by=str(extra.get("generated_by") or "deterministic"),
+        topic=extra.get("topic"),
+        subject=extra.get("subject"),
     )
 
 
@@ -317,6 +333,7 @@ def transcript_entry_to_dto(row: LessonTranscriptEntry) -> dtos.TranscriptEntry:
         text=row.text,
         started_at=row.started_at,
         ended_at=row.ended_at,
+        attachments=list(getattr(row, "attachments", None) or []),
     )
 
 

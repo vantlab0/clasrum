@@ -183,6 +183,7 @@ async def _upsert_plan_row(db: Any, lesson_id: str, plan: dict[str, Any]) -> Non
     ).scalar_one_or_none()
     objectives = list(plan.get("objectives") or [])
     concepts = list(plan.get("concepts") or [])
+    full = _json_safe(dict(plan))
     if row is None:
         db.add(
             LessonPlan(
@@ -190,11 +191,13 @@ async def _upsert_plan_row(db: Any, lesson_id: str, plan: dict[str, Any]) -> Non
                 objectives=objectives,
                 concepts=concepts,
                 is_final=False,
+                plan=full,
             )
         )
     else:
         row.objectives = objectives
         row.concepts = concepts
+        row.plan = full
         row.updated_at = _utcnow()
     await db.flush()
 
@@ -229,11 +232,20 @@ async def _load_plan_from_row(db: Any, lesson_id: str) -> dict[str, Any] | None:
     ).scalar_one_or_none()
     if row is None:
         return None
-    plan = {
-        "objectives": list(row.objectives or []),
-        "concepts": list(row.concepts or []),
-        "generated_by": "deterministic",
-    }
+    stored = dict(getattr(row, "plan", None) or {})
+    if stored:
+        plan = {
+            "objectives": list(row.objectives or stored.get("objectives") or []),
+            "concepts": list(row.concepts or stored.get("concepts") or []),
+            "generated_by": stored.get("generated_by", "deterministic"),
+            **{k: v for k, v in stored.items() if k not in {"objectives", "concepts"}},
+        }
+    else:
+        plan = {
+            "objectives": list(row.objectives or []),
+            "concepts": list(row.concepts or []),
+            "generated_by": "deterministic",
+        }
     return plan if planner.plan_is_usable(plan) else None
 
 

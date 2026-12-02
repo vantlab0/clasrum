@@ -60,6 +60,7 @@ from app.graph.memory import (
 from app.graph.state import (
     LessonState,
     new_lesson_state,
+    normalize_conversation_mode,
     normalize_state,
     state_from_lesson,
     teaching_state,
@@ -165,6 +166,12 @@ async def _run_action(
         seed["subject"] = seed.get("subject") or lesson.subject or "General Studies"
         seed["learning_level"] = seed.get("learning_level") or lesson.learning_level
         seed["duration_minutes"] = int(seed.get("duration_minutes") or lesson.duration_minutes or 20)
+        # conversation_mode is server-authoritative: read from the persisted
+        # conversation, never from a client payload or a stale checkpoint, and
+        # a request can never overwrite one mode with another.
+        seed["conversation_mode"] = normalize_conversation_mode(
+            getattr(lesson, "mode", None) or seed.get("conversation_mode")
+        )
 
         final_values = await graph.ainvoke(seed, config)
     await db.flush()
@@ -279,9 +286,11 @@ async def load_lesson_plan(lesson_id: str) -> dict[str, Any] | None:
         ).scalar_one_or_none()
         if row is None:
             return None
+        stored = dict(getattr(row, "plan", None) or {})
         return {
-            "objectives": list(row.objectives or []),
-            "concepts": list(row.concepts or []),
+            "objectives": list(row.objectives or stored.get("objectives") or []),
+            "concepts": list(row.concepts or stored.get("concepts") or []),
+            **{k: v for k, v in stored.items() if k not in {"objectives", "concepts"}},
         }
 
 
