@@ -287,7 +287,9 @@ async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[s
                 subject=subject, concept=concept or "",
                 observation=f"Misconception: {misconception}", kind="difficulty",
             )
-            if obs is not None and concept:
+            # record_answer already updates mastery when grading; only record
+            # misconception evidence here when no boolean grade was given.
+            if obs is not None and concept and not isinstance(correct, bool):
                 await update_mastery(
                     db, student_id=lesson.student_id, subject=subject,
                     concept=concept, correct=None, misconception=misconception,
