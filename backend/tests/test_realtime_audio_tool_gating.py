@@ -708,10 +708,11 @@ async def test_missing_response_done_is_recovered_without_releasing_audio(monkey
     task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
     qwen.push(_created())
     qwen.push(_delta("Untrusted partial speech", 0))
-    await _wait_for(lambda: qwen.create_response_count == 1, timeout=2)
+    await _wait_for(lambda: socket.response_gates.get("r1") is not None and socket.response_gates["r1"].finalized, timeout=2)
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
+    assert qwen.create_response_count == 0
     assert qwen.cancel_response_count >= 1
     assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
     assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
@@ -956,15 +957,13 @@ async def test_confirmed_missing_audio_truncates_and_repeats_once() -> None:
     truncated = socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
     assert [m["reason"] for m in truncated] == ["audio_sequence_missing"]
     assert socket.audio_gap_count == 1
-    assert len(qwen.prompt_texts) == 1
-    repeat = qwen.prompt_texts[0].lower()
-    assert "repeat" in repeat
-    assert "do not call any board tool" in repeat
-    assert reasons.count("audio_gap_repeat") == 1
-    assert qwen.create_response_count == 1
+    assert len(qwen.prompt_texts) == 0  # audio gaps never create a response
+    assert socket.audio_gap_count == 1
+    assert reasons.count("audio_gap_repeat") == 0  # no gap-created response
+    assert qwen.create_response_count == 1  # legitimate auto-continue only
     assert socket.response_gates["r1"].finalized is True
     assert socket.active_response_id is None
-    assert socket.audio_gap_repeats == 1
+    assert socket.audio_gap_repeats == 0
 
 
 @pytest.mark.asyncio
@@ -998,8 +997,8 @@ async def test_audio_only_repeat_rejects_board_tools(monkeypatch) -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert socket.response_gates["r2"].audio_only_recovery is True
-    assert any("gap_recovery_audio_only" in output for _, output, _ in qwen.function_outputs)
+    assert qwen.create_response_count == 1  # only the legitimate auto-continue
+    assert all("gap_recovery_audio_only" not in output for _, output, _ in qwen.function_outputs)
     assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
 
 
@@ -1105,8 +1104,8 @@ async def test_gap_repeat_is_bounded_to_one_attempt() -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert len(qwen.prompt_texts) == 1
-    assert socket.audio_gap_repeats == 1
+    assert len(qwen.prompt_texts) == 0
+    assert socket.audio_gap_repeats == 0  # no gap repeat response in manual mode
     assert len(socket.websocket.of_type(MSG_AUDIO_TRUNCATED)) == 2
 
 
@@ -1523,10 +1522,11 @@ async def test_done_missing_after_tool_settles_discards_instead_of_buffering_for
     await _wait_for(lambda: _call_settled(socket, "call_1"))
     assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
 
-    await _wait_for(lambda: qwen.create_response_count == 1, timeout=2)
+    await _wait_for(lambda: socket.response_gates["r1"].finalized, timeout=2)
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
+    assert qwen.create_response_count == 0
     assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
     assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
     assert socket.response_gates["r1"].finalized is True

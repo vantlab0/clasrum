@@ -16,6 +16,25 @@ from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_valida
 #: Pragmatic RFC 5321-ish check; ``email-validator`` is not a declared
 #: dependency of this project so we validate locally.
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
+_IMAGE_DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$")
+_MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
+
+
+def _validate_image_data_urls(value: list[str] | None) -> list[str] | None:
+    """Bound optional images before they reach a paid model endpoint."""
+    if value is None:
+        return None
+    cleaned: list[str] = []
+    for item in value[:4]:
+        if not isinstance(item, str):
+            raise ValueError("images must be base64 data URLs")
+        match = _IMAGE_DATA_URL_RE.fullmatch(item.strip())
+        if match is None:
+            raise ValueError("images must be data:image/<type>;base64,... URLs")
+        if len(match.group(2)) > _MAX_IMAGE_DATA_URL_CHARS:
+            raise ValueError("image is too large")
+        cleaned.append(item.strip())
+    return cleaned
 
 
 def _iso_z(value: datetime | None) -> str | None:
@@ -208,6 +227,15 @@ class LearningContextRequest(WireModel):
 
     topic: str = Field(min_length=2, max_length=500)
     learning_level: str | None = Field(default=None, max_length=32)
+    #: Which feature is asking for the brief. Each gets its own prompt.
+    feature: Literal["lesson", "flashcards", "quiz"] = "lesson"
+    #: Optional data-URL images the model may use as grounding material.
+    images: list[str] | None = Field(default=None, max_length=4)
+
+    @field_validator("images")
+    @classmethod
+    def _validate_images(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_image_data_urls(value)
 
     @field_validator("topic")
     @classmethod

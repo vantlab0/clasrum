@@ -414,6 +414,7 @@ class BoardDocument {
       case BoardEventType.drawArrow:
       case BoardEventType.drawDiagram:
       case BoardEventType.drawPlan:
+      case BoardEventType.svgIllustration:
         _applyCreate(builder, event);
         break;
       case BoardEventType.extendDrawPlan:

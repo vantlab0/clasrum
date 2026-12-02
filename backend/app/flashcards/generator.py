@@ -73,6 +73,20 @@ def _dedupe(items: list[str]) -> list[str]:
     return result
 
 
+def _transcript_value(entry: Any, key: str, default: str = "") -> str:
+    """Read a transcript field from either a dict row or an object-like row.
+
+    ``FlashcardContext.transcript`` is built as a list of plain dicts, but
+    callers/tests may pass dataclass-like entries. Accept both so generation
+    never crashes with ``'dict' object has no attribute 'text'``.
+    """
+    if isinstance(entry, dict):
+        value = entry.get(key)
+    else:
+        value = getattr(entry, key, None)
+    return value.strip() if isinstance(value, str) else default
+
+
 # ---------------------------------------------------------------------------
 # offline deterministic generator
 # ---------------------------------------------------------------------------
@@ -131,7 +145,7 @@ def generate_offline(context: FlashcardContext, topic: str, subject: str | None,
             key_terms.append(text[:120])
 
     for entry in transcript:
-        ttext = (entry.text or "").strip()
+        ttext = _transcript_value(entry, "text")
         if ttext and len(ttext) >= 30:
             key_terms.append(ttext[:100])
 
@@ -198,8 +212,9 @@ def topic_hash(topic: str) -> str:
 
 
 _LLM_SYSTEM_PROMPT = (
-    "You are an expert educational content writer creating flashcards for "
-    "secondary school students. Create exactly {count} flashcards based on the "
+    "You are an expert FLASHCARD author for secondary school students. This "
+    "is a flashcard request, NOT a quiz: never output multiple-choice questions. "
+    "Create exactly {count} flashcards based on the "
     "topic and lesson material below. Each flashcard must have a clear question "
     "on the front and a concise answer on the back. "
     "Never invent facts, definitions, or examples that are not grounded in the "
@@ -249,9 +264,9 @@ def _build_user_prompt(context: FlashcardContext, settings: Settings,
         for element in context.board_elements
     )
     transcript_lines = "\n".join(
-        f"[{e.speaker}] {e.text}"
+        f"[{_transcript_value(e, 'speaker', 'tutor')}] {_transcript_value(e, 'text')}"
         for e in context.transcript
-        if e.text and e.text.strip()
+        if _transcript_value(e, "text")
     )
 
     level_str = class_level or "unspecified"

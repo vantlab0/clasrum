@@ -13,6 +13,8 @@ from app.realtime.hub import (
     MSG_MIC_UNLOCK,
     LessonRealtimeHub,
     LessonSocket,
+    MAX_AUTO_CONTINUES_PER_TURN,
+    ResponseLifecycle,
     _teacher_instructions,
 )
 
@@ -260,6 +262,7 @@ async def test_audio_start_cannot_clear_wait_and_audio_stop_submits_answer() -> 
     )
     assert socket.audio_turn_active is True
     assert socket.waiting_for_student is True
+    socket.audio_appended_chunks = 2
     await hub._handle_client_text(
         socket,
         "lesson-1",
@@ -271,6 +274,10 @@ async def test_audio_start_cannot_clear_wait_and_audio_stop_submits_answer() -> 
     )
     assert socket.waiting_for_student is False
     assert socket.mic_unlocked is False
+    assert qwen.create_response_count == 0  # no committed ack yet
+    await hub._on_audio_buffer_committed(
+        socket, "lesson-1", {"type": "input_audio_buffer.committed"}
+    )
     assert qwen.create_response_count == 1
     assert any(m.get("type") == MSG_MIC_LOCK for m in socket.websocket.sent)
 
@@ -312,6 +319,97 @@ async def test_locked_audio_start_is_ignored_and_cancelled_answer_keeps_wait() -
     assert not any(m.get("type") == MSG_MIC_LOCK for m in socket.websocket.sent)
 
 
+@pytest.mark.asyncio
+async def test_auto_continue_cap_continues_without_question() -> None:
+    """The cap must never silence the tutor (root cause of response_idle_timeout)."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.auto_continue_count = MAX_AUTO_CONTINUES_PER_TURN
+    socket.continuations_this_turn = MAX_AUTO_CONTINUES_PER_TURN
+    lifecycle = ResponseLifecycle(
+        response_id="r_cap", created_at=0.0, has_audio=True, has_text=True
+    )
+    await hub._maybe_auto_continue(
+        socket, "lesson-1", "r_cap", "completed", lifecycle
+    )
+    assert qwen.create_response_count == 0  # hard cap stops the automatic chain
+    assert qwen.prompt_texts == []  # no question and no wait_for_student pause
+
+
+@pytest.mark.asyncio
+async def test_barge_in_keeps_answer_window_and_commits_once() -> None:
+    """Push-to-talk press interrupts speech; release commits and resumes teaching."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    cancelled = {"n": 0}
+
+    async def cancel_response():
+        cancelled["n"] += 1
+
+    qwen.cancel_response = cancel_response  # type: ignore[assignment]
+
+    await hub._handle_qwen_tool_call(
+        socket,
+        "lesson-1",
+        {
+            "call_id": "call_1",
+            "name": "wait_for_student",
+            "arguments": "{}",
+            "response_id": "r1",
+        },
+    )
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({
+            "type": CLIENT_AUDIO_START,
+            "reason": "answer",
+            "request_id": "call_1",
+        }),
+    )
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({"type": "session.interrupt", "keep_mic_unlocked": True}),
+    )
+    assert cancelled["n"] == 1
+    assert socket.mic_unlocked is True
+    assert socket.waiting_for_student is True
+    assert socket.audio_turn_active is False
+
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({
+            "type": CLIENT_AUDIO_START,
+            "reason": "answer",
+            "request_id": "call_1",
+        }),
+    )
+    socket.audio_appended_chunks = 3
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({
+            "type": CLIENT_AUDIO_STOP,
+            "submitted": True,
+            "request_id": "call_1",
+        }),
+    )
+    # Commit alone must NOT create a response; wait for the server ack.
+    assert qwen.create_response_count == 0
+    assert socket.pending_commit_turn_id
+    await hub._on_audio_buffer_committed(
+        socket, "lesson-1", {"type": "input_audio_buffer.committed"}
+    )
+    assert qwen.create_response_count == 1
+    assert qwen.prompt_texts and "answered" in qwen.prompt_texts[-1]
+    assert socket.waiting_for_student is False
+    assert socket.mic_unlocked is False
+
+
 def test_instructions_advertise_continuous_teaching() -> None:
     instructions = _teacher_instructions(
         {"topic": "Fractions", "subject": "Math", "learning_level": "beginner", "plan": {}}
@@ -320,3 +418,40 @@ def test_instructions_advertise_continuous_teaching() -> None:
     assert "wait_for_student" in instructions
     assert "unlocks the student's microphone" in instructions
     assert "Rhetorical" in instructions or "rhetorical" in instructions
+
+
+@pytest.mark.asyncio
+async def test_one_completed_turn_can_only_be_continued_once() -> None:
+    """A late duplicate finalizer must not create a second tutor response."""
+    import app.realtime.hub as hub_module
+
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    first = await hub._request_teaching_continuation(
+        socket, origin_response_id="resp_1", reason="tool_continuation"
+    )
+    second = await hub._request_teaching_continuation(
+        socket, origin_response_id="resp_1", reason="auto_continue"
+    )
+    assert first is True
+    assert second is False
+    assert qwen.create_response_count == 1
+
+
+@pytest.mark.asyncio
+async def test_response_watchdog_creates_at_most_one_prompted_recovery(monkeypatch) -> None:
+    """Watchdog recovery is local only; Qwen must not be told to answer itself."""
+    import app.realtime.hub as hub_module
+
+    monkeypatch.setattr(hub_module, "RESPONSE_ACTIVITY_WATCHDOG_SECONDS", 0.0)
+    monkeypatch.setattr(hub_module, "WATCHDOG_POLL_SECONDS", 0.01)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.active_response_id = "resp_watch"
+    socket.last_qwen_event_at = 0.0
+    gate = hub._response_gate(socket, "resp_watch")
+    await hub._response_watchdog(socket, "resp_watch", gate)
+    assert qwen.create_response_count == 0  # watchdog is local cleanup only
+    assert gate.finalized is True

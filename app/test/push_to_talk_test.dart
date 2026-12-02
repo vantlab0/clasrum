@@ -1,0 +1,82 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pwony/features/live/push_to_talk.dart';
+
+void main() {
+  group('push-to-talk lifecycle', () {
+    test('microphone opens only after unlock and activation', () {
+      final ptt = PushToTalkController();
+      expect(ptt.activate(), isNull, reason: 'locked mic cannot open');
+      ptt.unlock('req_1');
+      expect(ptt.state, PttState.idle, reason: 'unlock alone does not open mic');
+      final activation = ptt.activate();
+      expect(activation, isNotNull);
+      expect(activation!.requestId, 'req_1');
+      expect(activation.bargeIn, isTrue, reason: 'pressing mic interrupts tutor');
+      expect(ptt.isActive, isTrue);
+    });
+
+    test('only frames captured while active are counted', () {
+      final ptt = PushToTalkController()..unlock('req_1');
+      ptt.registerBytes(800); // before activation: ignored
+      expect(ptt.capturedBytes, 0);
+      ptt.activate();
+      ptt.registerBytes(900);
+      expect(ptt.capturedBytes, 900);
+    });
+
+    test('release commits audio once', () {
+      final ptt = PushToTalkController(minSubmitBytes: 1600)
+        ..unlock('req_1')
+        ..activate();
+      ptt.registerBytes(3200);
+      expect(ptt.release(), PttReleaseAction.commit);
+      expect(ptt.release(), PttReleaseAction.none, reason: 'duplicate release');
+      ptt.markCommitted();
+      expect(ptt.state, PttState.submitting);
+      ptt.complete();
+      expect(ptt.unlocked, isFalse);
+    });
+
+    test('empty submission is discarded, never committed', () {
+      final ptt = PushToTalkController(minSubmitBytes: 1600)
+        ..unlock('req_1')
+        ..activate();
+      ptt.registerBytes(200);
+      expect(ptt.release(), PttReleaseAction.discard);
+      // The answer window stays open for a retry.
+      expect(ptt.unlocked, isTrue);
+      expect(ptt.activate(), isNotNull);
+    });
+
+    test('repeated activation cannot open a second turn', () {
+      final ptt = PushToTalkController()..unlock('req_1');
+      final first = ptt.activate();
+      final second = ptt.activate();
+      expect(first, isNotNull);
+      expect(second, isNull);
+      expect(ptt.generation, 1);
+    });
+
+    test('interruption invalidates stale activation', () {
+      final ptt = PushToTalkController()..unlock('req_1');
+      final activation = ptt.activate()!;
+      expect(ptt.isCurrent(activation.generation), isTrue);
+      ptt.lock(); // interrupt / mic.lock from backend
+      expect(ptt.isCurrent(activation.generation), isFalse);
+      expect(ptt.unlocked, isFalse);
+      expect(ptt.activate(), isNull);
+    });
+
+    test('late result after new unlock cannot commit old bytes', () {
+      final ptt = PushToTalkController(minSubmitBytes: 1600)
+        ..unlock('req_1')
+        ..activate();
+      ptt.registerBytes(3200);
+      ptt.lock();
+      ptt.unlock('req_2');
+      expect(ptt.capturedBytes, 0);
+      ptt.activate();
+      expect(ptt.capturedBytes, 0, reason: 'old turn audio is discarded');
+    });
+  });
+}

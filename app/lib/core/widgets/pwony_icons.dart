@@ -16,6 +16,8 @@ enum PwonyIconKind {
   resume,
   play,
   camera,
+  gallery,
+  plus,
   endLesson,
   settings,
   upgradePro,
@@ -166,6 +168,12 @@ class _PwonyIconPainter extends CustomPainter {
         break;
       case PwonyIconKind.camera:
         _camera(canvas, s, stroke);
+        break;
+      case PwonyIconKind.gallery:
+        _gallery(canvas, s, stroke);
+        break;
+      case PwonyIconKind.plus:
+        _plus(canvas, s, stroke, c);
         break;
       case PwonyIconKind.endLesson:
         _endLesson(canvas, s, stroke);
@@ -642,6 +650,35 @@ class _PwonyIconPainter extends CustomPainter {
     canvas.drawLine(Offset(s * 0.72, s * 0.40), Offset(s * 0.72, s * 0.52), p);
     canvas.drawLine(Offset(s * 0.58, s * 0.33), Offset(s * 0.68, s * 0.33), p);
     canvas.drawLine(Offset(s * 0.76, s * 0.33), Offset(s * 0.86, s * 0.33), p);
+  }
+
+  void _plus(Canvas canvas, double s, Paint p, Offset c) {
+    canvas.drawLine(
+      Offset(c.dx - s * 0.15, c.dy),
+      Offset(c.dx + s * 0.15, c.dy),
+      p,
+    );
+    canvas.drawLine(
+      Offset(c.dx, c.dy - s * 0.15),
+      Offset(c.dx, c.dy + s * 0.15),
+      p,
+    );
+  }
+
+  void _gallery(Canvas canvas, double s, Paint p) {
+    final frame = RRect.fromRectAndRadius(
+      Rect.fromLTWH(s * 0.16, s * 0.2, s * 0.68, s * 0.6),
+      Radius.circular(s * 0.1),
+    );
+    canvas.drawRRect(frame, p);
+    canvas.drawCircle(Offset(s * 0.36, s * 0.38), s * 0.075, p);
+    final hills = Path()
+      ..moveTo(s * 0.2, s * 0.7)
+      ..lineTo(s * 0.42, s * 0.48)
+      ..lineTo(s * 0.58, s * 0.64)
+      ..lineTo(s * 0.7, s * 0.52)
+      ..lineTo(s * 0.8, s * 0.7);
+    canvas.drawPath(hills, p);
   }
 
   void _camera(Canvas canvas, double s, Paint p) {

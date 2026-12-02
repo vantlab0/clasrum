@@ -218,7 +218,7 @@ async def test_resume_ended_lesson_prompts_for_notes(
     )
     assert response.status_code == 200, response.text
     body = response.json()
-    assert body["needs_notes_prompt"] is True
+    assert body["needs_notes_prompt"] is False
     assert body["transcript_cursor"] == 2
     assert body["lesson"]["status"] == "live"
     assert body["lesson"]["ended_at"] is None

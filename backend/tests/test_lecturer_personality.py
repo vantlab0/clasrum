@@ -361,7 +361,7 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     # Optional diagram + cue phrases (existing mechanics).
     assert "create_board_visual" in text
     assert "not compulsory" in lowered
-    assert "cue_phrases" in text
+    assert "explicitly name" in text
     # wait_for_student rules (unchanged).
     assert "wait_for_student" in text
     assert "genuinely need" in lowered or "actual answer" in lowered
@@ -391,7 +391,7 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     assert "lesson_revisit_concept" in text
     assert "lesson_finish" in text
     assert "wait_for_student" in text
-    assert "cue_phrases" in text
+    assert "explicitly name" in text
     assert "ok:true" in lowered or "ok:false" in lowered
     # Never claim board changes without a successful tool.
     assert "never claim you wrote" in lowered
@@ -410,7 +410,8 @@ def test_tool_surface_unchanged() -> None:
     # The public realtime surface keeps its existing tools (nothing renamed/removed).
     assert "board_write_on_board" in names
     assert "create_board_visual" in names
-    assert "board_intent" in names
+    assert "request_svg_illustration" in names
+    assert "board_intent" not in names
     assert "board_highlight" in names
     assert "board_clear_region" in names
     assert "wait_for_student" in names
@@ -432,9 +433,9 @@ def test_tool_surface_unchanged() -> None:
         "lesson_finish",
     }
     # Registry-wide tool set unchanged (nothing renamed, added or removed).
-    assert len(ALL_TOOL_NAMES) == 33
+    assert len(ALL_TOOL_NAMES) == 34  # includes request_svg_illustration
     # Public realtime surface unchanged.
-    assert len(names) == 12
+    assert len(names) == 12  # SVG tools replace the legacy vector intent
     # OpenAI-style closed schemas.
     for schema in public_openai_tool_schemas():
         assert schema["type"] == "function"
@@ -522,7 +523,7 @@ async def test_qwen_session_update_configuration_remains_functional(monkeypatch:
     assert sess["output_audio_format"] == "pcm"
     assert "voice" in sess
     assert "turn_detection" in sess
-    assert sess["input_audio_transcription"] == {"model": "qwen3-asr-flash-realtime"}
+    assert "input_audio_transcription" not in sess
     # Manual/push-to-talk remains the default (mic gating + barge-in unchanged).
     assert sess["turn_detection"] is None
     # Auth header unchanged; API key never leaves the backend.

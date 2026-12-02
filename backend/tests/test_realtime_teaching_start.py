@@ -126,7 +126,8 @@ async def test_initial_teaching_starts_for_fresh_lesson() -> None:
     prompt = qwen.prompt_texts[0]
     assert "Start the live lesson now" in prompt
     assert "Photosynthesis" in prompt
-    assert "lesson title as ONE short line" in prompt
+    assert "lesson title first as ONE short line" in prompt
+    assert "2-4 key terms" in prompt
     assert "board_write_on_board" in prompt
     assert "ONE short line per board_write_on_board call" in prompt
     assert socket.initial_teaching_started is True
@@ -497,6 +498,9 @@ async def test_board_intent_tool_call_persists_and_broadcasts_draw_plan(monkeypa
         lesson_id,
         {"call_id": "call_1", "name": "board_intent", "arguments": {"intent": "Draw lesson heading and a simple diagram", "focus": "new_content"}},
     )
+    # The tool is acknowledged immediately; illustration generation finishes in
+    # a background task before the board.event is broadcast.
+    await hub.drain_draw_tasks(socket)
 
     board_msgs = [m for m in ws.sent if m.get("type") == "board.event"]
     assert board_msgs, f"no board.event broadcast: {ws.sent}"

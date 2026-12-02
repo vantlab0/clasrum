@@ -20,6 +20,7 @@ import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
 import 'ai_audio_playback.dart';
+import 'push_to_talk.dart';
 
 /// Live classroom screen: immersive full-screen blackboard experience.
 class LiveScreen extends StatefulWidget {
@@ -62,7 +63,6 @@ class _LiveScreenState extends State<LiveScreen>
   bool _submittingTurn = false;
   DateTime? _speechStartedAt;
   DateTime? _lastVoiceAt;
-  int _capturedBytes = 0;
   Timer? _vadTimer;
   // Anti-self-listening: capture is suspended while tutor speaks / during the
   // post-playback echo-decay transition; frames during transition are dropped.
@@ -71,6 +71,8 @@ class _LiveScreenState extends State<LiveScreen>
   DateTime? _micResumeAt;
   int _consecutiveSpeechWindows = 0;
   bool _tutorPlayingLogged = false;
+  /// Portable push-to-talk guards: one commit per press, no stale audio.
+  final PushToTalkController _ptt = PushToTalkController();
   final List<double> _waveLevels = List<double>.filled(18, 0.08);
 
   bool _paused = false;
@@ -202,6 +204,7 @@ class _LiveScreenState extends State<LiveScreen>
     unawaited(_errSub?.cancel());
     unawaited(_msgSub?.cancel());
     _micContinuous = false;
+    _ptt.lock();
     unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
     unawaited(_disposeCamera());
     unawaited(_audioPlayback.reset(endState: AiPlaybackState.idle));
@@ -484,9 +487,9 @@ class _LiveScreenState extends State<LiveScreen>
         _markTeachingContentReceived();
         break;
       case RealtimeMessageType.audioDone:
-        _audioPlayback.markDone(
-          responseId: _responseIdFromPayload(message.payload),
-        );
+        final audioDoneResponseId = message.responseId;
+        debugPrint('[LiveScreen] audio.done response=$audioDoneResponseId');
+        _audioPlayback.markDone(responseId: audioDoneResponseId);
         break;
       case RealtimeMessageType.audioTruncated:
         unawaited(_audioPlayback.interrupt(
@@ -542,6 +545,7 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.sessionInterrupted:
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
         _micContinuous = false;
+        _ptt.lock();
         _micUnlockedForQuestion = false;
         _activeMicRequestId = null;
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
@@ -563,6 +567,10 @@ class _LiveScreenState extends State<LiveScreen>
     final requestId = body['request_id']?.toString();
     switch (type) {
       case 'drawing_requested':
+        final notice = body['message']?.toString();
+        if (notice != null && notice.isNotEmpty) {
+          debugPrint('[LiveScreen] $notice');
+        }
         final region = BoardRect.tryParse(body['region']);
         _boardController.notifyDrawingRequested(
           requestId: requestId,
@@ -670,17 +678,6 @@ class _LiveScreenState extends State<LiveScreen>
     _viewportController.resumeFollow();
   }
 
-  /// Student-initiated clear. The server persists the event and broadcasts it;
-  /// the normal board event path then recycles the visible viewport.
-  Future<void> _onClearBoard() async {
-    if (_connecting || _boardController.document.visibleElements.isEmpty) {
-      return;
-    }
-    await widget.client.requestBoardClear(
-      sequence: _boardController.appliedSequence,
-    );
-  }
-
   void _applyViewportFocus(Map<String, dynamic> payload) {
     final targetIds = <String>[];
     final rawTargetId = payload['target_id'];
@@ -773,9 +770,17 @@ class _LiveScreenState extends State<LiveScreen>
     unawaited(_enqueueAudioDelta(message));
   }
 
+  final Set<String> _loggedAudioResponseIds = <String>{};
+
   Future<void> _enqueueAudioDelta(RealtimeMessage message) async {
     final data = message.audioData;
     if (data == null || data.isEmpty) return;
+    final responseId = message.responseId;
+    if (responseId != null && _loggedAudioResponseIds.add(responseId)) {
+      debugPrint(
+        '[LiveScreen] audio.delta response=$responseId sequence=${message.audioSequence} bytes=${data.length}',
+      );
+    }
     try {
       if (!_paused) {
         // Ensure playback is enabled for incoming stream (safe to call repeatedly).
@@ -881,14 +886,32 @@ class _LiveScreenState extends State<LiveScreen>
       return;
     }
     if (_micPhase == _MicPhase.idle) {
-      await _startListening();
+      await _activateMic();
     }
+  }
+
+  /// Student pressed the mic: barge in immediately and open a fresh turn.
+  Future<void> _activateMic() async {
+    final activation = _ptt.activate();
+    if (activation == null) return;
+    _logMic('Push-to-talk pressed', extra: activation.requestId);
+    // Barge-in: stop tutor speech locally and cancel the server response,
+    // while keeping this answer window unlocked.
+    unawaited(_audioPlayback.interrupt(keepNewer: false));
+    unawaited(widget.client.interrupt(keepMicUnlocked: true));
+    // Clear any audio left over from the previous turn before transmitting.
+    unawaited(widget.client.audioStop(
+      submitted: false,
+      requestId: activation.requestId,
+    ));
+    await _startListening(turnGeneration: activation.generation);
   }
 
   Future<void> _cancelListening() async {
     if (_micPhase != _MicPhase.listening) return;
     // Clear the uncommitted audio, but keep the answer window unlocked so the
     // student can retry the same teacher question.
+    _ptt.cancelTurn();
     await _stopMic(discard: true, silent: true);
     if (!mounted) return;
     setState(() => _micPhase = _MicPhase.idle);
@@ -906,6 +929,8 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _micUnlockedForQuestion = true;
     _activeMicRequestId = requestId;
+    // Push-to-talk: unlock grants permission only; capture starts on tap.
+    _ptt.unlock(requestId);
     _logMic('Microphone unlocked', extra: reason);
     if (mounted) {
       setState(() {
@@ -916,10 +941,10 @@ class _LiveScreenState extends State<LiveScreen>
         }
       });
     }
-    await _startListening();
   }
 
   Future<void> _lockMicLocally() async {
+    _ptt.lock();
     _micUnlockedForQuestion = false;
     _activeMicRequestId = null;
     _micContinuous = false;
@@ -929,14 +954,17 @@ class _LiveScreenState extends State<LiveScreen>
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
-  Future<void> _startListening() async {
+  Future<void> _startListening({int? turnGeneration}) async {
     final requestId = _activeMicRequestId;
+    final generation = turnGeneration ?? _ptt.generation;
     if (_lessonId == null ||
         !_micUnlockedForQuestion ||
         requestId == null ||
         requestId.isEmpty ||
         _micPhase != _MicPhase.idle ||
-        _submittingTurn) {
+        _submittingTurn ||
+        !_ptt.isActive ||
+        !_ptt.isCurrent(generation)) {
       return;
     }
     if (_cameraActive || _cameraOpening) return;
@@ -961,6 +989,8 @@ class _LiveScreenState extends State<LiveScreen>
           _activeMicRequestId != requestId ||
           _micPhase != _MicPhase.idle ||
           _submittingTurn ||
+          !_ptt.isActive ||
+          !_ptt.isCurrent(generation) ||
           _isAiPlaybackActive) {
         return;
       }
@@ -975,7 +1005,6 @@ class _LiveScreenState extends State<LiveScreen>
         _micContinuous = true;
         _noiseFloorDb = -70.0;
         _speechDetected = false;
-        _capturedBytes = 0;
         _speechStartedAt = DateTime.now();
         _lastVoiceAt = null;
         _error = null;
@@ -1017,7 +1046,7 @@ class _LiveScreenState extends State<LiveScreen>
           if (resumeAt != null && DateTime.now().isBefore(resumeAt)) {
             return; // discard frames captured during transition
           }
-          _capturedBytes += chunk.length;
+          _ptt.registerBytes(chunk.length);
           widget.client.sendAudioFrame(Uint8List.fromList(chunk));
           _updateWaveformFromPcm(chunk);
         },
@@ -1076,7 +1105,7 @@ class _LiveScreenState extends State<LiveScreen>
         _evaluateVad(DateTime.now());
       });
     } catch (e, st) {
-      debugPrint('[LiveScreen] Microphone start failed: \$e\n\$st');
+      debugPrint('[LiveScreen] Microphone start failed: $e\n$st');
       _micContinuous = false;
       _micUnlockedForQuestion = false;
       _activeMicRequestId = null;
@@ -1085,14 +1114,14 @@ class _LiveScreenState extends State<LiveScreen>
       if (!mounted) return;
       setState(() {
         _micPhase = _MicPhase.idle;
-        _error = 'Microphone access failed: \$e';
+        _error = 'Microphone access failed: $e';
       });
     }
   }
 
   void _logMic(String event, {String? extra}) {
     // Diagnostic only: never logs audio or conversation content.
-    debugPrint('[mic] \$event' + (extra != null ? ' (\$extra)' : ''));
+    debugPrint('[mic] $event${extra != null ? ' ($extra)' : ''}');
   }
 
   void _onPlaybackChanged() {
@@ -1133,7 +1162,7 @@ class _LiveScreenState extends State<LiveScreen>
           await _recorder.stop();
         }
       } catch (e, st) {
-        debugPrint('[LiveScreen] Failed to suspend recorder: \$e\n\$st');
+        debugPrint('[LiveScreen] Failed to suspend recorder: $e\n$st');
       }
       _logMic('Microphone locked', extra: reason);
     } finally {
@@ -1196,23 +1225,26 @@ class _LiveScreenState extends State<LiveScreen>
 
   Future<void> _finishListening({bool manualStop = false}) async {
     if (_micPhase != _MicPhase.listening || _submittingTurn) return;
-    final minBytesForSubmit = manualStop ? 1600 : 3200; // 50ms manual, 100ms auto
-    final hasAudio = _capturedBytes >= minBytesForSubmit;
-    final shouldSubmit = hasAudio &&
-        (_speechDetected || manualStop || _capturedBytes >= 8000);
-    if (!shouldSubmit) {
-      // Clear silence/noise from the buffer, but keep the teacher's question
-      // open so the student can still answer.
+    // Portable guard: exactly one commit per press, no empty submissions and
+    // no overlapping answers.
+    final action = _ptt.release(manual: manualStop);
+    if (action == PttReleaseAction.none) return;
+    if (action == PttReleaseAction.discard) {
+      _ptt.cancelTurn();
+      _logMic('Empty press discarded');
       await _stopMic(discard: true, silent: true);
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
       return;
     }
     _submittingTurn = true;
+    _ptt.markCommitted();
+    _logMic('Push-to-talk released, committing audio');
     if (mounted) {
       setState(() => _micPhase = _MicPhase.submitting);
     }
     try {
       await _stopMic(discard: false, silent: true);
+      _ptt.complete();
       _micUnlockedForQuestion = false;
       _activeMicRequestId = null;
       if (mounted) {
@@ -1261,13 +1293,11 @@ class _LiveScreenState extends State<LiveScreen>
           _micPhase = _MicPhase.idle;
         }
         _speechDetected = false;
-        _capturedBytes = 0;
         _speechStartedAt = null;
         _lastVoiceAt = null;
       });
     } else {
       _speechDetected = false;
-      _capturedBytes = 0;
       _speechStartedAt = null;
       _lastVoiceAt = null;
       if (mounted && discard && _micPhase == _MicPhase.listening) {
@@ -1548,7 +1578,6 @@ class _LiveScreenState extends State<LiveScreen>
                   onMicPressed: _onMicPressed,
                   onMicCancel: _cancelListening,
                   onCameraPressed: _openCamera,
-                  onClearPressed: _onClearBoard,
                   pulse: _pulseController,
                   waveLevels: _waveLevels,
                 ),
@@ -1690,7 +1719,6 @@ class _BottomControls extends StatelessWidget {
     required this.onMicPressed,
     required this.onMicCancel,
     required this.onCameraPressed,
-    required this.onClearPressed,
     required this.pulse,
     required this.waveLevels,
   });
@@ -1703,7 +1731,6 @@ class _BottomControls extends StatelessWidget {
   final VoidCallback onMicPressed;
   final VoidCallback onMicCancel;
   final VoidCallback onCameraPressed;
-  final VoidCallback onClearPressed;
   final Animation<double> pulse;
   final List<double> waveLevels;
 
@@ -1744,18 +1771,6 @@ class _BottomControls extends StatelessWidget {
           borderColor: AppColors.border.withValues(alpha: 0.55),
           child: const PwonyIcon(
             PwonyIconKind.camera,
-            size: 20,
-            color: AppColors.white,
-          ),
-        ),
-        const SizedBox(width: 12),
-        _CircleControl(
-          tooltip: 'Clear board',
-          onPressed: micPhase == _MicPhase.listening ? null : onClearPressed,
-          background: AppColors.surface.withValues(alpha: 0.45),
-          borderColor: AppColors.border.withValues(alpha: 0.55),
-          child: const PwonyIcon(
-            PwonyIconKind.delete,
             size: 20,
             color: AppColors.white,
           ),

@@ -11,7 +11,7 @@ import 'core/widgets/pwony_icons.dart';
 import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
-import 'features/notes/notes_screen.dart';
+import 'features/mingpt/mingpt_chat_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/test_yourself/test_yourself_screen.dart';
 import 'features/videos/videos_screen.dart';
@@ -105,11 +105,10 @@ class _AppShellState extends State<AppShell> {
 
   Future<void> _showNotesSheet() {
     return _showSheet(
-      title: 'Notes',
-      builder: (_) => NotesScreen(
+      title: 'MinGPT',
+      builder: (_) => MinGptChatScreen(
         config: widget.config,
         storage: widget.storage,
-        onContinueLesson: _openLive,
       ),
     );
   }
@@ -211,7 +210,7 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
     this.onMenuOpened,
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
-      LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
+      LiquidNavItem(label: 'MinGPT', icon: PwonyIconKind.notes),
       LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
   });

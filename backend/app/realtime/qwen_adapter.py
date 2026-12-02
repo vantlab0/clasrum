@@ -90,10 +90,15 @@ class QwenRealtimeSession:
 
         self._reader_task = asyncio.create_task(self._read_loop())
 
-        # Manual mode is the default. The hub unlocks the microphone only after
-        # an explicit answer-requiring question, then commits the audio itself.
-        turn_detection = build_turn_detection(
-            settings.qwen_turn_detection, settings.qwen_vad_silence_ms
+        # Official Alibaba Realtime manual mode: turn_detection must be null.
+        # The client commits audio and creates the response explicitly; no VAD
+        # may start a student turn. See omni-realtime-interaction-process docs.
+        configured = str(getattr(settings, "qwen_turn_detection", "manual") or "manual")
+        turn_detection: dict[str, Any] | None = None  # manual mode, always
+        logger.warning(
+            "manual turn detection configured (configured=%s, wire=null); "
+            "student turns require commit + response.create",
+            configured,
         )
         try:
             await self._send(
@@ -106,9 +111,6 @@ class QwenRealtimeSession:
                         "input_audio_format": "pcm",
                         "output_audio_format": "pcm",
                         "turn_detection": turn_detection,
-                        "input_audio_transcription": {
-                            "model": "qwen3-asr-flash-realtime",
-                        },
                         "tools": tools,
                     },
                 }
@@ -127,6 +129,12 @@ class QwenRealtimeSession:
                     raise ConnectionError("Qwen WebSocket closed before session.updated")
                 etype = event.get("type")
                 if etype == "session.updated":
+                    logger.warning(
+                        "manual turn detection acknowledged by Qwen (session.updated); "
+                        "turn_detection=null, model=%s voice=%s",
+                        MODEL,
+                        VOICE,
+                    )
                     return
                 if etype == "error":
                     err = event.get("error") if isinstance(event.get("error"), dict) else {}

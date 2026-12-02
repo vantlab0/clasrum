@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -42,12 +43,14 @@ from app.board.drawing_protocol import (
     MAX_POINTS,
     MAX_STAGES,
     MAX_TEXT_LENGTH,
+    MIN_DURATION_MS,
     parse_drawing_plan,
     plan_element_bounds,
     plan_total_duration_ms,
 )
 from app.board.registry import ToolRegistry
-from app.board.service import BoardService, active_elements
+from app.board.service import EVENT_SVG_ILLUSTRATION, BoardService, active_elements
+from app.board.svg_sanitizer import sanitize_svg
 from app.config import get_settings
 from app.db.models import Lesson, LessonBoardEvent, LessonCheckpoint, LessonPlan, LessonTranscriptEntry
 from app.realtime.transcript_triggers import (
@@ -66,14 +69,10 @@ MODEL_TIMEOUT_SECONDS = 90.0
 #: Validation-failure retries per intent (bounded: never loops on bad output).
 MAX_VALIDATION_RETRIES = 1
 
-# Progressive illustration rendering. The drawing director produces a first
-# valid batch, it is validated + persisted + published immediately, then the
-# next batch is generated; never one complete plan split afterward. Batches are
-# published as soon as ready so the board begins drawing before the full
-# illustration is complete, without blocking the realtime teaching event loop.
-DRAWING_BATCH_SIZE = 5
-# Safety bound on incremental model calls per illustration (anti-loop).
-MAX_DRAWING_BATCHES = 12
+# One complete illustration per request: the director produces the whole plan
+# in a single response. Generation runs in a background task owned by the realtime
+# hub, so it never delays the tutor's speech. There are no incremental batches
+# and no staged reveals.
 # Reserved region size (normalized) chosen before generation so the board can
 # reserve space + show the waiting pen immediately.
 RESERVED_DRAWING_WIDTH = 0.52
@@ -121,20 +120,21 @@ def duplicate_plan_result(document: Mapping[str, Any] | None, intent: Any) -> di
 _KNINDS_LINE = "line | polyline | polygon | rectangle | ellipse | arc | quad_bezier | cubic_bezier | path | text | arrow"
 
 _SYSTEM_PROMPT = (
-    "You are the Generative Drawing Engine of a live tutoring blackboard. "
-    "You invent original educational illustrations from scratch for whatever "
-    "concept the tutor is explaining. There are no templates: decide yourself "
-    "which structures the concept needs, how they connect, their proportions, "
-    "positions, strokes, shading and labels, and express everything as "
-    "structured vector drawing instructions.\n"
+    "You are the Generative Illustration Engine of a live tutoring blackboard. "
+    "You invent ONE complete, detailed educational illustration for the exact "
+    "concept being taught. There are no templates and no predefined diagram "
+    "library: decide yourself which structures the concept needs, how they "
+    "relate, their proportions, positions, strokes, shading, labels and "
+    "annotations, and express everything as structured vector drawing "
+    "instructions.\n"
     "Output STRICT JSON only (no markdown fences, no commentary) with keys: "
-    "protocol, version, title, elements, stages.\n"
-    f"- elements: 8..18 objects (keep the plan compact). Each has: id (short unique slug), "
-    f"kind ({_KNINDS_LINE}), geometry (object per kind), optional style "
+    "protocol, version, title, elements. Return the WHOLE illustration in one "
+    "response - never batches, never partial plans.\n"
+    f"- elements: 12..30 objects. Each has: id (short unique slug), kind "
+    f"({_KNINDS_LINE}), geometry (object per kind), optional style "
     "{stroke_color, stroke_width (0.2..4), stroke_opacity, fill_color, "
     "fill_opacity, line_cap, line_join, dash[]}, layer (0..5, back to front), "
-    "stage (1..12), duration_ms (60..6000, how long the stroke takes to draw), "
-    "delay_ms (0..4000, pause before this stroke).\n"
+    "and optional animation.\n"
     "Geometry per kind: line/arrow {start:{x,y}, end:{x,y}[, curve:-1..1]}; "
     "polyline/polygon {points:[{x,y}...], closed:bool, smooth:bool}; rectangle "
     "{position:{x,y}, size:{w,h}, corner_radius?}; ellipse {center:{x,y}, rx, ry}; "
@@ -142,40 +142,46 @@ _SYSTEM_PROMPT = (
     "control, end}; cubic_bezier {start, c1, c2, end}; path {segments:[{op:move|"
     "line|quad|cubic|arc|close, point/control/c1/c2/center/rx/ry/start_angle/"
     "sweep_angle...}]}; text {text, position:{x,y}, align, font_scale?}.\n"
-    f"- stages: 3..6 objects {{stage, description, element_ids, "
-    "pause_ms}} describing the progressive reveal sequence (outline first, "
-    "then internal structures, then details/shading, then labels). "
-    "Write each description as 'Cue: <2-6 words the tutor will say> — "
-    "<what this stage reveals>'. Stage 1 has no cue; later stages do.\n"
-    "- triggers: one object per stage after stage 1: {phrase, target: "
-    "'stage_<n>', action: 'reveal', cooldown_ms: 60000, max_fires: 1}. "
-    "The phrase must be exactly the stage's cue words. This makes each part "
-    "appear when the tutor says its cue, not all at once.\n"
-    "- Timing: each stroke takes 900..2600ms; stage pauses are 900..2200ms. "
-    "Never use tiny durations. Draw accurately: real proportions, labels of "
-    "1-4 words placed next to the feature they name, and leader lines when a "
-    "label would overlap the drawing. Anatomy must match the named structure; "
-    "no decorative or invented parts.\n"
+    "- animation: OPTIONAL object {kind: 'flow'|'translate'|'rotate'|'pulse', "
+    "amplitude: 0.05..0.35, period_ms: 1200..8000, phase_ms: 0..8000}. Use it "
+    "only for a component whose meaning genuinely benefits: a moving arrow "
+    "showing direction or signal flow ('flow'), a slowly rotating part, a "
+    "gently translating component, or a soft pulse emphasising a key element. "
+    "Most elements need no animation at all. Never use animation to hide or "
+    "delay information: every element is visible and complete immediately.\n"
+    "- No stages, no cues, no reveal triggers, no sequential appearance. Every "
+    "element is drawn at once and remains visible; do not use 'stage' or "
+    "'duration_ms' to stagger a reveal. Use layers only for correct occlusion "
+    "(background first, annotations last).\n"
+    "- Accuracy: real proportions and relationships; include labelled arrows "
+    "for direction and causality, leader lines for crowded labels, annotations "
+    "for quantities and short equations written as plain text (for example "
+    "'F = ma', 'E = mc^2', 'a^2 + b^2 = c^2'). Anatomy must match the named "
+    "structure; no decorative or invented parts.\n"
     "Use ONLY the element kinds listed above. NEVER use kind 'circle'; draw a "
     "circle as an ellipse with rx == ry. Every style.stroke_width must be a "
     "number between 0.2 and 4.0; never use 0 or values below 0.2.\n"
     "All coordinates are normalized to the available board region given in the "
-    "context (region rect). Use organic paths, quadratic/cubic curves, arcs and "
-    "irregular outlines for biological/organic structures; use hatching as "
-    "several short parallel path strokes for shading; keep fills translucent "
+    "context (region rect). Keep a generous inner margin so nothing is clipped "
+    "on a phone. Use organic paths, quadratic/cubic curves, arcs and irregular "
+    "outlines for biological/organic structures; use hatching as several short "
+    "parallel path strokes for shading; keep fills translucent "
     "(opacity <= 0.35) but visibly colourful. Use BRIGHT illustration colours "
     "ONLY: cyan #00D9FF, blue #2979FF, violet #B388FF, coral #FF5252, "
     "yellow #FFD740, lime #76FF03, orange #FF9100, pink #FF80AB, teal #1DE9B6. "
     "Never use black, near-black, gray, charcoal, dark blue/green or off-white "
-    "for any illustration (the board is black). Use at least two complementary "
-    "roles per illustration and give labels a bright colour distinct from the "
-    "shape they name. Any other colour is sanitized to this palette. "
-    "Every kind=text label must be ONE short line (1-8 words, no "
-    "newlines, no full sentences); never put a paragraph in a text element.\n"
-    "Rules: draw something original that matches the requested concept; do not "
-    "copy generic placeholder diagrams; every stage must build on the previous "
-    "one; elements must be listed in drawing order; no executable code, no SVG, "
-    "no HTML."
+    "for any illustration (the board is black). Use at least two clearly "
+    "distinguishable complementary roles per illustration and give labels a "
+    "bright colour distinct from the shape they name. Any other colour is "
+    "sanitized to this palette. Every kind=text element must be ONE short line "
+    "(1-8 words, no newlines, no full sentences): a precise label, annotation "
+    "or short equation. Place labels next to the feature they name.\n"
+    "Avoid overcrowding: prefer a clear, well-spaced illustration over cramming "
+    "in every detail. Text must stay large enough to read on a narrow phone "
+    "screen; use font_scale >= 1 for important labels and never overlap text "
+    "with dense strokes. Rules: draw something original that matches the "
+    "requested concept; do not copy generic placeholder diagrams; order "
+    "elements back-to-front by layer; no executable code, no SVG, no HTML."
 )
 
 _PLAN_SCHEMA_HINT = {
@@ -198,28 +204,11 @@ _PLAN_SCHEMA_HINT = {
                 "dash": [],
             },
             "layer": 0,
-            "stage": 1,
-            "duration_ms": 1400,
-            "delay_ms": 0,
+            "animation": {"kind": "flow", "amplitude": 0.15, "period_ms": 2400, "phase_ms": 0}
         }
     ],
-    "stages": [
-        {
-            "stage": 1,
-            "description": "Cue: <spoken words> — what this stage draws",
-            "element_ids": ["unique_element_id"],
-            "pause_ms": 1400,
-        }
-    ],
-    "triggers": [
-        {
-            "phrase": "<exact cue words from the next stage>",
-            "target": "stage_2",
-            "action": "reveal",
-            "cooldown_ms": 60000,
-            "max_fires": 1,
-        }
-    ],
+    "complete": True,
+    "note": "One complete illustration in one response; all elements visible immediately."
 }
 
 
@@ -244,6 +233,24 @@ class IntentContext:
     intent: str
     focus: str
     region_hint: str | None
+
+
+@dataclass(frozen=True)
+class VisualReservation:
+    """Fast, validated reservation produced before text-model generation.
+
+    The realtime hub sends an immediate acknowledgement for the drawing tool
+    and then runs generation in the background from this reservation.
+    """
+
+    request_id: str
+    intent: str
+    context: IntentContext
+    region: tuple[float, float, float, float]
+    context_payload: dict[str, Any]
+    source: str
+    animate: bool
+    format: str = "vector"
 
 
 def _clean_text(value: Any, limit: int = 400) -> str:
@@ -526,6 +533,121 @@ async def call_board_director(context: IntentContext) -> dict[str, Any]:
         raise last_exc
     raise IntentHandlingError("Board director failed", code="qwen_unavailable", retryable=True)
 
+
+
+_SVG_SYSTEM_PROMPT = (
+    "You are the Illustration Artist for a live tutoring blackboard. "
+    "You create ONE complete, highly detailed, scientifically accurate SVG "
+    "illustration for the exact teaching brief. There are no templates and no "
+    "generic box-and-arrow chains: invent the real structures, proportions, "
+    "perspective and relationships described in the brief. Make it feel like a "
+    "realistic educational plate: organic curves, cross-section detail, "
+    "shading, texture hints and accurate anatomy where relevant.\n"
+    "Output STRICT JSON only (no markdown fences, no commentary) with exactly "
+    "one key: \"svg\" (a string containing one COMPLETE SVG document). Do not "
+    "write board text, keywords or explanations: the realtime teacher writes "
+    "key terms itself while speaking.\n"
+    "SVG rules: the document must begin with <svg and end with </svg>; use "
+    "xmlns=\"http://www.w3.org/2000/svg\" and viewBox=\"0 0 800 500\"; all "
+    "attributes use double quotes; escape bare ampersands as &amp;. Allowed "
+    "elements only: g, rect, circle, ellipse, line, polyline, polygon, path, "
+    "text, tspan, defs, marker, linearGradient, radialGradient, stop, title, desc. "
+    "Never use script, foreignObject, image, external URLs, event handlers or "
+    "CSS url() references. Transparent background.\n"
+    "Visual quality: use vibrant, high-contrast strokes and translucent but "
+    "visible fills (cyan #00D9FF, blue #2979FF, violet #B388FF, coral #FF5252, "
+    "yellow #FFD740, lime #76FF03, orange #FF9100, pink #FF80AB, teal #1DE9B6); "
+    "no black, grey or off-white ink because the board is black. Draw arrows "
+    "with marker heads for direction, causality and flow. Include accurate "
+    "short equations as plain text where they govern the concept.\n"
+    "LABELS ARE CRITICAL: every label must be a real term from the lesson, "
+    "1..6 words, with font-size >= 18px. Place each label in a clear empty "
+    "margin or badge beside the feature it names, never on top of another "
+    "label or dense strokes. Use leader lines from label to feature when the "
+    "feature is crowded. Reserve generous spacing: do not overlap labels, "
+    "shapes or equations. Keep the illustration compact enough to avoid output "
+    "truncation while staying detailed and readable on a phone.\n"
+    "If you are given validation_feedback, it means your previous SVG was "
+    "rejected. Correct exactly those errors and return a new, complete, valid "
+    "SVG document; do not explain the correction."
+)
+
+
+async def call_svg_director(
+    context: IntentContext, brief: str, *, feedback: str = ""
+) -> dict[str, Any]:
+    """Ask the text model for one sanitized-ready SVG document."""
+    settings = get_settings()
+    api_key = settings.effective_board_director_api_key
+    if not api_key:
+        raise IntentHandlingError(
+            "Illustration model is not configured", code="qwen_unavailable", retryable=False
+        )
+    region_rect = layout.REGION_RECTS.get(str(context.region_hint or "full"), layout.REGION_RECTS["full"])
+    user_payload = {
+        "lesson_context": {
+            "topic": context.lesson_state.get("topic"),
+            "subject": context.lesson_state.get("subject"),
+            "current_concept": context.lesson_state.get("current_concept")
+            or context.lesson_state.get("current_concept_title"),
+            "concept_list": context.lesson_state.get("concepts"),
+        },
+        "recent_transcript": context.transcript,
+        "current_board_content": context.board_summary,
+        "visual_brief": brief,
+        "available_region": {
+            "x": region_rect[0], "y": region_rect[1],
+            "w": region_rect[2], "h": region_rect[3],
+        },
+        "canvas": {"viewBox": "0 0 800 500"},
+    }
+    if feedback:
+        user_payload["validation_feedback"] = feedback[:800]
+        user_payload["instruction"] = (
+            "Your previous SVG was rejected by the validator. Correct exactly "
+            "these errors and return ONE complete, valid SVG document: "
+            + feedback[:400]
+        )
+    body = {
+        "model": settings.board_director_model,
+        "temperature": 0.15,
+        "messages": [
+            {"role": "system", "content": _SVG_SYSTEM_PROMPT},
+            {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+        ],
+        "response_format": {"type": "json_object"},
+        "enable_thinking": False,
+        "max_tokens": 4000,
+    }
+    timeout = min(float(settings.board_director_timeout_seconds), MODEL_TIMEOUT_SECONDS)
+    url = settings.board_director_base_url.rstrip("/") + "/chat/completions"
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                url,
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json=body,
+            )
+        if response.status_code == 429:
+            raise IntentHandlingError("Illustration model is rate limited", code="qwen_rate_limited", retryable=True)
+        if response.status_code >= 500:
+            raise IntentHandlingError(
+                f"Illustration model returned HTTP {response.status_code}",
+                code="qwen_unavailable", retryable=True,
+            )
+        response.raise_for_status()
+        data = response.json()
+        content = data["choices"][0]["message"]["content"]
+        payload = _extract_json(content if isinstance(content, str) else json.dumps(content))
+    except IntentHandlingError:
+        raise
+    except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        raise IntentHandlingError(
+            f"Illustration model request failed: {exc}", code="qwen_unavailable", retryable=True
+        ) from exc
+    if not isinstance(payload, dict):
+        raise IntentHandlingError("Illustration model returned invalid JSON", retryable=True)
+    return payload
 
 
 
@@ -889,12 +1011,27 @@ def _repair_element(raw: Any, index: int) -> dict[str, Any] | None:
 
     stage = int(_clamp(element.get("stage"), 1, 12, 1) or 1)
     layer = int(_clamp(element.get("layer"), 0, 5, 1) or 0)
-    # Deliberately slower than a chalk scribble: the drawing must stay in step
-    # with spoken explanation instead of completing before the tutor mentions it.
     duration = int(_clamp(element.get("duration_ms"), 600, 6000, 1400) or 1400)
     delay = int(_clamp(element.get("delay_ms"), 0, 3000, 0) or 0)
 
-    return {
+    # Optional subtle motion. It never controls visibility: the element is
+    # already complete on screen, animation only adds a quiet accent.
+    animation: dict[str, Any] | None = None
+    raw_animation = element.get("animation")
+    if isinstance(raw_animation, dict):
+        motion = str(raw_animation.get("kind") or "").strip().lower()
+        if motion in {"flow", "translate", "rotate", "pulse"}:
+            amplitude = _clamp(raw_animation.get("amplitude"), 0.05, 0.35, 0.15)
+            period = int(_clamp(raw_animation.get("period_ms"), 1200, 8000, 2400) or 2400)
+            phase = int(_clamp(raw_animation.get("phase_ms"), 0, 8000, 0) or 0)
+            animation = {
+                "kind": motion,
+                "amplitude": amplitude if amplitude is not None else 0.15,
+                "period_ms": period,
+                "phase_ms": phase,
+            }
+
+    repaired_element: dict[str, Any] = {
         "id": clean_id,
         "kind": kind,
         "geometry": geometry,
@@ -904,6 +1041,9 @@ def _repair_element(raw: Any, index: int) -> dict[str, Any] | None:
         "duration_ms": duration,
         "delay_ms": delay,
     }
+    if animation is not None:
+        repaired_element["animation"] = animation
+    return repaired_element
 
 
 def _repair_drawing_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
@@ -960,7 +1100,7 @@ def _repair_drawing_plan(plan: Mapping[str, Any]) -> dict[str, Any]:
     stages: list[dict[str, Any]] = []
     for stage_num in sorted(by_stage):
         original = original_stages.get(stage_num, {})
-        description = str(original.get("description") or "")[:240]
+        description = str(original.get("description") or "").strip()[:240] or f"Stage {stage_num}"
         pause = int(_clamp(original.get("pause_ms"), 900, 3000, 1400) or 1400)
         stages.append(
             {
@@ -1239,7 +1379,7 @@ class BoardIntentHandler:
                 raise IntentHandlingError(str(exc), code=exc.code, retryable=True) from None
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
 
-        result = await self._emit_progressive_plan(
+        result = await self.emit_complete_plan(
             db,
             lesson_id,
             IntentContext(
@@ -1274,7 +1414,7 @@ class BoardIntentHandler:
         )
         return result
 
-    async def _emit_progressive_plan(
+    async def emit_complete_plan(
         self,
         db: AsyncSession,
         lesson_id: str,
@@ -1284,27 +1424,23 @@ class BoardIntentHandler:
         animate: bool,
         region: tuple[float, float, float, float],
         context_payload: dict[str, Any],
+        is_stale: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """Genuinely incremental drawing: generate a first valid batch, publish
-        it immediately, then generate/validate/publish subsequent batches.
+        """Generate ONE complete illustration and publish one ``draw_plan`` event.
 
-        Never waits for the full illustration; never splits a complete plan
-        after the fact. Committed batches stay visible if a later batch fails.
-        Cancellation/failure emit a transient signal and leave committed
-        batches intact. Never blocks the realtime teaching event loop (callers
-        run this as a managed task; ``asyncio.sleep(0)`` yields between
-        batches; model + persistence awaits are async).
+        The text model is asked for the whole plan in a single response: no
+        batches, no staged reveals, no cue phrases. Callers run this in a
+        background task so the realtime teacher can keep speaking while the
+        text model works. ``is_stale`` is consulted before every write so a
+        late result from a superseded turn/lease can never draw on the board.
         """
-        request_key = _intent_key(context.intent)[:16] or "drawing"
-        request_id = f"draw_{request_key}"
+        request_id = f"draw_{_intent_key(context.intent)[:16] or 'drawing'}"
         region_payload = {
             "x": region[0],
             "y": region[1],
             "w": region[2],
             "h": region[3],
         }
-
-        # 1-3. Drawing request begins -> reserve region -> (client starts pen).
         await self._board.publish_transient(
             lesson_id,
             EVENT_DRAWING_REQUESTED,
@@ -1316,261 +1452,215 @@ class BoardIntentHandler:
             },
         )
 
-        emitted_ids: set[str] = set()
-        emitted_ids_ordered: list[str] = []
-        published_stages: dict[int, dict[str, Any]] = {}
-        element_total = 0
-        total_duration_ms = 0
-        batch_index = 0
-        record = None
-        title = "Lesson illustration"
-        structure: dict[str, Any] = {}
-        pending_triggers: list[dict[str, Any]] = []
-        plan_complete = False
+        plan_payload, error = await self._generate_plan(context)
+        if error is not None:
+            await self._emit_drawing_failed(
+                lesson_id, request_id, None, message=error.message
+            )
+            raise error
+        if is_stale is not None and is_stale():
+            await self._emit_drawing_cancelled(lesson_id, request_id, None)
+            raise IntentHandlingError(
+                "drawing request was superseded", code="stale_drawing", retryable=False
+            )
 
-        try:
-            while not plan_complete and batch_index < MAX_DRAWING_BATCHES:
-                batch_index += 1
-                batch_size = DRAWING_BATCH_SIZE
-                # 4. Drawing director generates the next valid batch.
-                batch = await self._generate_batch(
-                    context,
-                    batch_index=batch_index,
-                    batch_size=batch_size,
-                    already_emitted_ids=list(emitted_ids_ordered),
-                    already_emitted_stages=sorted(published_stages.values(), key=lambda s: int(s.get("stage", 0))),
-                    reserved_region=region_payload,
-                )
-                new_elements = batch["elements"]
-                # Preserve stable ids + ordering; never publish duplicate
-                # batches or duplicate element ids across batches.
-                fresh: list[dict[str, Any]] = []
-                seen_local: set[str] = set()
-                for element in new_elements:
-                    element_id = str(element.get("id") or "")
-                    if not element_id or element_id in emitted_ids or element_id in seen_local:
-                        continue
-                    seen_local.add(element_id)
-                    fresh.append(element)
-
-                # Skip a no-op batch but still honour an explicit completion.
-                if not fresh and not batch["done"] and batch_index < MAX_DRAWING_BATCHES:
-                    if batch_index >= MAX_DRAWING_BATCHES - 1:
-                        break
-                    await asyncio.sleep(0)
-                    continue
-
-                if batch_index == 1:
-                    title = batch.get("title") or title
-                    structure = {
-                        k: v
-                        for k, v in batch.items()
-                        if k not in ("elements", "stages", "triggers", "done", "title")
-                    }
-                    # Always declare the reserved region for placement parity.
-                    structure.setdefault("region", region_payload)
-
-                # Merge stage relationships; stages reference only emitted ids.
-                for stage in batch.get("stages") or []:
-                    try:
-                        stage_num = int(stage.get("stage"))
-                    except (TypeError, ValueError):
-                        continue
-                    merged = dict(published_stages.get(stage_num, {}))
-                    merged.update(stage)
-                    known = emitted_ids | seen_local
-                    old_ids = merged.get("element_ids") if isinstance(merged.get("element_ids"), list) else []
-                    ids = [str(i) for i in old_ids if str(i) in known]
-                    for element in fresh:
-                        if int(element.get("stage", 1)) == stage_num and element["id"] not in ids:
-                            ids.append(element["id"])
-                    if ids:
-                        merged["element_ids"] = ids
-                    published_stages[stage_num] = merged
-
-                for element in fresh:
-                    emitted_ids.add(element["id"])
-                    emitted_ids_ordered.append(element["id"])
-                    try:
-                        total_duration_ms += int(element.get("duration_ms", 0)) + int(element.get("delay_ms", 0))
-                    except (TypeError, ValueError):
-                        pass
-                element_total += len(fresh)
-
-                for trigger in batch.get("triggers") or []:
-                    if isinstance(trigger, dict):
-                        pending_triggers.append(trigger)
-
-                plan_complete = bool(batch["done"]) or not fresh
-
-                batch_id = f"{request_id}_batch_{batch_index}"
-                ordered_stages = [published_stages[k] for k in sorted(published_stages)]
-                event_id = f"{batch_id}_event"
-
-                if batch_index == 1 and record is None and not fresh:
-                    raise IntentHandlingError(
-                        "first drawing batch must contain at least one valid element",
-                        code="invalid_arguments",
-                        retryable=True,
-                    )
-
-                if batch_index == 1 and record is None:
-                    # First valid batch -> create the illustration immediately.
-                    first_payload = {
-                        **structure,
-                        "protocol": "clasrum.drawing",
-                        "version": 1,
-                        "title": title,
-                        "elements": fresh,
-                        "stages": ordered_stages,
-                        "triggers": _filter_triggers(pending_triggers, emitted_ids),
-                        "context": context_payload,
-                        "complete": plan_complete,
-                        "batch_id": batch_id,
-                        "batch_index": batch_index,
-                        "request_id": request_id,
-                    }
-                    record = await self._board.append_event(
-                        db,
-                        lesson_id,
-                        "draw_plan",
-                        first_payload,
-                        source=source,
-                        animate=animate,
-                        event_id=event_id,
-                    )
-                else:
-                    # 8-9. Continue extending the SAME illustration progressively.
-                    extend_payload = {
-                        "elements": fresh,
-                        "stages": [published_stages[k] for k in sorted(published_stages)],
-                        "triggers": _filter_triggers(pending_triggers, emitted_ids),
-                        "complete": plan_complete,
-                        "batch_id": batch_id,
-                        "batch_index": batch_index,
-                        "request_id": request_id,
-                    }
-                    try:
-                        await self._board.append_event(
-                            db,
-                            lesson_id,
-                            "extend_draw_plan",
-                            extend_payload,
-                            element_id=record.element_id,
-                            source=source,
-                            animate=animate,
-                            event_id=event_id,
-                        )
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception as exc:  # partial failure: committed batches stay
-                        logger.warning(
-                            "progressive batch %d failed lesson=%s: %s",
-                            batch_index,
-                            lesson_id,
-                            exc,
-                        )
-                        plan_complete = True
-                        await self._emit_drawing_failed(
-                            lesson_id, request_id, record, message="a later drawing batch failed"
-                        )
-                        break
-
-                # 10. Completion is marked on the final batch itself
-                # (complete=true); no extra event, no duplicate batch.
-
-                # Never starve the realtime loop while the director works.
-                await asyncio.sleep(0)
-        except asyncio.CancelledError:
-            # Cancelled drawing request: remove the indicator; committed
-            # batches remain visible. Best-effort signal; re-raise.
-            await self._emit_drawing_cancelled(lesson_id, request_id, record)
-            raise
-        except Exception as exc:
-            logger.warning("progressive drawing failed lesson=%s: %s", lesson_id, exc)
-            await self._emit_drawing_failed(lesson_id, request_id, record, message="drawing generation failed")
-            raise
-
-        if record is None:
-            await self._emit_drawing_failed(lesson_id, request_id, None, message="no valid drawing batch")
-            raise IntentHandlingError("no valid drawing batch could be generated", code="invalid_arguments", retryable=True)
-
-        element_id = record.element_id
-        id_map = {element_id_value: element_id for element_id_value in emitted_ids_ordered}
-        registered_triggers = await self._register_triggers(
-            db, lesson_id, {"triggers": pending_triggers, "stages": [published_stages[k] for k in sorted(published_stages)]}, id_map, element_id,
+        # One complete illustration: every element visible immediately.
+        # Reveal cues are meaningless without stages; keep genuine highlight
+        # triggers (pulse/underline/...) so meaningful parts can be accentuated.
+        accepted_triggers = [
+            dict(trigger)
+            for trigger in (plan_payload.get("triggers") or [])
+            if isinstance(trigger, dict)
+            and str(trigger.get("action") or "").strip().lower() != "reveal"
+        ]
+        complete = dict(plan_payload)
+        complete.pop("stages", None)
+        complete.pop("triggers", None)
+        elements = complete.get("elements")
+        if isinstance(elements, list):
+            for element in elements:
+                if isinstance(element, dict):
+                    element["stage"] = 1
+                    element["duration_ms"] = MIN_DURATION_MS
+                    element["delay_ms"] = 0
+        complete.update(
+            {
+                "protocol": "clasrum.drawing",
+                "version": 1,
+                "title": plan_payload.get("title") or "Lesson illustration",
+                "context": context_payload,
+                "region": region_payload,
+                "request_id": request_id,
+                "complete": True,
+            }
         )
+        fitted = fit_plan_to_region(complete, region)
 
+        async with layout.board_layout_lock(lesson_id):
+            if is_stale is not None and is_stale():
+                await self._emit_drawing_cancelled(lesson_id, request_id, None)
+                raise IntentHandlingError(
+                    "drawing request was superseded", code="stale_drawing", retryable=False
+                )
+            try:
+                document = await self._board.reconstruct_document(db, lesson_id)
+            except Exception:
+                document = {"elements": [], "last_sequence": 0}
+            duplicate = duplicate_plan_result(document, context.intent)
+            if duplicate is not None:
+                return duplicate
+            record = await self._board.append_event(
+                db,
+                lesson_id,
+                "draw_plan",
+                fitted,
+                source=source,
+                # The illustration is complete on arrival: no chalk-writing or
+                # staged reveal animation on the client.
+                animate=False,
+                event_id=f"{request_id}_event",
+            )
+
+        id_map = {
+            str(element.get("id")): record.element_id
+            for element in (fitted.get("elements") or [])
+            if isinstance(element, dict) and element.get("id")
+        }
+        registered_triggers = await self._register_triggers(
+            db,
+            lesson_id,
+            {"triggers": accepted_triggers, "stages": []},
+            id_map,
+            record.element_id,
+        )
+        logger.info(
+            "complete drawing published lesson=%s request=%s elements=%d",
+            lesson_id,
+            request_id,
+            len(fitted.get("elements") or []),
+        )
         return {
             "ok": True,
             "intent": context.intent,
             "event_id": record.event_id,
             "sequence": record.sequence,
-            "element_id": element_id,
+            "element_id": record.element_id,
             "plan": {
-                "title": title,
-                "element_count": element_total,
-                "stage_count": len(published_stages),
-                "duration_ms": total_duration_ms,
-                "batch_count": batch_index,
+                "title": complete.get("title"),
+                "element_count": len(fitted.get("elements") or []),
+                "complete": True,
             },
-            "focus": self._resolve_focus(
-                {"triggers": pending_triggers, "focus": structure.get("focus") or {}}, id_map
-            ),
+            "focus": self._resolve_focus({"focus": fitted.get("focus") or {}}, id_map),
             "triggers_registered": registered_triggers,
-            "cue_phrases": [
-                trigger["phrase"]
-                for trigger in registered_triggers
-                if trigger.get("action") == "reveal"
-            ],
+            "cue_phrases": [],
         }
 
-    async def _generate_batch(
+    async def emit_svg_illustration(
         self,
+        db: AsyncSession,
+        lesson_id: str,
         context: IntentContext,
         *,
-        batch_index: int,
-        batch_size: int,
-        already_emitted_ids: list[str],
-        already_emitted_stages: list[dict[str, Any]],
-        reserved_region: dict[str, float],
+        source: str,
+        animate: bool,
+        region: tuple[float, float, float, float],
+        context_payload: dict[str, Any],
+        is_stale: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """Generate + independently validate one incremental drawing batch.
+        """Generate a detailed SVG illustration from the text model.
 
-        One bounded correction retry per batch (mirrors MAX_VALIDATION_RETRIES).
+        The realtime tutor has already acknowledged the request and carried on
+        speaking. This runs in its background task; every write is guarded by
+        ``is_stale`` so a superseded turn cannot draw on the board.
         """
-        last_error: IntentHandlingError | None = None
+        request_id = f"svg_{_intent_key(context.intent)[:16] or 'drawing'}"
+        region_payload = {
+            "x": region[0], "y": region[1], "w": region[2], "h": region[3],
+        }
+        await self._board.publish_transient(
+            lesson_id,
+            EVENT_DRAWING_REQUESTED,
+            {
+                "request_id": request_id,
+                "region": region_payload,
+                "intent": context.intent[:200],
+                "focus": context.focus,
+                "format": "svg",
+                "message": "I'm preparing a detailed illustration for you — please relax while it appears.",
+            },
+        )
+
+        svg = ""
+        title = "Lesson illustration"
         feedback = ""
         for attempt in range(MAX_VALIDATION_RETRIES + 1):
             try:
-                raw = await call_board_director_batch(
-                    context,
-                    batch_index=batch_index,
-                    batch_size=batch_size,
-                    already_emitted_ids=already_emitted_ids,
-                    already_emitted_stages=already_emitted_stages,
-                    reserved_region=reserved_region,
-                    feedback=feedback,
-                )
-            except IntentHandlingError as exc:
-                raise exc
-            try:
-                return _validate_drawing_batch(
-                    raw,
-                    already_emitted_ids=already_emitted_ids,
-                    batch_size=batch_size,
-                )
-            except IntentHandlingError as exc:
-                last_error = exc
-                feedback = str(exc.message)[:400]
+                raw = await call_svg_director(context, context.intent, feedback=feedback)
+                svg = sanitize_svg(raw.get("svg") if isinstance(raw, dict) else "")
+                if isinstance(raw, dict) and isinstance(raw.get("title"), str):
+                    title = raw["title"].strip()[:200] or title
+                break
+            except (IntentHandlingError, ValueError) as exc:
+                if attempt >= MAX_VALIDATION_RETRIES:
+                    await self._emit_drawing_failed(
+                        lesson_id, request_id, None, message=str(exc)
+                    )
+                    if isinstance(exc, IntentHandlingError):
+                        raise
+                    raise IntentHandlingError(str(exc), code="invalid_arguments", retryable=True) from None
+                feedback = str(exc)[:400]
                 logger.warning(
-                    "drawing batch validation_result ok=false batch=%d attempt=%d message=%s",
-                    batch_index,
-                    attempt + 1,
-                    feedback,
+                    "svg illustration validation failed attempt=%s lesson=%s message=%s",
+                    attempt + 1, lesson_id, feedback,
                 )
-        assert last_error is not None
-        raise last_error
+
+        if is_stale is not None and is_stale():
+            await self._emit_drawing_cancelled(lesson_id, request_id, None)
+            raise IntentHandlingError(
+                "illustration request was superseded", code="stale_drawing", retryable=False
+            )
+
+        async with layout.board_layout_lock(lesson_id):
+            if is_stale is not None and is_stale():
+                await self._emit_drawing_cancelled(lesson_id, request_id, None)
+                raise IntentHandlingError(
+                    "illustration request was superseded", code="stale_drawing", retryable=False
+                )
+            record = await self._board.append_event(
+                db,
+                lesson_id,
+                EVENT_SVG_ILLUSTRATION,
+                {
+                    "svg": svg,
+                    "title": title,
+                    "context": context_payload,
+                    "region": region_payload,
+                    "position": {"x": region[0], "y": region[1]},
+                    "size": {"w": region[2], "h": region[3]},
+                    "request_id": request_id,
+                    "format": "svg",
+                    "complete": True,
+                },
+                source=source,
+                animate=False,
+                event_id=f"{request_id}_event",
+            )
+
+        logger.info(
+            "svg illustration published lesson=%s request=%s bytes=%d",
+            lesson_id, request_id, len(svg.encode("utf-8")),
+        )
+        return {
+            "ok": True,
+            "intent": context.intent,
+            "event_id": record.event_id,
+            "sequence": record.sequence,
+            "element_id": record.element_id,
+            "format": "svg",
+            "svg_illustration": True,
+            "plan": {"title": title, "element_count": 1, "complete": True},
+            "cue_phrases": [],
+        }
 
     async def _emit_drawing_failed(
         self, lesson_id: str, request_id: str, record: Any, *, message: str

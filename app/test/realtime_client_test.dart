@@ -43,6 +43,14 @@ void main() {
   });
 
   group('RealtimeClient manual-mode payloads', () {
+    test('barge-in keeps the answer window open on mic press', () {
+      final plain = RealtimeClient.interruptPayload();
+      expect(plain, <String, dynamic>{'type': 'session.interrupt'});
+      final ptt = RealtimeClient.interruptPayload(keepMicUnlocked: true);
+      expect(ptt['type'], 'session.interrupt');
+      expect(ptt['keep_mic_unlocked'], isTrue);
+    });
+
     test('audio.start carries the explicit answer request id', () {
       final payload = RealtimeClient.audioStartPayload(requestId: 'req_42');
       expect(payload['type'], 'audio.start');

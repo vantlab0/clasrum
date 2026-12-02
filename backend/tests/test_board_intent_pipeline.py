@@ -91,7 +91,8 @@ async def lesson_id(seeded_student, make_lesson):
 def test_realtime_tools_expose_intents_and_hide_internal_board_tools():
     schemas = public_openai_tool_schemas()
     names = {s["function"]["name"] for s in schemas}
-    assert "board_intent" in names
+    assert "board_intent" not in names  # legacy vector intent is internal only
+    assert "request_svg_illustration" in names
     assert "board_highlight" in names
     assert "board_clear_region" in names
     assert "lesson_next_concept" in names
@@ -246,7 +247,8 @@ async def test_board_intent_generates_and_persists_draw_plan(lesson_id, monkeypa
         )
         assert result["ok"] is True, result
         assert result["plan"]["element_count"] == 3
-        assert result["plan"]["duration_ms"] > 0
+        assert result["plan"]["complete"] is True
+        assert result["cue_phrases"] == []
 
         events = await registry.board.get_events(db, lesson_id)
         assert len(events) == 1
@@ -367,7 +369,8 @@ async def test_board_intent_rate_limit_is_controlled(lesson_id, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_board_intent_registers_triggers_and_focus(lesson_id, monkeypatch):
+async def test_board_intent_has_no_staged_reveal_triggers(lesson_id, monkeypatch):
+    """A complete illustration is fully visible; there are no stage cues."""
     from app.db.session import session_scope
     from app.realtime.transcript_triggers import TranscriptTriggerSystem
 
@@ -385,17 +388,17 @@ async def test_board_intent_registers_triggers_and_focus(lesson_id, monkeypatch)
             {"intent": "Show refraction", "focus": "new_content", "region_hint": "right"},
         )
     assert result["ok"] is True
+    # The genuine highlight trigger is kept; stage-reveal cues are gone.
+    assert [trigger["action"] for trigger in result["triggers_registered"]] == ["highlight"]
+    assert result["cue_phrases"] == []
     assert result["focus"]["target_ids"] == [result["element_id"]]
-    triggers = result["triggers_registered"]
-    assert len(triggers) == 3
-    assert triggers[0]["phrase"] == "refraction"
-    assert triggers[0]["target_id"] == result["element_id"]
-    reveals = [trigger for trigger in triggers if trigger["action"] == "reveal"]
-    assert [trigger["stage"] for trigger in reveals] == [2, 3]
-    assert all(trigger["plan_element_id"] == result["element_id"] for trigger in reveals)
-    assert all(trigger["target_ids"] for trigger in reveals)
-    assert [trigger["phrase"] for trigger in reveals] == ["incident ray", "labels"]
-    assert result["cue_phrases"] == ["incident ray", "labels"]
+
+    async with session_scope() as db:
+        events = await BoardService().get_events(db, lesson_id)
+        plan = events[0].payload
+        assert "stages" not in plan
+        assert "triggers" not in plan
+        assert all(element["stage"] == 1 for element in plan["elements"])
 
 
 @pytest.mark.asyncio

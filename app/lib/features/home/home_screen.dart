@@ -1,7 +1,10 @@
 import 'dart:convert' as convert;
+import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/config.dart';
 import '../../core/errors.dart';
@@ -47,6 +50,8 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _configSheetOpen = false;
   String? _error;
   bool _topicFocused = false;
+  /// Images attached from the home input bar and sent to the AI as grounding.
+  final List<_AttachedImage> _attachedImages = <_AttachedImage>[];
 
   List<Map<String, dynamic>> _lessons = const [];
   bool _loadingLessons = true;
@@ -241,9 +246,129 @@ class _HomeScreenState extends State<HomeScreen> {
       storage: widget.storage,
     );
     try {
-      return await service.generate(topic: topic, learningLevel: _level);
+      return await service.generate(
+        topic: topic,
+        learningLevel: _level,
+        feature: 'lesson',
+        images: await _attachedImageDataUrls(),
+      );
     } finally {
       service.close();
+    }
+  }
+
+  /// Converts attached photos into bounded data URLs for the model request.
+  Future<List<String>> _attachedImageDataUrls() async {
+    final urls = <String>[];
+    for (final attached in _attachedImages.take(4)) {
+      urls.add('data:${attached.mime};base64,${convert.base64Encode(attached.bytes)}');
+    }
+    return urls;
+  }
+
+  /// Translucent source picker for the home input bar's plus button.
+  Future<void> _showImageSourceSheet() async {
+    final source = await showModalBottomSheet<ImageSource>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      barrierColor: AppColors.primary.withValues(alpha: 0.35),
+      isScrollControlled: true,
+      builder: (sheetContext) {
+        return BackdropFilter(
+          filter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+          child: Container(
+            decoration: BoxDecoration(
+              color: AppColors.pureWhite.withValues(alpha: 0.86),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(AppRadius.sheet),
+              ),
+              border: Border.all(color: AppColors.silver.withValues(alpha: 0.7)),
+              boxShadow: AppShadows.lightGlass,
+            ),
+            padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
+            child: SafeArea(
+              top: false,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: AppColors.silver,
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  const Text(
+                    'Add a picture for the AI',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Snap or choose an image to send alongside your topic.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5),
+                  ),
+                  const SizedBox(height: 18),
+                  _ImageSourceOption(
+                    icon: PwonyIconKind.camera,
+                    label: 'Camera',
+                    subtitle: 'Take a new photo',
+                    onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+                  ),
+                  const SizedBox(height: 10),
+                  _ImageSourceOption(
+                    icon: PwonyIconKind.gallery,
+                    label: 'Gallery',
+                    subtitle: 'Choose from your photos',
+                    onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (source != null) await _pickImage(source);
+  }
+
+  Future<void> _pickImage(ImageSource source) async {
+    try {
+      final picker = ImagePicker();
+      final file = await picker.pickImage(
+        source: source,
+        imageQuality: 85,
+        maxWidth: 1600,
+        maxHeight: 1600,
+      );
+      if (file == null || !mounted) return;
+      final bytes = await file.readAsBytes();
+      final mime = file.mimeType?.isNotEmpty == true
+          ? file.mimeType!
+          : (file.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+      setState(() {
+        if (_attachedImages.length >= 4) _attachedImages.removeAt(0);
+        _attachedImages.add(_AttachedImage(bytes: bytes, mime: mime));
+      });
+      if (_topicController.text.trim().length >= 2) {
+        final description = await _generateDescription(_topicController.text.trim());
+        if (mounted && description.isNotEmpty) {
+          setState(() => _descriptionController.text = description);
+        }
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = friendlyErrorMessage(e));
     }
   }
 
@@ -596,18 +721,68 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
             ),
           ),
+          if (_attachedImages.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 44,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _attachedImages.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (context, index) {
+                  final attached = _attachedImages[index];
+                  return Stack(
+                    children: <Widget>[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(10),
+                        child: Image.memory(
+                          attached.bytes,
+                          width: 44,
+                          height: 44,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        top: -4,
+                        right: -4,
+                        child: GestureDetector(
+                          onTap: () =>
+                              setState(() => _attachedImages.removeAt(index)),
+                          child: Container(
+                            width: 18,
+                            height: 18,
+                            decoration: const BoxDecoration(
+                              color: AppColors.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Center(
+                              child: PwonyIcon(
+                                PwonyIconKind.close,
+                                size: 11,
+                                color: AppColors.pureWhite,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
-          // One quiet configuration action replaces the old level/duration
-          // pills. Lesson setup now lives in a dedicated bottom sheet.
+          // Plus opens a translucent source picker; images are sent to the AI
+          // with the lesson brief. Lesson setup stays on the Start button.
           Row(
             children: <Widget>[
               Semantics(
                 button: true,
-                label: 'Lesson setup',
+                label: 'Add image for AI',
                 child: Material(
                   color: Colors.transparent,
                   child: InkWell(
-                    onTap: _showConfigSheet,
+                    onTap: _showImageSourceSheet,
                     borderRadius: BorderRadius.circular(AppRadius.capsule),
                     child: Container(
                       width: 52,
@@ -619,8 +794,8 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       child: const Center(
                         child: PwonyIcon(
-                          PwonyIconKind.settings,
-                          size: 22,
+                          PwonyIconKind.plus,
+                          size: 24,
                           color: AppColors.primary,
                         ),
                       ),
@@ -686,7 +861,7 @@ class _HomeScreenState extends State<HomeScreen> {
         crossAxisCount: 1,
         mainAxisSpacing: 14,
         crossAxisSpacing: 0,
-        mainAxisExtent: 140,
+        mainAxisExtent: 150, // 10px taller cards
       ),
       itemCount: lessons.length,
       itemBuilder: (context, index) {
@@ -1236,6 +1411,46 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
     if (_pressed != value && mounted) setState(() => _pressed = value);
   }
 
+  /// Translucent popup anchored just above the three-dot button.
+  Future<void> _showSessionMenu(BuildContext context) async {
+    final box = context.findRenderObject() as RenderBox?;
+    if (box == null || !mounted) return;
+    final buttonOrigin = box.localToGlobal(Offset.zero);
+    final screen = MediaQuery.sizeOf(context);
+    const menuWidth = 156.0;
+    const menuHeight = 152.0;
+    final left = (buttonOrigin.dx + box.size.width / 2 - menuWidth / 2)
+        .clamp(10.0, screen.width - menuWidth - 10.0);
+    final above = buttonOrigin.dy - menuHeight - 8;
+    final top = above < 10.0 ? buttonOrigin.dy + box.size.height + 8 : above;
+
+    final action = await showGeneralDialog<_SessionMenuAction>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Dismiss session options',
+      barrierColor: AppColors.primary.withValues(alpha: 0.28),
+      transitionDuration: const Duration(milliseconds: 140),
+      pageBuilder: (dialogContext, animation, secondaryAnimation) {
+        return Stack(
+          children: <Widget>[
+            Positioned(
+              left: left,
+              top: top,
+              child: FadeTransition(
+                opacity: animation,
+                child: _SessionPopupMenu(
+                  onSelected: (value) =>
+                      Navigator.of(dialogContext).pop(value),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+    if (action != null && mounted) widget.onMenuSelected(action);
+  }
+
   @override
   Widget build(BuildContext context) {
     final description = widget.timestamp == '—'
@@ -1325,40 +1540,24 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                     Positioned(
                       top: 8,
                       right: 8,
-                      child: Material(
-                        color: AppColors.pureWhite.withValues(alpha: 0.1),
-                        shape: const CircleBorder(),
-                        clipBehavior: Clip.antiAlias,
-                        child: PopupMenuButton<_SessionMenuAction>(
-                          tooltip: 'Session options',
-                          icon: const PwonyIcon(
-                            PwonyIconKind.moreOptions,
-                            size: 18,
-                            color: AppColors.pureWhite,
+                      child: Semantics(
+                        button: true,
+                        label: 'Session options',
+                        child: Material(
+                          color: AppColors.pureWhite.withValues(alpha: 0.1),
+                          shape: const CircleBorder(),
+                          clipBehavior: Clip.antiAlias,
+                          child: InkWell(
+                            onTap: () => _showSessionMenu(context),
+                            child: const Padding(
+                              padding: EdgeInsets.all(9),
+                              child: PwonyIcon(
+                                PwonyIconKind.moreOptions,
+                                size: 18,
+                                color: AppColors.pureWhite,
+                              ),
+                            ),
                           ),
-                          onSelected: widget.onMenuSelected,
-                          color: AppColors.cardGradientStart,
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(14),
-                          ),
-                          itemBuilder: (context) =>
-                              const <PopupMenuEntry<_SessionMenuAction>>[
-                            PopupMenuItem<_SessionMenuAction>(
-                              value: _SessionMenuAction.rename,
-                              child: Text('Rename',
-                                  style: TextStyle(color: AppColors.pureWhite)),
-                            ),
-                            PopupMenuItem<_SessionMenuAction>(
-                              value: _SessionMenuAction.delete,
-                              child: Text('Delete',
-                                  style: TextStyle(color: AppColors.pureWhite)),
-                            ),
-                            PopupMenuItem<_SessionMenuAction>(
-                              value: _SessionMenuAction.share,
-                              child: Text('Share',
-                                  style: TextStyle(color: AppColors.pureWhite)),
-                            ),
-                          ],
                         ),
                       ),
                     ),
@@ -1486,3 +1685,156 @@ class _CardArcsPainter extends CustomPainter {
   bool shouldRepaint(covariant _CardArcsPainter oldDelegate) => false;
 }
 
+
+/// One translucent source row in the home image-source sheet.
+class _ImageSourceOption extends StatelessWidget {
+  const _ImageSourceOption({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    required this.onTap,
+  });
+
+  final PwonyIconKind icon;
+  final String label;
+  final String subtitle;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(16),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            decoration: BoxDecoration(
+              color: AppColors.softWhite.withValues(alpha: 0.9),
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: AppColors.silver.withValues(alpha: 0.8)),
+            ),
+            child: Row(
+              children: <Widget>[
+                Container(
+                  width: 38,
+                  height: 38,
+                  decoration: const BoxDecoration(
+                    color: AppColors.pureWhite,
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: PwonyIcon(icon, size: 21, color: AppColors.primary),
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        label,
+                        style: const TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle,
+                        style: const TextStyle(
+                          color: AppColors.mediumGraphite,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const PwonyIcon(
+                  PwonyIconKind.chevronRight,
+                  size: 18,
+                  color: AppColors.mediumGraphite,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// In-memory attached image (works on mobile, desktop and web).
+class _AttachedImage {
+  const _AttachedImage({required this.bytes, required this.mime});
+
+  final Uint8List bytes;
+  final String mime;
+}
+
+/// Small translucent menu shown above the card's three-dot button.
+class _SessionPopupMenu extends StatelessWidget {
+  const _SessionPopupMenu({required this.onSelected});
+
+  final ValueChanged<_SessionMenuAction> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(16),
+      child: BackdropFilter(
+        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+        child: Container(
+          width: 156,
+          decoration: BoxDecoration(
+            color: AppColors.pureWhite.withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: AppColors.silver.withValues(alpha: 0.8)),
+            boxShadow: AppShadows.lightGlass,
+          ),
+          padding: const EdgeInsets.symmetric(vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              _menuItem(_SessionMenuAction.rename, 'Rename'),
+              _menuItem(_SessionMenuAction.delete, 'Delete'),
+              _menuItem(_SessionMenuAction.share, 'Share'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _menuItem(_SessionMenuAction action, String label) {
+    return Semantics(
+      button: true,
+      label: label,
+      child: InkWell(
+        onTap: () => onSelected(action),
+        child: SizedBox(
+          width: double.infinity,
+          height: 44,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                label,
+                style: const TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

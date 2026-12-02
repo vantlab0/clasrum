@@ -19,6 +19,7 @@ enum BoardEventType {
   drawDiagram('draw_diagram'),
   drawPlan('draw_plan'),
   extendDrawPlan('extend_draw_plan'),
+  svgIllustration('svg_illustration'),
   createCoordinateSystem('create_coordinate_system'),
   plotFunction('plot_function'),
   plotPoints('plot_points'),
@@ -58,6 +59,7 @@ enum BoardEventType {
       case BoardEventType.drawDiagram:
       case BoardEventType.drawPlan:
       case BoardEventType.extendDrawPlan:
+      case BoardEventType.svgIllustration:
         return 4;
       case BoardEventType.createCoordinateSystem:
       case BoardEventType.plotFunction:
@@ -700,6 +702,27 @@ class ExtendDrawPlanPayload extends BoardPayload {
   bool get isValid => elements.isNotEmpty || complete || stages.isNotEmpty || triggers.isNotEmpty;
 }
 
+/// Typed payload for `svg_illustration` (sanitized text-model SVG).
+class SvgIllustrationPayload extends BoardPayload {
+  SvgIllustrationPayload(super.raw)
+      : svg = _str(raw['svg']) ?? '',
+        title = _str(raw['title']),
+        keywords = (raw['keywords'] is List
+            ? (raw['keywords'] as List).whereType<String>().toList(growable: false)
+            : const <String>[]),
+        position = BoardPoint.tryParse(raw['position']),
+        size = BoardSize.tryParse(raw['size']);
+
+  final String svg;
+  final String? title;
+  final List<String> keywords;
+  final BoardPoint? position;
+  final BoardSize? size;
+
+  @override
+  bool get isValid => svg.trim().startsWith('<svg') && svg.trim().endsWith('</svg>');
+}
+
 /// Typed payload for `create_coordinate_system`.
 class CoordinateSystemPayload extends BoardPayload {
   CoordinateSystemPayload(super.raw)
@@ -1207,6 +1230,8 @@ class BoardEvent {
         return DrawPlanPayload(raw);
       case BoardEventType.extendDrawPlan:
         return ExtendDrawPlanPayload(raw);
+      case BoardEventType.svgIllustration:
+        return SvgIllustrationPayload(raw);
       case BoardEventType.createCoordinateSystem:
         return CoordinateSystemPayload(raw);
       case BoardEventType.plotFunction:
@@ -1456,6 +1481,7 @@ const List<String> kBoardEventWireTypes = <String>[
   'draw_diagram',
   'draw_plan',
   'extend_draw_plan',
+  'svg_illustration',
   'create_coordinate_system',
   'plot_function',
   'plot_points',

@@ -391,6 +391,9 @@ class BoardAnimationScheduler {
         return const Duration(milliseconds: 1800);
       case BoardEventType.extendDrawPlan:
         return const Duration(milliseconds: 900);
+      case BoardEventType.svgIllustration:
+        // Complete on arrival; only the async decode may take a moment.
+        return const Duration(milliseconds: 300);
       case BoardEventType.createCoordinateSystem:
         return const Duration(milliseconds: 720);
       case BoardEventType.plotFunction:

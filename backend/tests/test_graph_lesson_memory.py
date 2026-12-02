@@ -151,4 +151,4 @@ def test_realtime_instructions_require_title_then_diagram():
     # If the draw tool is called later, teaching continues without waiting.
     assert "continue teaching" in lowered
     assert lowered.index("create_board_visual") > lowered.index("lesson title first")
-    assert "cue_phrases" in lowered
+    assert "explicitly name" in lowered

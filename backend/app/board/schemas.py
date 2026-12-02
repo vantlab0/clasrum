@@ -347,7 +347,7 @@ class WriteHeadingArgs(StrictModel):
         default=2, description="1 (legacy) and 2 both render as H2; use 2."
     )
     color: ColorStr | None = Field(default=None)
-    underline: bool = Field(default=False)
+    underline: bool = Field(default=True)
 
     def build_payload(self) -> dict[str, Any]:
         # H1 was too large. Level 1 is accepted for old callers but rendered at
@@ -357,7 +357,7 @@ class WriteHeadingArgs(StrictModel):
                 "text": self.text,
                 "position": self.position.to_payload(),
                 "level": 2,
-                "color": self.color or "primary",
+                "color": self.color or "blue",
                 "underline": self.underline,
             }
         )
@@ -943,6 +943,9 @@ class WriteOnBoardArgs(StrictModel):
     highlight_color: ColorStr | None = Field(
         default=None, description="Highlight colour; chalk role or #RRGGBB."
     )
+    underline: bool | None = Field(
+        default=None, description="Whether to underline the written text."
+    )
     position: Literal["next_line", "left", "center", "right"] = Field(
         description=(
             "Semantic hint only; the server always appends the new line below the "
@@ -979,9 +982,10 @@ class WriteOnBoardArgs(StrictModel):
 
         payload: dict[str, Any] = {
             "text": text,
-            "color": self.color or "primary",
+            "color": self.color or ("blue" if self._heading_level() > 0 else "primary"),
             "highlight": self.highlight,
             "highlight_color": self.highlight_color or "yellow",
+            "underline": self.underline if self.underline is not None else self._heading_level() > 0,
             "writing_style": self.writing_style,
             "related_concept": self.related_concept,
             # Semantic layout hints consumed by BlackboardLayoutManager.
@@ -1052,6 +1056,29 @@ class CreateBoardVisualArgs(StrictModel):
             "visual_type": self.visual_type,
             "instruction": self.instruction,
             "complexity": self.complexity,
+            "context": self.context,
+            "related_concept": self.related_concept,
+        }
+
+
+class CreateSvgIllustrationArgs(StrictModel):
+    """``request_svg_illustration`` -> text model generates a detailed SVG."""
+
+    visual_brief: Annotated[str, Field(min_length=8, max_length=1200)] = Field(
+        description=(
+            "A rich, concrete brief for the illustration: viewpoint/cross-section, "
+            "the real structures to show, the exact labels, arrows and equations "
+            "needed, and the level of realism/detail expected."
+        )
+    )
+    context: Any = Field(
+        description="Optional extra lesson context (region_hint, recent focus)."
+    )
+    related_concept: IdText | None = Field(default=None)
+
+    def build_payload(self) -> dict[str, Any]:
+        return {
+            "visual_brief": self.visual_brief,
             "context": self.context,
             "related_concept": self.related_concept,
         }
@@ -1478,13 +1505,34 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_plan",  # maps to draw_plan event via the board director
         "new",
         CreateBoardVisualArgs,
-        "Generate a complex educational visual diagram using Qwen3.7-Flash. Delegates to "
-        "the board director for structured drawing-plan generation. NOT compulsory; call "
-        "this only when a diagram genuinely helps. Drawing is asynchronous; after calling, "
-        "continue teaching immediately without waiting for it. "
-        "Its parts are revealed one stage at a time: the tool result lists 'cue_phrases', "
-        "and you must say each exact phrase while explaining its part. "
-        "Do not call for ordinary headings, labels, short explanations, or simple text.",
+        "Generate ONE complete, detailed educational SVG diagram using the text model. "
+        "Use this for abstract diagrams (flowcharts, graphs, processes, mathematical "
+        "layouts); use request_svg_illustration for physical objects and structures. "
+        "Call the drawing tool FIRST whenever a diagram genuinely helps, then keep "
+        "teaching immediately: generation is asynchronous, the text model returns SVG, "
+        "and the sanitized picture is broadcast to the board automatically. If the SVG "
+        "is invalid or incomplete the backend sends it back to the text model to correct "
+        "it before rendering. Write key terms yourself with board_write_on_board while "
+        "you teach, and verbally explain the labels, arrows and equations.",
+        (),
+    ),
+    # -----------------------------------------------------------------------
+    # SVG illustration path (Avelut-style: realtime tool -> text model -> SVG)
+    # -----------------------------------------------------------------------
+    (
+        "request_svg_illustration",
+        "svg_illustration",
+        "new",
+        CreateSvgIllustrationArgs,
+        "Generate ONE complete, realistic, highly detailed SVG illustration with "
+        "clear, NON-OVERLAPPING labels. Call this FIRST whenever the concept is a "
+        "physical object, structure, cross-section, apparatus, circuit, molecule, "
+        "organism or any topic that benefits from a concrete picture; describe the "
+        "viewpoint, real parts, arrows, equations and exact labels in visual_brief. "
+        "Before calling it, tell the student briefly that you are preparing a sketch "
+        "and that they can relax while it appears. Generation is asynchronous: "
+        "keep teaching immediately, refer to the labels once the illustration lands, "
+        "and write the key terms yourself with board_write_on_board while you teach.",
         (),
     ),
 )
@@ -1586,7 +1634,11 @@ _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
         args_model=args_model,
         description=description,
         allowed_element_types=allowed,
-        exposed_to_realtime=name in {"board_write_on_board", "create_board_visual"},
+        exposed_to_realtime=name in {
+            "board_write_on_board",
+            "create_board_visual",
+            "request_svg_illustration",
+        },
     )
     for name, event_type, target_mode, args_model, description, allowed in _BOARD_SPECS
 )
@@ -1599,7 +1651,9 @@ _INTENT_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         target_mode="none",
         args_model=args_model,
         description=description,
-        exposed_to_realtime=True,
+        # Legacy vector intent stays available to internal/tests only: every
+        # realtime drawing request now goes through sanitized SVG generation.
+        exposed_to_realtime=name != "board_intent",
     )
     for name, args_model, description in _INTENT_SPECS
 ) + (_BOARD_HIGHLIGHT_SPEC,)

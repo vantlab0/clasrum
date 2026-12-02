@@ -449,14 +449,14 @@ async def test_board_intent_registers_triggers(seeded_student, make_lesson):
             )
     assert result["ok"] is True, result
     triggers = result.get("triggers_registered", [])
-    assert len(triggers) == 2
+    # A complete illustration has no staged reveals: only the meaningful
+    # highlight trigger survives, and it targets the persisted plan element.
+    assert len(triggers) == 1
     assert triggers[0]["phrase"] == "ATP"
     assert triggers[0]["action"] == "pulse"
-    assert triggers[1]["action"] == "reveal"
-    assert triggers[1]["stage"] == 2
-    assert triggers[1]["target_ids"]
-    # The trigger system should have both triggers registered.
-    assert trigger_system.trigger_count(lesson_id) == 2
+    assert triggers[0]["target_id"] == result["element_id"]
+    assert result["cue_phrases"] == []
+    assert trigger_system.trigger_count(lesson_id) == 1
 
 
 @pytest.mark.asyncio

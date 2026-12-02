@@ -57,6 +57,9 @@ class RealtimeMessage {
       ? List<dynamic>.from(payload['events'] as List)
       : null;
   String? get audioData => payload['data'] as String?;
+  /// Owning Qwen response id for audio frames (scopes sequence tracking).
+  String? get responseId =>
+      (payload['response_id'] ?? payload['responseId'])?.toString();
   int? get audioSampleRate => payload['sample_rate'] is int
       ? payload['sample_rate'] as int
       : (payload['sample_rate'] is num
@@ -239,9 +242,21 @@ class RealtimeClient extends ChangeNotifier {
   }
 
   /// Barge-in: cancel the tutor response and truncate playback.
-  Future<void> interrupt() async {
-    await _send({'type': 'session.interrupt'});
+  ///
+  /// When the student presses the mic during an unlocked answer window, the
+  /// question must stay open so the answer can still be submitted.
+  Future<void> interrupt({bool keepMicUnlocked = false}) async {
+    await _send(interruptPayload(keepMicUnlocked: keepMicUnlocked));
   }
+
+  @visibleForTesting
+  static Map<String, dynamic> interruptPayload({
+    bool keepMicUnlocked = false,
+  }) =>
+      <String, dynamic>{
+        'type': 'session.interrupt',
+        if (keepMicUnlocked) 'keep_mic_unlocked': true,
+      };
 
   /// End the lesson on the socket.
   Future<void> endSession({String? reason}) async {

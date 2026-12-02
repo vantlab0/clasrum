@@ -34,6 +34,7 @@ from fastapi import WebSocket, WebSocketDisconnect, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.board.service import (
+    EVENT_CLEAR,
     EVENT_DRAW_PLAN,
     BoardEventPublisher,
     BoardService,
@@ -104,6 +105,10 @@ CREATE_RESPONSE_CALL_TIMEOUT_SECONDS = 10.0
 RESPONSE_REQUEST_COOLDOWN_SECONDS = 0.5
 CONTINUATION_WATCHDOG_SECONDS = 5.0
 TOOL_EXECUTION_TIMEOUT_SECONDS = 30.0
+# Drawing tools acknowledge immediately and generate in a background task.
+DRAWING_TOOL_NAMES = frozenset(
+    {"board_intent", "create_board_visual", "request_svg_illustration"}
+)
 
 # WS message types (docs/CONTRACTS.md §6).
 MSG_SESSION_READY = "session.ready"
@@ -193,6 +198,7 @@ class ResponseLifecycle:
     has_text: bool = False
     has_function_call: bool = False
     function_call_executed_ok: bool | None = None
+    first_audio_delta_logged: bool = False
 
 
 @dataclass
@@ -325,9 +331,21 @@ class LessonSocket:
     mic_unlocked: bool = False
     mic_request_id: str | None = None
     audio_turn_active: bool = False
+    # Manual-turn lifecycle: one Qwen commit acknowledgement authorises exactly
+    # one response.create for that student turn.
+    student_turn_counter: int = 0
+    active_student_turn_id: str | None = None
+    pending_commit_turn_id: str | None = None
+    pending_commit_request_id: str | None = None
+    committed_turn_ids: set[str] = field(default_factory=set)
+    audio_appended_chunks: int = 0
     lesson_finished: bool = False
     auto_continue_count: int = 0
     last_auto_continue_at: float = 0.0
+    # One continuation per completed model response. A late watchdog, duplicate
+    # done event or repeated tool settlement must never create a second turn.
+    continuation_by_response: dict[str, str] = field(default_factory=dict)
+    continuations_this_turn: int = 0
     # Replayed function_call_arguments.done events must never execute a tool
     # twice. Cache the first result per (response_id, call_id) and resend it.
     tool_call_results: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -335,6 +353,13 @@ class LessonSocket:
     # Managed tool tasks are keyed by response_id:call_id so the Qwen event loop
     # never awaits a slow tool inline and replays cannot execute twice.
     tool_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    # Illustration generation runs outside the tool task so speech is never
+    # gated on the text model. Tasks are owned by the socket lease and keyed by
+    # request id; ``draw_generation`` invalidates every in-flight result when
+    # the lease/turn/board changes.
+    draw_tasks: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    draw_generation: int = 0
+    inflight_draw_intents: dict[str, str] = field(default_factory=dict)
     response_gates: dict[str, ResponseGate] = field(default_factory=dict)
     response_request_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Set until the server acknowledges response.created: create_response()
@@ -425,6 +450,14 @@ class LessonRealtimeHub:
         if socket is None:
             logger.info("board event publish skipped (no socket) lesson=%s seq=%s", lesson_id, event.get("sequence"))
             return  # no live client; event is still persisted
+        if event.get("type") in {EVENT_CLEAR} and not event.get("transient"):
+            # A cleared board invalidates any illustration still being drawn for
+            # the old layout; publishing it afterwards would resurrect stale ink.
+            socket.draw_generation += 1
+            for task in socket.draw_tasks.values():
+                if not task.done():
+                    task.cancel()
+            socket.inflight_draw_intents.clear()
         try:
             if event.get("transient") is True:
                 # Non-persisted lifecycle signal (e.g. drawing_requested):
@@ -707,6 +740,9 @@ class LessonRealtimeHub:
 
     async def _lock_answer_mic(self, socket: LessonSocket, *, reason: str) -> None:
         """End an answer window and tell the client to close its microphone."""
+        # A real student turn resets the teaching-chain ledger.
+        socket.continuation_by_response.clear()
+        socket.continuations_this_turn = 0
         if not socket.mic_unlocked and not socket.audio_turn_active:
             return
         request_id = socket.mic_request_id
@@ -874,6 +910,14 @@ class LessonRealtimeHub:
                     import base64
 
                     b64 = base64.b64encode(bytes_data).decode("ascii")
+                    if socket.audio_appended_chunks == 0:
+                        logger.warning(
+                            "audio append start lesson=%s turn=%s request=%s",
+                            lesson_id,
+                            socket.active_student_turn_id,
+                            socket.pending_commit_request_id or socket.mic_request_id,
+                        )
+                    socket.audio_appended_chunks += 1
                     try:
                         await socket.qwen.append_audio(b64)
                     except Exception:  # pragma: no cover
@@ -883,10 +927,10 @@ class LessonRealtimeHub:
                     await self._handle_client_text(socket, lesson_id, text)
                     continue
 
-        # End of client stream: signal Qwen we're done sending audio for this turn.
-        # Do not restart a finished lesson or override an explicit wait-for-student.
-        if socket.qwen is not None:
-            await self._request_response(socket, reason="client_stream_end")
+        # A client transport ending is NOT a student turn. Manual mode requires
+        # input_audio_buffer.commit + its acknowledgement before response.create;
+        # no response is created here. Connection recovery is handled by the
+        # explicit resume prompt on the next lease.
 
     async def _handle_client_text(
         self,
@@ -922,7 +966,13 @@ class LessonRealtimeHub:
                 logger.debug("ignored stale audio.start lesson=%s", lesson_id)
                 return
             socket.audio_turn_active = True
-            logger.debug("answer audio.start lesson=%s request=%s", lesson_id, request_id)
+            socket.student_turn_counter += 1
+            socket.active_student_turn_id = f"student_turn_{socket.student_turn_counter}"
+            socket.audio_appended_chunks = 0
+            logger.warning(
+                "student turn started (push-to-talk) lesson=%s turn=%s request=%s mic_unlocked=True",
+                lesson_id, socket.active_student_turn_id, request_id,
+            )
             return
 
         if msg_type == CLIENT_AUDIO_STOP:
@@ -946,30 +996,77 @@ class LessonRealtimeHub:
                 except Exception:  # pragma: no cover - transport best effort
                     logger.debug("qwen clear_audio failed lesson=%s", lesson_id, exc_info=True)
                 return
+            turn_id = socket.active_student_turn_id
+            if not turn_id:
+                socket.student_turn_counter += 1
+                turn_id = f"student_turn_{socket.student_turn_counter}"
+                socket.active_student_turn_id = turn_id
+            if turn_id in socket.committed_turn_ids or socket.pending_commit_turn_id == turn_id:
+                logger.warning(
+                    "duplicate audio.stop ignored lesson=%s turn=%s request=%s",
+                    lesson_id, turn_id, request_id,
+                )
+                return
+            chunks = socket.audio_appended_chunks
+            logger.warning(
+                "audio append end lesson=%s turn=%s request=%s chunks=%d",
+                lesson_id, turn_id, request_id, chunks,
+            )
+            if chunks == 0:
+                # Never commit an empty student turn.
+                logger.warning("empty student turn discarded lesson=%s turn=%s", lesson_id, turn_id)
+                socket.audio_turn_active = False
+                try:
+                    if socket.qwen is not None:
+                        await socket.qwen.clear_audio()
+                except Exception:  # pragma: no cover
+                    logger.debug("qwen clear_audio failed lesson=%s", lesson_id, exc_info=True)
+                await self._lock_answer_mic(socket, reason="empty_answer")
+                socket.waiting_for_student = True
+                return
             await self._lock_answer_mic(socket, reason="answer_submitted")
             socket.waiting_for_student = False
             socket.auto_continue_count = 0
+            socket.pending_commit_turn_id = turn_id
+            socket.pending_commit_request_id = request_id
             try:
                 if socket.qwen is not None:
-                    try:
-                        await socket.qwen.commit_audio()
-                    except Exception:  # pragma: no cover - commit may be unsupported in some modes
-                        logger.debug("qwen commit_audio failed lesson=%s", lesson_id, exc_info=True)
-                    await self._request_response(
-                        socket, reason="answer_submitted", force=True
+                    await socket.qwen.commit_audio()
+                    logger.warning(
+                        "input_audio_buffer.commit sent lesson=%s turn=%s request=%s chunks=%d "
+                        "(awaiting input_audio_buffer.committed before response.create)",
+                        lesson_id, turn_id, request_id, chunks,
                     )
             except Exception:  # pragma: no cover
-                logger.warning("qwen create_response failed lesson=%s", lesson_id, exc_info=True)
+                socket.pending_commit_turn_id = None
+                socket.pending_commit_request_id = None
+                logger.warning("qwen commit_audio failed lesson=%s turn=%s", lesson_id, turn_id, exc_info=True)
             return
 
         if msg_type == CLIENT_SESSION_INTERRUPT:
-            # Barge-in is only accepted from an explicitly unlocked answer turn.
+            # Barge-in from the student's mic press. A press during an unlocked
+            # answer window cancels speech but keeps that window open so the
+            # answer can still be committed on release.
             was_answer_window = socket.mic_unlocked or socket.audio_turn_active
-            await self._lock_answer_mic(socket, reason="interrupted")
+            logger.info(
+                "client session.interrupt lesson=%s keep_mic_unlocked=%s was_answer_window=%s active_response=%s",
+                lesson_id,
+                envelope.get("keep_mic_unlocked") is True,
+                was_answer_window,
+                socket.active_response_id,
+            )
+            keep_window = (
+                envelope.get("keep_mic_unlocked") is True and socket.mic_unlocked
+            )
+            if not keep_window:
+                await self._lock_answer_mic(socket, reason="interrupted")
+            else:
+                socket.audio_turn_active = False
             if not was_answer_window:
                 return
             socket.active_response_id = None
-            socket.waiting_for_student = False
+            if not keep_window:
+                socket.waiting_for_student = False
             socket.auto_continue_count = 0
             try:
                 if socket.qwen is not None:
@@ -1030,6 +1127,35 @@ class LessonRealtimeHub:
 
         await _send_error(socket, "invalid_arguments", f"unknown client message type {msg_type!r}")
 
+    async def _on_audio_buffer_committed(
+        self, socket: LessonSocket, lesson_id: str, event: dict[str, Any]
+    ) -> None:
+        """Official manual mode: commit ack authorises exactly one response."""
+        turn_id = socket.pending_commit_turn_id
+        logger.warning(
+            "input_audio_buffer.committed received lesson=%s turn=%s pending=%s",
+            lesson_id, turn_id, bool(turn_id),
+        )
+        if not turn_id:
+            logger.warning("unmatched input_audio_buffer.committed ignored lesson=%s", lesson_id)
+            return
+        if turn_id in socket.committed_turn_ids:
+            logger.warning("duplicate committed ack ignored lesson=%s turn=%s", lesson_id, turn_id)
+            return
+        socket.committed_turn_ids.add(turn_id)
+        if len(socket.committed_turn_ids) > 64:
+            socket.committed_turn_ids.clear()
+        request_id = socket.pending_commit_request_id or ""
+        socket.pending_commit_turn_id = None
+        socket.pending_commit_request_id = None
+        await self._prompt_text(
+            socket,
+            "System instruction: The student just answered. Answer what they "
+            "said directly first, then continue teaching the lesson smoothly "
+            "from where you left off. Do not wait for another question.",
+            reason=f"student_answer_commit:{turn_id}:{request_id}",
+        )
+
     async def _qwen_loop(
         self,
         socket: LessonSocket,
@@ -1064,6 +1190,10 @@ class LessonRealtimeHub:
                     )
                     continue
 
+                if etype == "input_audio_buffer.committed":
+                    await self._on_audio_buffer_committed(socket, lesson_id, event)
+                    continue
+
                 if etype == "response.created":
                     response = event.get("response") if isinstance(event.get("response"), dict) else {}
                     response_id = str(response.get("id") or event.get("response_id") or "")
@@ -1087,7 +1217,10 @@ class LessonRealtimeHub:
                         socket.startup_response_ids.add(response_id)
                         if socket.startup_phase in {LessonStartupPhase.IDLE, LessonStartupPhase.PROMPT_SENT}:
                             socket.startup_phase = LessonStartupPhase.RESPONSE_STARTED
-                    logger.info("qwen response.created lesson=%s response_id=%s", lesson_id, response_id)
+                    logger.warning(
+                        "qwen response.created lesson=%s response_id=%s active_before=%s audio_only_recovery=%s",
+                        lesson_id, response_id, socket.active_response_id, audio_only_recovery,
+                    )
                     continue
 
                 if etype == "response.output_item.added":
@@ -1116,8 +1249,16 @@ class LessonRealtimeHub:
                     if socket.startup_phase in {LessonStartupPhase.PROMPT_SENT, LessonStartupPhase.RESPONSE_STARTED}:
                         socket.startup_phase = LessonStartupPhase.AUDIO_STARTED
                         await self._send_startup_status(socket, "audio_started", "Preparing your first lesson...")
-                    if audio_delta_count == 1 or audio_delta_count % 50 == 0:
-                        logger.info("qwen audio.delta lesson=%s count=%s response_id=%s type=%s", lesson_id, audio_delta_count, response_id, etype)
+                    lifecycle_for_delta = socket.response_lifecycles.get(response_id)
+                    is_first_delta = lifecycle_for_delta is not None and not lifecycle_for_delta.first_audio_delta_logged
+                    if is_first_delta and lifecycle_for_delta is not None:
+                        lifecycle_for_delta.first_audio_delta_logged = True
+                    if is_first_delta or audio_delta_count == 1 or audio_delta_count % 50 == 0:
+                        logger.info(
+                            "qwen audio.delta lesson=%s count=%s response_id=%s type=%s sequence=%s first=%s",
+                            lesson_id, audio_delta_count, response_id, etype,
+                            event.get("sequence"), is_first_delta,
+                        )
                     await self._handle_audio_delta(socket, lesson_id, event, response_id)
                     continue
 
@@ -1143,6 +1284,10 @@ class LessonRealtimeHub:
 
                 if etype in {"response.cancelled", "response.cancel"}:
                     cancel_id = str(event.get("response_id") or socket.active_response_id or "")
+                    logger.info(
+                        "qwen response.cancel lesson=%s response_id=%s event=%s active_response=%s",
+                        lesson_id, cancel_id, etype, socket.active_response_id,
+                    )
                     await self._cancel_buffered_audio(
                         socket, response_id=cancel_id or None, reason="response_cancelled"
                     )
@@ -1239,6 +1384,11 @@ class LessonRealtimeHub:
                     response_id = str(response.get("id") or event.get("response_id") or socket.active_response_id or "")
                     status = str(response.get("status") or "")
                     gate = self._response_gate(socket, response_id)
+                    logger.warning(
+                        "qwen response.done received lesson=%s response_id=%s status=%s manifest_calls=%s",
+                        lesson_id, response_id, status,
+                        [item.get("call_id") for item in self._function_calls_from_done(event)],
+                    )
                     first_done = gate is not None and not gate.manifest_received
                     if gate is not None:
                         # Qwen's response.done payload is the authoritative
@@ -1429,6 +1579,306 @@ class LessonRealtimeHub:
                         socket.tool_call_results.pop(old_key, None)
                         socket.tool_call_locks.pop(old_key, None)
 
+    # -- asynchronous illustration generation -----------------------------
+
+    def _visual_is_stale(
+        self,
+        socket: LessonSocket,
+        *,
+        generation: int,
+        intent_key: str,
+        request_id: str,
+    ) -> bool:
+        """True when a background illustration result must not touch the board."""
+        if socket.closed.is_set():
+            return True
+        if self._sockets.get(socket.lesson_id) is not socket:
+            return True
+        if socket.draw_generation != generation:
+            return True
+        return socket.inflight_draw_intents.get(intent_key) != request_id
+
+    async def _mark_startup_visual_result(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        *,
+        ok: bool,
+        result: dict[str, Any],
+    ) -> None:
+        """Move startup bookkeeping to when the illustration actually lands."""
+        if ok:
+            socket.startup_has_board_event = True
+            socket.startup_has_visual_event = True
+            socket.last_draw_plan_event_at = time.monotonic()
+            if socket.last_board_event_at == 0:
+                socket.last_board_event_at = socket.last_draw_plan_event_at
+            socket.startup_phase = LessonStartupPhase.BOARD_EVENT_PERSISTED
+            async with self._lock:
+                self._startup_completed_lessons.add(lesson_id)
+                if self._startup_active_lease.get(lesson_id) == socket.lease_id:
+                    self._startup_active_lease.pop(lesson_id, None)
+            return
+        socket.startup_has_board_tool_call = False
+        socket.startup_phase = (
+            LessonStartupPhase.RESPONSE_STARTED
+            if (socket.last_qwen_audio_at or socket.last_qwen_transcript_at)
+            else LessonStartupPhase.PROMPT_SENT
+        )
+        try:
+            await socket.websocket.send_json(
+                {
+                    MSG_TYPE: "startup.status",
+                    "phase": "board_intent_failed",
+                    "message": "Preparing your first lesson...",
+                    "error": str(result.get("message") or "Board drawing failed"),
+                    "code": str(result.get("error") or "board_intent_failed"),
+                    "retryable": bool(result.get("retryable", True)),
+                }
+            )
+        except Exception:  # pragma: no cover - transport teardown
+            pass
+
+    async def _fast_ack_visual_tool(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        name: str,
+        arguments: Any,
+    ) -> dict[str, Any] | None:
+        """Acknowledge a drawing tool at once; never wait for the text model.
+
+        Qwen Realtime receives ``ok: true`` in the same turn and keeps speaking.
+        The validated reservation is handed to a background task which publishes
+        the completed illustration through the normal board event path.
+        """
+        from app.board.registry import ToolRegistry
+        from app.board.schemas import CreateBoardVisualArgs, CreateSvgIllustrationArgs
+
+        try:
+            parsed = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
+        except (TypeError, ValueError):
+            parsed = {}
+        # Both realtime drawing tools now produce sanitized SVG; only the
+        # legacy internal board_intent still uses the vector plan path.
+        is_svg = name in {"request_svg_illustration", "create_board_visual"}
+        try:
+            if name == "request_svg_illustration":
+                args = CreateSvgIllustrationArgs.model_validate(parsed)
+            elif name == "create_board_visual":
+                args = CreateBoardVisualArgs.model_validate(parsed)
+            else:
+                # Legacy board_intent maps onto the same visual pipeline.
+                from app.board.schemas import BoardIntentArgs
+
+                legacy = BoardIntentArgs.model_validate(parsed)
+                args = CreateBoardVisualArgs.model_validate(
+                    {
+                        "visual_type": "illustration",
+                        "instruction": legacy.intent,
+                        "complexity": "detailed",
+                        "context": {"region_hint": legacy.region_hint},
+                    }
+                )
+        except Exception as exc:
+            logger.warning(
+                "visual tool argument validation failed lesson=%s tool=%s error=%s",
+                lesson_id, name, exc,
+            )
+            # Let the normal registry path produce the controlled validation error.
+            return None
+
+        intent = str(
+            getattr(args, "visual_brief", None)
+            if name == "request_svg_illustration"
+            else getattr(args, "instruction", "")
+            or ""
+        ).strip()
+        if not intent:
+            return {
+                "ok": False,
+                "error": "invalid_arguments",
+                "message": "intent is required",
+                "retryable": True,
+            }
+        intent_key = " ".join(intent.split()).casefold()[:120]
+        inflight = socket.inflight_draw_intents.get(intent_key)
+        if inflight is not None:
+            task = socket.draw_tasks.get(inflight)
+            if task is not None and not task.done():
+                logger.info(
+                    "duplicate illustration intent acknowledged lesson=%s request=%s",
+                    lesson_id,
+                    inflight,
+                )
+                return {
+                    "ok": True,
+                    "accepted": True,
+                    "duplicate": True,
+                    "request_id": inflight,
+                    "message": "Illustration already in progress; the student can relax. Continue teaching.",
+                }
+
+        socket.startup_has_board_tool_call = True
+        socket.startup_phase = LessonStartupPhase.TOOL_CALL_RECEIVED
+        socket.last_board_director_started_at = time.monotonic()
+        socket.last_board_director_finished_at = 0.0
+        socket.last_board_director_error = None
+        await self._send_startup_status(
+            socket, "board_intent", "Creating the first board illustration..."
+        )
+
+        registry = ToolRegistry(
+            board=self._board or BoardService(),
+            trigger_system=self._trigger_system,
+        )
+        registry.set_lesson_publisher(self)
+        if is_svg:
+            # The shared reservation helper reads ``instruction``; SVG args use
+            # the richer ``visual_brief`` name exposed to the realtime model.
+            from types import SimpleNamespace
+
+            prepare_args: Any = SimpleNamespace(
+                instruction=intent,
+                context=getattr(args, "context", None),
+                visual_type="svg_illustration",
+                complexity="detailed",
+            )
+        else:
+            prepare_args = args
+        try:
+            async with session_scope() as db:
+                reservation = await registry.prepare_board_visual(
+                    db,
+                    lesson_id,
+                    prepare_args,
+                    source="qwen_tool",
+                    animate=True,
+                    format="svg" if is_svg else "vector",
+                )
+        except Exception:  # pragma: no cover - registry must not kill the socket
+            logger.exception("visual preparation failed lesson=%s", lesson_id)
+            reservation = {
+                "ok": False,
+                "error": "internal_error",
+                "message": "the illustration could not be prepared",
+                "retryable": False,
+            }
+        if isinstance(reservation, dict):
+            if not reservation.get("ok"):
+                await self._mark_startup_visual_result(
+                    socket, lesson_id, ok=False, result=reservation
+                )
+            return reservation
+
+        request_id = reservation.request_id
+        generation = socket.draw_generation
+        socket.inflight_draw_intents[intent_key] = request_id
+        task = asyncio.create_task(
+            self._run_background_visual(
+                socket, lesson_id, reservation, generation, intent_key, request_id
+            ),
+            name=f"clasrum-draw-{lesson_id}-{request_id}",
+        )
+        socket.draw_tasks[request_id] = task
+        logger.info(
+            "visual accepted asynchronously lesson=%s request=%s intent=%s",
+            lesson_id,
+            request_id,
+            intent[:120],
+        )
+        return {
+            "ok": True,
+            "accepted": True,
+            "async": True,
+            "request_id": request_id,
+            "message": (
+                "Detailed SVG illustration generation started in the background. "
+                "The student has been told to relax; continue teaching now and "
+                "refer to its labels when it appears."
+                if is_svg
+                else "Illustration generation started in the background. Continue teaching now."
+            ),
+        }
+
+    async def _run_background_visual(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        reservation: Any,
+        generation: int,
+        intent_key: str,
+        request_id: str,
+    ) -> None:
+        """Generate the illustration and publish it without gating audio."""
+        from app.board.registry import ToolRegistry
+
+        registry = ToolRegistry(
+            board=self._board or BoardService(),
+            trigger_system=self._trigger_system,
+        )
+        registry.set_lesson_publisher(self)
+        result: dict[str, Any]
+        try:
+            async with session_scope() as db:
+                result = await registry.generate_board_visual(
+                    db,
+                    lesson_id,
+                    reservation,
+                    is_stale=lambda: self._visual_is_stale(
+                        socket,
+                        generation=generation,
+                        intent_key=intent_key,
+                        request_id=request_id,
+                    ),
+                )
+        except asyncio.CancelledError:
+            logger.info("background illustration cancelled lesson=%s", lesson_id)
+            result = {
+                "ok": False,
+                "error": "drawing_cancelled",
+                "message": "illustration generation was cancelled",
+                "retryable": True,
+            }
+        except Exception:  # pragma: no cover - background task must never crash
+            logger.exception("background illustration failed lesson=%s", lesson_id)
+            result = {
+                "ok": False,
+                "error": "internal_error",
+                "message": "the illustration could not be generated",
+                "retryable": False,
+            }
+        # Check staleness before unregistering this task: the inflight entry is
+        # part of what proves the result still belongs to the current turn.
+        stale = self._visual_is_stale(
+            socket,
+            generation=generation,
+            intent_key=intent_key,
+            request_id=request_id,
+        )
+        socket.inflight_draw_intents.pop(intent_key, None)
+        socket.draw_tasks.pop(request_id, None)
+
+        ok = bool(result.get("ok")) and not stale
+        socket.last_board_director_finished_at = time.monotonic()
+        if not ok:
+            socket.last_board_director_error = str(
+                result.get("message") or result.get("error") or "board_visual_failed"
+            )
+        await self._mark_startup_visual_result(socket, lesson_id, ok=ok, result=result)
+        logger.info(
+            "background illustration finished lesson=%s request=%s ok=%s",
+            lesson_id,
+            request_id,
+            ok,
+        )
+
+    async def drain_draw_tasks(self, socket: LessonSocket) -> None:
+        """Wait for owned illustration tasks (used by shutdown and tests)."""
+        pending = [task for task in socket.draw_tasks.values() if not task.done()]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def _execute_qwen_tool_call(
         self,
         socket: LessonSocket,
@@ -1450,7 +1900,33 @@ class LessonRealtimeHub:
         response_id = str(response_id or event.get("response_id") or socket.active_response_id or "")
         if response_id and response_id in socket.response_lifecycles:
             socket.response_lifecycles[response_id].has_function_call = True
-        logger.info("qwen function_call lesson=%s name=%s call_id=%s response_id=%s", lesson_id, name, call_id, response_id)
+        logger.warning("qwen function_call lesson=%s name=%s call_id=%s response_id=%s", lesson_id, name, call_id, response_id)
+
+        if name in DRAWING_TOOL_NAMES:
+            # Fast path: validate + reserve, acknowledge Qwen immediately, and
+            # generate the illustration in a background task. The response gate
+            # settles on this acknowledgement, so audio is never held for the
+            # text model.
+            ack = await self._fast_ack_visual_tool(socket, lesson_id, name, arguments)
+            if ack is not None:
+                if response_id and response_id in socket.response_lifecycles:
+                    lifecycle = socket.response_lifecycles[response_id]
+                    lifecycle.function_call_executed_ok = (
+                        lifecycle.function_call_executed_ok is not False
+                        and bool(ack.get("ok"))
+                    )
+                try:
+                    if socket.qwen is not None:
+                        await socket.qwen.function_call_output(call_id, json.dumps(ack))
+                except Exception:  # pragma: no cover - transport teardown
+                    logger.warning("visual ack failed lesson=%s call_id=%s", lesson_id, call_id, exc_info=True)
+                return ack
+            return {
+                "ok": False,
+                "error": "invalid_arguments",
+                "message": "invalid drawing arguments",
+                "retryable": True,
+            }
 
         if name == "wait_for_student":
             # A sibling tool may have failed and discarded this response while
@@ -1486,6 +1962,8 @@ class LessonRealtimeHub:
                 reason = "The tutor asked a question that needs your answer."
             socket.waiting_for_student = True
             socket.auto_continue_count = 0
+            socket.continuation_by_response.clear()
+            socket.continuations_this_turn = 0
             socket.mic_unlocked = True
             socket.mic_request_id = call_id
             socket.audio_turn_active = False
@@ -1533,15 +2011,6 @@ class LessonRealtimeHub:
             # drop the tutor's closing words. A genuinely failed tool in the
             # same response still discards audio via _on_tool_call_settled().
 
-        if name == "board_intent":
-            socket.startup_has_board_tool_call = True
-            socket.startup_phase = LessonStartupPhase.TOOL_CALL_RECEIVED
-            socket.last_board_director_started_at = _time.monotonic()
-            socket.last_board_director_finished_at = 0.0
-            socket.last_board_director_error = None
-            await self._send_startup_status(socket, "board_intent", "Creating the first board illustration...")
-            logger.info("board_intent tool_call received lesson=%s call_id=%s response_id=%s", lesson_id, call_id, response_id)
-
         registry = ToolRegistry(
             board=self._board or BoardService(),
             trigger_system=self._trigger_system,
@@ -1575,31 +2044,6 @@ class LessonRealtimeHub:
                 lifecycle.function_call_executed_ok = (
                     lifecycle.function_call_executed_ok is not False and ok
                 )
-            if name in {"board_intent", "create_board_visual"}:
-                socket.last_board_director_finished_at = _time.monotonic()
-                if not ok:
-                    socket.last_board_director_error = str((result or {}).get("message") or (result or {}).get("error") or "board_visual_failed")
-                else:
-                    socket.last_board_director_error = None
-                    socket.startup_has_board_event = True
-                    socket.startup_has_visual_event = True
-                    socket.last_draw_plan_event_at = _time.monotonic()
-                    socket.startup_phase = LessonStartupPhase.BOARD_EVENT_PERSISTED
-                    if socket.last_board_event_at == 0:
-                        socket.last_board_event_at = socket.last_draw_plan_event_at
-                    async with self._lock:
-                        self._startup_completed_lessons.add(lesson_id)
-                        if self._startup_active_lease.get(lesson_id) == socket.lease_id:
-                            self._startup_active_lease.pop(lesson_id, None)
-                logger.info(
-                    "board_intent handled lesson=%s ok=%s duration_ms=%.1f error=%s seq=%s",
-                    lesson_id,
-                    ok,
-                    (_time.perf_counter() - started) * 1000,
-                    (result.get("error") if isinstance(result, dict) and not ok else None),
-                    (result.get("sequence") if isinstance(result, dict) else None),
-                )
-
         if isinstance(result, dict) and not result.get("ok"):
             logger.warning(
                 "tool call failed lesson=%s tool=%s call_id=%s code=%s retryable=%s message=%s",
@@ -1610,24 +2054,6 @@ class LessonRealtimeHub:
                 result.get("retryable"),
                 str(result.get("message") or "")[:240],
             )
-            if name == "board_intent":
-                # Allow controlled recovery: a failed board_intent does not satisfy startup.
-                socket.startup_has_board_tool_call = False
-                socket.startup_phase = LessonStartupPhase.RESPONSE_STARTED if (socket.last_qwen_audio_at or socket.last_qwen_transcript_at) else LessonStartupPhase.PROMPT_SENT
-                try:
-                    await socket.websocket.send_json(
-                        {
-                            MSG_TYPE: "startup.status",
-                            "phase": "board_intent_failed",
-                            "message": "Preparing your first lesson...",
-                            "error": str(result.get("message") or "Board drawing failed"),
-                            "code": str(result.get("error") or "board_intent_failed"),
-                            "retryable": bool(result.get("retryable", True)),
-                        }
-                    )
-                except Exception:  # pragma: no cover
-                    pass
-
         try:
             if socket.qwen is not None:
                 await socket.qwen.function_call_output(call_id, json.dumps(result))
@@ -1769,6 +2195,80 @@ class LessonRealtimeHub:
         except Exception:  # pragma: no cover - guard must never break the hub
             logger.warning("response.create guard failed lesson=%s", socket.lesson_id, exc_info=True)
 
+    async def _request_teaching_continuation(
+        self,
+        socket: LessonSocket,
+        *,
+        origin_response_id: str,
+        reason: str,
+        force: bool = True,
+        audio_only_recovery: bool = False,
+        prompt: str | None = None,
+    ) -> bool:
+        """The single guarded way to ask Qwen for the *next* teaching turn.
+
+        A completed response may be continued at most once. Student turns clear
+        the ledger in `_lock_answer_mic`, so a new question can start a fresh
+        teaching chain while a completed turn can never spawn a loop.
+        """
+        if not origin_response_id:
+            logger.warning(
+                "continuation skipped lesson=%s reason=%s detail=missing_origin",
+                socket.lesson_id, reason,
+            )
+            return False
+        if origin_response_id in socket.continuation_by_response:
+            logger.warning(
+                "continuation skipped lesson=%s reason=%s detail=already_continued origin=%s",
+                socket.lesson_id, reason, origin_response_id,
+            )
+            return False
+        if not (socket.startup_has_board_event or socket.last_board_event_at > 0):
+            logger.warning(
+                "continuation skipped lesson=%s reason=%s detail=teaching_not_ready origin=%s",
+                socket.lesson_id, reason, origin_response_id,
+            )
+            return False
+        if socket.waiting_for_student or socket.lesson_finished or socket.closed.is_set():
+            logger.warning(
+                "continuation skipped lesson=%s reason=%s detail=turn_not_permitted origin=%s waiting=%s finished=%s",
+                socket.lesson_id, reason, origin_response_id,
+                socket.waiting_for_student, socket.lesson_finished,
+            )
+            return False
+        before_create = None
+        if prompt:
+            # A watchdog/cancelled turn must be resumed with fresh user input;
+            # a bare response.create is rejected by Qwen as "cannot continue a
+            # cancelled tool turn" and was the source of a self-response loop.
+            async def send_prompt() -> bool:
+                try:
+                    await socket.qwen.prompt_text(prompt)
+                    return True
+                except Exception:  # pragma: no cover - transport best effort
+                    logger.warning("continuation prompt failed lesson=%s", socket.lesson_id, exc_info=True)
+                    return False
+
+            before_create = send_prompt
+        requested = await self._request_response(
+            socket,
+            reason=f"{reason}:origin={origin_response_id}",
+            force=force,
+            audio_only_recovery=audio_only_recovery,
+            before_create=before_create,
+        )
+        if requested:
+            socket.continuations_this_turn += 1
+            socket.continuation_by_response[origin_response_id] = reason
+            if len(socket.continuation_by_response) > 64:
+                oldest = next(iter(socket.continuation_by_response))
+                socket.continuation_by_response.pop(oldest, None)
+            logger.warning(
+                "continuation executed lesson=%s reason=%s origin=%s",
+                socket.lesson_id, reason, origin_response_id,
+            )
+        return requested
+
     async def _request_response(
         self,
         socket: LessonSocket,
@@ -1786,6 +2286,11 @@ class LessonRealtimeHub:
         guard is reserved, so a skipped create cannot strand an instruction in
         Qwen's conversation history.
         """
+        logger.warning(
+            "continuation scheduled lesson=%s reason=%s waiting=%s active=%s finished=%s",
+            socket.lesson_id, reason, socket.waiting_for_student,
+            socket.active_response_id, socket.lesson_finished,
+        )
         if socket.closed.is_set() or socket.qwen is None:
             logger.info("response.create skipped reason=%s lesson=%s (socket closed)", reason, socket.lesson_id)
             return False
@@ -1865,7 +2370,7 @@ class LessonRealtimeHub:
                 socket.qwen.create_response(),
                 timeout=CREATE_RESPONSE_CALL_TIMEOUT_SECONDS,
             )
-            logger.info("response.create requested reason=%s lesson=%s", reason, socket.lesson_id)
+            logger.warning("continuation executed response.create reason=%s lesson=%s", reason, socket.lesson_id)
             return True
         except asyncio.TimeoutError:
             logger.warning(
@@ -2002,7 +2507,11 @@ class LessonRealtimeHub:
                         "response": {"id": response_id, "status": "cancelled"},
                     }
                     gate.done_event = None
-                    await self._finalize_response(socket, done_event)
+                    # A cancelled/failed turn is terminal: settle it and do NOT
+                    # manufacture a new tutor response from local cleanup.
+                    await self._finalize_response(
+                        socket, done_event, allow_continuation=False
+                    )
                     return
                 tool_keys = [
                     key for key, task in socket.tool_tasks.items()
@@ -2028,9 +2537,12 @@ class LessonRealtimeHub:
                         "response": {"id": response_id, "status": "incomplete"},
                     }
                     gate.done_event = None
-                    await self._finalize_response(socket, done_event)
-                    await self._request_response(
-                        socket, reason="watchdog_tool_timeout", force=True
+                    # Settle locally, then resume with ONE explicit prompt. A bare
+                    # response.create here used to loop ("Cannot continue a
+                    # cancelled tool turn").
+                    # A watchdog is local cleanup, never a student turn.
+                    await self._finalize_response(
+                        socket, done_event, allow_continuation=False
                     )
                     return
                 if gate.manifest_received and gate.can_release_audio():
@@ -2056,15 +2568,15 @@ class LessonRealtimeHub:
                     await self._cancel_buffered_audio(
                         socket, response_id=response_id, reason="response_watchdog_timeout"
                     )
+                    # Never manufacture a new teaching turn from a watchdog.
+                    # A stalled/cancelled response must not answer itself.
                     await self._finalize_response(
                         socket,
                         {
                             "type": "response.done",
                             "response": {"id": response_id, "status": "incomplete"},
                         },
-                    )
-                    await self._request_response(
-                        socket, reason="response_watchdog_recovery", force=True
+                        allow_continuation=False,
                     )
                     return
         except asyncio.CancelledError:
@@ -2179,6 +2691,9 @@ class LessonRealtimeHub:
             "data": event.get("delta", ""),
             "sample_rate": get_settings().qwen_output_sample_rate,
             "sequence": order_sequence,
+            # The client needs the owning response id to scope sequence/duplicate
+            # tracking to one turn; sequences restart at 0 on each response.
+            "response_id": response_id,
         }
         gate.had_audio = True
         gate.buffer.append((order_sequence, len(gate.buffer), payload))
@@ -2309,6 +2824,16 @@ class LessonRealtimeHub:
         self, socket: LessonSocket, *, reason: str
     ) -> None:
         await self._cancel_buffered_audio(socket, reason=reason)
+        # A superseded/interrupted turn must not let an in-flight illustration
+        # publish a stale result later. Bump first so every stale check fails.
+        socket.draw_generation += 1
+        socket.continuation_by_response.clear()
+        socket.continuations_this_turn = 0
+        for request_id, task in list(socket.draw_tasks.items()):
+            if not task.done():
+                task.cancel()
+            socket.draw_tasks.pop(request_id, None)
+        socket.inflight_draw_intents.clear()
         for key, task in list(socket.tool_tasks.items()):
             if not task.done():
                 task.cancel()
@@ -2555,7 +3080,11 @@ class LessonRealtimeHub:
         )
 
     async def _finalize_response(
-        self, socket: LessonSocket, event: dict[str, Any]
+        self,
+        socket: LessonSocket,
+        event: dict[str, Any],
+        *,
+        allow_continuation: bool = True,
     ) -> None:
         """Handle a Qwen response.done once its audio gate and tools are settled."""
         lesson_id = socket.lesson_id
@@ -2580,7 +3109,7 @@ class LessonRealtimeHub:
         socket.active_response_id = None if socket.active_response_id == response_id else socket.active_response_id
         has_board_call_in_response = bool(gate.has_board_call) if gate is not None else False
         board_satisfied = self._startup_board_ready(socket)
-        logger.info(
+        logger.warning(
             "qwen response.done lesson=%s response_id=%s status=%s has_audio=%s has_text=%s has_function_call=%s board_tool_call=%s board_satisfied=%s",
             lesson_id, response_id, status,
             bool(lifecycle.has_audio) if lifecycle else None,
@@ -2599,6 +3128,13 @@ class LessonRealtimeHub:
                 socket, response_id=response_id, reason=f"response_{status}"
             )
 
+        if not allow_continuation:
+            logger.info(
+                "continuation skipped lesson=%s response_id=%s reason=watchdog_local_settlement",
+                lesson_id, response_id,
+            )
+            return
+
         gap_repeat_instruction = ""
         gap_repeat_eligible = (
             gate is not None
@@ -2612,29 +3148,13 @@ class LessonRealtimeHub:
             and not socket.waiting_for_student
             and not socket.lesson_finished
         )
-        if gap_repeat_eligible and gate is not None and board_satisfied:
-            # One bounded repeat. Qwen has no audio replay event, so this is a
-            # fresh spoken turn, explicitly constrained to speech only. Only
-            # add the instruction when it can be honored: startup nudges below
-            # legitimately require board tools and must not contradict it.
-            gate.gap_recovery_attempted = True
-            socket.audio_gap_repeats += 1
-            gap_repeat_instruction = (
-                " The previous spoken explanation lost audio chunks. Repeat only that "
-                "spoken explanation now, using different words where helpful. Do not call "
-                "any board tool, do not rewrite the board, and do not ask a new question; "
-                "then continue teaching."
-            )
-            repeated = await self._prompt_text(
-                socket,
-                "System instruction:" + gap_repeat_instruction,
-                reason="audio_gap_repeat",
-                audio_only_recovery=True,
-            )
-            if repeated:
-                return
+        # Audio gaps never create a response on their own. In manual mode only
+        # a committed student turn or an explicitly authorized continuation may
+        # call response.create.
+        gap_repeat_instruction = ""
+        if gap_repeat_eligible and gate is not None:
             logger.warning(
-                "audio gap repeat request skipped lesson=%s response_id=%s",
+                "audio gap settled without response.create lesson=%s response_id=%s",
                 lesson_id, response_id,
             )
 
@@ -2668,10 +3188,10 @@ class LessonRealtimeHub:
             await self._send_startup_status(socket, "recovering", "Preparing your first lesson...")
             await self._prompt_text(
                 socket,
-                "System instruction: Only the lesson title is needed. If the lesson title is not on the board, "
-                "write it first with board_write_on_board, then START TEACHING immediately. Drawing a diagram is "
-                "optional; you may call create_board_visual later only if a diagram helps, and you should keep "
-                "teaching while it draws asynchronously. Do not wait for the student. Keep the warm, natural "
+                "System instruction: Write the lesson title first with board_write_on_board (style h2), then "
+                "2-4 key terms as separate short lines, then draw a diagram or illustration to visually demonstrate the explanation, "
+                "then START TEACHING immediately. Call request_svg_illustration or create_board_visual while you keep teaching. "
+                "Do not wait for the student. Keep the warm, natural "
                 "one-to-one tone; don't use canned phrases." + gap_repeat_instruction,
                 reason="startup_recovery_no_board_call",
             )
@@ -2687,26 +3207,57 @@ class LessonRealtimeHub:
             await self._prompt_text(
                 socket,
                 "System instruction: The previous diagram attempt did not produce a visible board update. "
-                "Call create_board_visual again with a clear intent for a diagram that explains the core concept, "
-                "using accurate short labels and stage cues. Then continue teaching aloud in a warm, "
+                "Call request_svg_illustration (or create_board_visual for an abstract layout) again with a "
+                "detailed brief and accurate, non-overlapping labels. Then continue teaching aloud in a warm, "
                 "natural, one-to-one way without canned phrases."
                 + gap_repeat_instruction,
                 reason="startup_recovery_board_failed",
             )
 
         if recovery_nudged:
+            logger.info(
+                "continuation delegated to startup recovery lesson=%s response_id=%s",
+                lesson_id, response_id,
+            )
             return
 
         if lifecycle is not None and lifecycle.has_function_call:
-            # Tool continuations are hub-managed and only after a successful,
-            # persisted result. wait_for_student/lesson_finish stop here.
-            if (
-                lifecycle.function_call_executed_ok is True
-                and (gate is None or gate.calls_settled_successfully())
-                and not self._gate_has_flow_control_call(gate)
-            ):
-                await self._request_response(
-                    socket, reason="tool_continuation", force=True
+            # Tool continuations are hub-managed. A failed/non-persisted tool
+            # must not silently end the lesson: ask for a fresh *audio-only*
+            # turn so the failed board tool cannot be repeated in a loop.
+            if self._gate_has_flow_control_call(gate):
+                logger.info(
+                    "tool continuation skipped lesson=%s response_id=%s reason=flow_control_wait_for_student_or_finish",
+                    lesson_id, response_id,
+                )
+                return
+            settled = gate is None or gate.calls_settled_successfully()
+            ok = lifecycle.function_call_executed_ok is True and settled
+            if ok:
+                logger.info(
+                    "tool continuation scheduled lesson=%s response_id=%s reason=tool_result_persisted",
+                    lesson_id, response_id,
+                )
+                await self._request_teaching_continuation(
+                    socket,
+                    origin_response_id=response_id,
+                    reason="tool_continuation",
+                )
+            elif settled:
+                # Preserve the existing failed-tool contract (no false spoken
+                # confirmation); make the skip explicit in diagnostics.
+                logger.info(
+                    "tool continuation skipped lesson=%s response_id=%s reason=tool_result_failed",
+                    lesson_id, response_id,
+                )
+            else:
+                pending = [
+                    call_id for call_id, call in (gate.calls.items() if gate else ())
+                    if not call.settled
+                ]
+                logger.warning(
+                    "tool continuation deferred lesson=%s response_id=%s reason=pending_tool_calls calls=%s",
+                    lesson_id, response_id, pending,
                 )
             return
 
@@ -2752,7 +3303,10 @@ class LessonRealtimeHub:
                     "continuation watchdog: empty teaching response lesson=%s response_id=%s status=%s",
                     lesson_id, response_id, status,
                 )
-                await self._request_response(socket, reason="continuation_watchdog_empty")
+                logger.warning(
+                    "continuation watchdog: empty response settled without creating a response "
+                    "lesson=%s response_id=%s", lesson_id, response_id,
+                )
             except asyncio.CancelledError:
                 return
             except Exception:  # pragma: no cover
@@ -2867,10 +3421,11 @@ class LessonRealtimeHub:
                     + conversational_opening
                     + name_hint + " "
                     "Begin teaching immediately without waiting for the student to speak first. "
-                    "Your first board call must be board_write_on_board writing ONLY the lesson title as ONE short line (style h2). "
-                    "After that, START TEACHING immediately. Drawing a diagram is NOT compulsory. "
-                    "Only call create_board_visual LATER, and only if a diagram genuinely helps; drawing is asynchronous, so CONTINUE TEACHING right away without waiting. "
-                    "If the tool result lists 'cue_phrases', say each exact phrase aloud while explaining its stage. "
+                    "Your first board calls must be board_write_on_board: write ONLY the lesson title first as ONE short line (style h2), then 2-4 key terms of this lesson as separate short lines. "
+                    "After writing these first keywords, draw a diagram or illustration to visually demonstrate the explanation: "
+                    "tell the student you are preparing a sketch and they can relax, then call request_svg_illustration for physical things or create_board_visual for abstract diagrams; both return sanitized SVG in the background, so CONTINUE TEACHING right away without waiting. "
+                    "After that, START TEACHING immediately in speech. "
+                    "When the illustration appears, explain it aloud and explicitly reference its labels, arrows and equations. "
                     "Write ONE short line per board_write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
                     "explaining at that moment; make a separate call for every additional line. Never dump a block of text or "
@@ -2893,8 +3448,9 @@ class LessonRealtimeHub:
                     + name_hint + " "
                     "Briefly reorient the student in your own words and continue from the current progress; "
                     "acknowledge what you've done together so far without repeating it. "
-                    "Drawing a concept diagram is not compulsory; only call create_board_visual if a diagram helps, "
-                    "and keep teaching while it draws asynchronously; say each returned cue phrase aloud as its stage is explained. "
+                    "After writing the first keywords, draw a concept diagram or illustration to visually demonstrate the explanation; "
+                    "call create_board_visual or request_svg_illustration and keep teaching while it draws asynchronously; "
+                    "say each returned cue phrase aloud as its stage is explained. "
                     "Do not repeat already completed content or any line already on the board; use board_intent only for new or resumed visuals. "
                     "Write each new heading, definition or equation with board_write_on_board as ONE short line per call "
                     "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
@@ -3030,18 +3586,17 @@ class LessonRealtimeHub:
         if (now - socket.last_auto_continue_at) < AUTO_CONTINUE_COOLDOWN_SECONDS:
             _skip("cooldown")
             return
-        if socket.auto_continue_count >= MAX_AUTO_CONTINUES_PER_TURN:
-            logger.warning(
-                "auto-continue cap reached lesson=%s response_id=%s count=%s (student turn will reset)",
-                lesson_id, response_id, socket.auto_continue_count,
-            )
+        if socket.continuations_this_turn >= MAX_AUTO_CONTINUES_PER_TURN:
+            _skip(f"continuation_cap_reached={socket.continuations_this_turn}")
             return
         socket.auto_continue_count += 1
         socket.last_auto_continue_at = now
         # This path has its own 1s cooldown above; the response has already
         # completed, so the creation-time cooldown must not stall the step.
-        requested = await self._request_response(
-            socket, reason="auto_continue", force=True
+        requested = await self._request_teaching_continuation(
+            socket,
+            origin_response_id=response_id,
+            reason="auto_continue",
         )
         if requested:
             logger.info(
@@ -3110,17 +3665,19 @@ class LessonRealtimeHub:
                             nudge = (
                                 "System instruction: The lesson is connected. Begin teaching now. "
                                 "First call board_write_on_board to write ONLY the lesson title as one short line (style h2). "
-                                "Immediately call create_board_visual to draw a concept diagram and say its cue phrases aloud as stages appear. "
-                                "Then write one short line per call (1-8 words, no newlines) as you teach. Keep teaching automatically; "
+                                "Then write 2-4 key terms, then draw a diagram or illustration to visually demonstrate the explanation. "
+                                "Start teaching immediately with one short line per call (1-8 words, no newlines). "
+                                "Call create_board_visual or request_svg_illustration: generation is asynchronous, so keep speaking and "
+                                "explicitly refer to the labels of the finished illustration. Keep teaching automatically; "
                                 "only call wait_for_student when you need the student's answer. Keep the warm, natural one-to-one "
                                 "tone; don't use canned phrases."
                             )
                             reason = "watchdog_nudge_start"
                         else:
                             nudge = (
-                                "System instruction: Continue teaching, but the concept diagram is still missing. "
-                                "Call create_board_visual now with accurate short labels and stage cues, then continue explaining aloud. "
-                                "Write one short line per call (1-8 words, no newlines) only after the diagram exists. "
+                                "System instruction: Continue teaching now; do not wait for a diagram. "
+                                "If a diagram genuinely helps, call create_board_visual with accurate short labels, then keep explaining aloud "
+                                "and reference its labels once it appears. Write one short line per call (1-8 words, no newlines) while you teach. "
                                 "Keep teaching after each spoken turn; pause only via wait_for_student. Keep the warm, natural "
                                 "one-to-one tone; don't use canned phrases."
                             )
@@ -3401,12 +3958,21 @@ def _teacher_instructions(
         f"level. The student-level hint is only a starting point: never assume "
         f"what they already know without evidence; ask, listen, and adapt. "
         f"Concepts to cover: {concept_list}. "
-        f"Rules: (1) Write ONLY the lesson title FIRST with board_write_on_board using "
-        f"style h2, as ONE short line. (2) Then START TEACHING immediately. Drawing a "
-        f"diagram is NOT compulsory. Only call create_board_visual LATER, and only when a "
-        f"diagram genuinely helps; drawing is asynchronous. When you call the draw tool, "
-        f"CONTINUE TEACHING right away without waiting for it. If the tool result lists "
-        f"'cue_phrases', say each exact phrase aloud while explaining that stage. "
+        f"Rules: (1) At the very start, write the lesson title FIRST with "
+        f"board_write_on_board using style h2 (one short line), then write 2-4 key "
+        f"terms of this lesson as separate short board_write_on_board lines. "
+        f"(2) Then START TEACHING immediately in speech. Drawing a diagram is not compulsory, but after writing the first keywords "
+        f"you should draw diagrams or illustrations to visually demonstrate the explanation. Prefer "
+        f"request_svg_illustration for physical objects, structures, cross-sections, "
+        f"apparatus, circuits, molecules or organisms: give a rich visual_brief with "
+        f"viewpoint, real parts, clear NON-OVERLAPPING labels, arrows and equations. "
+        f"For abstract vector diagrams use create_board_visual instead. "
+        f"BEFORE calling any draw tool, tell the student briefly that you are preparing "
+        f"a sketch and they can relax while it appears. Drawing is asynchronous: "
+        f"CONTINUE TEACHING right away without waiting for it. The illustration appears "
+        f"complete on the board: verbally explain it and explicitly name the labels, "
+        f"arrows and equations it contains. Write the key terms yourself with "
+        f"board_write_on_board as you teach; the text model only draws the picture. "
         f"(3) Teach aloud and write on the board ONE SHORT LINE PER TOOL "
         f"CALL: each board_write_on_board call must contain only one line of 1-8 words "
         f"(one or two words is fine), with no newlines, no paragraphs and no lists. Make a "

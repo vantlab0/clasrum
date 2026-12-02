@@ -31,6 +31,8 @@ class LearningContextService {
   Future<String> generate({
     required String topic,
     String? learningLevel,
+    String feature = 'lesson',
+    List<String> images = const <String>[],
   }) async {
     final response = await _http.post(
       config.apiUri('/ai/learning-context'),
@@ -39,6 +41,8 @@ class LearningContextService {
         'topic': topic.trim(),
         if (learningLevel != null && learningLevel.trim().isNotEmpty)
           'learning_level': learningLevel.trim(),
+        'feature': feature,
+        if (images.isNotEmpty) 'images': images.take(4).toList(),
       }),
     );
 

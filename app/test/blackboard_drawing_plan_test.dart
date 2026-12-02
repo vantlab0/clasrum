@@ -245,6 +245,40 @@ void main() {
     });
   });
 
+  group('Optional subtle animation', () {
+    test('animation is parsed and preserved without changing visibility', () {
+      final raw = _basePlan();
+      (raw['elements'] as List)[0]['animation'] = <String, dynamic>{
+        'kind': 'flow',
+        'amplitude': 0.2,
+        'period_ms': 2000,
+        'phase_ms': 100,
+      };
+      final plan = DrawingPlan.parse(raw);
+      final motion = plan.elements.first.animation;
+      expect(motion, isNotNull);
+      expect(motion!.kind, DrawingAnimationKind.flow);
+      expect(motion.amplitude, 0.2);
+      expect(plan.toJson()['elements'][0]['animation']['kind'], 'flow');
+
+      final transform = BoardTransform.fromSize(const ui.Size(800, 600));
+      final recorder = ui.PictureRecorder();
+      final result = GenerativeDrawingRenderer.render(
+        ui.Canvas(recorder), plan, transform,
+        progress: 1.0, animationClockMs: 250,
+      );
+      recorder.endRecording();
+      expect(result.elementBounds.length, 3);
+    });
+
+    test('unknown motion is treated as static', () {
+      final raw = _basePlan();
+      (raw['elements'] as List)[0]['animation'] = {'kind': 'teleport'};
+      final plan = DrawingPlan.parse(raw);
+      expect(plan.elements.first.animation, isNull);
+    });
+  });
+
   group('Timeline and stages', () {
     test('computes total duration with stages, delays, pauses', () {
       final plan = DrawingPlan.parse(_basePlan());
@@ -271,17 +305,13 @@ void main() {
   });
 
   group('Renderer', () {
-    test('cue-gated stages stay hidden until their keyword fires', () {
+    test('complete illustration ignores legacy stage cues', () {
       final plan = DrawingPlan.parse(_basePlan());
       final transform = BoardTransform.fromSize(const ui.Size(800, 600));
 
-      ui.PictureRecorder recorder;
-      ui.Canvas canvas;
-      GenerativeRenderResult result;
-
-      recorder = ui.PictureRecorder();
-      canvas = ui.Canvas(recorder);
-      result = GenerativeDrawingRenderer.render(
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final result = GenerativeDrawingRenderer.render(
         canvas,
         plan,
         transform,
@@ -289,41 +319,25 @@ void main() {
         stageProgress: const <int, double>{1: 1.0, 2: 0.0, 3: 0.0},
       );
       recorder.endRecording();
-      expect(result.elementBounds.keys, <String>{'body'});
-
-      recorder = ui.PictureRecorder();
-      canvas = ui.Canvas(recorder);
-      result = GenerativeDrawingRenderer.render(
-        canvas,
-        plan,
-        transform,
-        progress: 1.0,
-        stageProgress: const <int, double>{1: 1.0, 2: 0.5, 3: 0.0},
-      );
-      recorder.endRecording();
-      expect(result.elementBounds.keys, <String>{'body', 'tail'});
+      expect(result.elementBounds.keys, <String>{'body', 'tail', 'label'});
     });
 
-    test('progressive reveal renders partial then full', () {
+    test('all elements render immediately at any progress value', () {
       final plan = DrawingPlan.parse(_basePlan());
       final transform = BoardTransform.fromSize(const ui.Size(800, 600));
-      final recorder1 = ui.PictureRecorder();
-      final canvas1 = ui.Canvas(recorder1);
-      final r1 = GenerativeDrawingRenderer.render(canvas1, plan, transform, progress: 0.0);
-      recorder1.endRecording();
-      expect(r1.elementBounds, isEmpty);
-
-      final recorder2 = ui.PictureRecorder();
-      final canvas2 = ui.Canvas(recorder2);
-      final r2 = GenerativeDrawingRenderer.render(canvas2, plan, transform, progress: 0.5);
-      recorder2.endRecording();
-      expect(r2.elementBounds.isNotEmpty, isTrue);
-
-      final recorder3 = ui.PictureRecorder();
-      final canvas3 = ui.Canvas(recorder3);
-      final r3 = GenerativeDrawingRenderer.render(canvas3, plan, transform, progress: 1.0);
-      recorder3.endRecording();
-      expect(r3.elementBounds.length, 3);
+      for (final progress in <double>[0.0, 0.5, 1.0]) {
+        final recorder = ui.PictureRecorder();
+        final canvas = ui.Canvas(recorder);
+        final result = GenerativeDrawingRenderer.render(
+          canvas,
+          plan,
+          transform,
+          progress: progress,
+        );
+        recorder.endRecording();
+        expect(result.elementBounds.length, 3,
+            reason: 'no staged reveal or chalk-writing animation at progress $progress');
+      }
     });
 
     test('offscreen plan elements are culled and placement maps bounds', () {

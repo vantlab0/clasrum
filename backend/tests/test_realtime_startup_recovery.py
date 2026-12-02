@@ -75,6 +75,15 @@ class ScriptedQwen:
         await self._queue.put(None)
 
 
+async def _drain_drawings(hub: LessonRealtimeHub, socket: LessonSocket) -> None:
+    """Background illustration generation must finish before assertions."""
+    for _ in range(200):
+        if not socket.draw_tasks:
+            break
+        await asyncio.sleep(0.01)
+    await hub.drain_draw_tasks(socket)
+
+
 async def _create_lesson(*, topic: str = "Fractions", status: str = "live") -> str:
     async with session_scope() as db:
         user = await db.get(User, "student-1")
@@ -134,10 +143,13 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
         hub._sockets[lesson_id] = socket
         hub._all.setdefault(lesson_id, set()).add(socket)
 
-    async def fake_director(_context):
-        return _valid_plan("Fractions")
+    async def fake_director(_context, brief, *, feedback=""):
+        return {
+            "svg": '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+                   '<rect x="10" y="10" width="80" height="40" fill="#2979FF"/></svg>'
+        }
 
-    monkeypatch.setattr("app.board.intent_handler.call_board_director", fake_director)
+    monkeypatch.setattr("app.board.intent_handler.call_svg_director", fake_director)
 
     # Initial prompt
     async with session_scope() as db:
@@ -201,11 +213,11 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
     board_msgs = [m for m in ws.sent if m.get("type") == "board.event"]
     assert board_msgs, f"no board.event: {[m.get('type') for m in ws.sent]}"
     evt = board_msgs[0]["event"]
-    assert evt["type"] == "draw_plan"
+    assert evt["type"] == "svg_illustration"
 
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson_id)
-        assert any(e.type == "draw_plan" for e in events)
+        assert any(e.type == "svg_illustration" for e in events)
 
     assert socket.startup_has_board_event is True
     assert socket.startup_has_visual_event is True
@@ -236,6 +248,7 @@ async def test_reconnect_after_successful_start_does_not_duplicate(monkeypatch) 
         await hub._maybe_start_initial_teaching(s1, lesson, {"topic": "Fractions", "subject": "Math", "learning_level": "beginner", "plan": {}, "lesson_state": {}}, {"last_sequence": 0}, 0)
     # Simulate board_intent producing event
     await hub._handle_qwen_tool_call(s1, lesson_id, {"call_id": "c1", "name": "board_intent", "arguments": {"intent": "heading", "focus": "new_content"}})
+    await _drain_drawings(hub, s1)
     assert any(m.get("type") == "board.event" for m in ws1.sent)
 
     # Second socket reconnects: should not restart from beginning.
@@ -285,10 +298,12 @@ async def test_failed_startup_can_retry(monkeypatch) -> None:
 
     # First attempt fails (director timeout -> tool returns ok=false, hub marks recovery).
     await hub._handle_qwen_tool_call(socket, lesson_id, {"call_id": "c1", "name": "board_intent", "arguments": {"intent": "heading", "focus": "new_content"}})
+    await _drain_drawings(hub, socket)
     assert socket.startup_has_board_event is False
 
     # Second attempt succeeds.
     await hub._handle_qwen_tool_call(socket, lesson_id, {"call_id": "c2", "name": "board_intent", "arguments": {"intent": "heading", "focus": "new_content"}})
+    await _drain_drawings(hub, socket)
     assert socket.startup_has_board_event is True
     assert any(m.get("type") == "board.event" for m in ws.sent)
 
@@ -311,6 +326,7 @@ async def test_board_director_timeout_reports_failure_and_allows_recovery(monkey
     monkeypatch.setattr("app.board.intent_handler.call_board_director", timeout_director)
 
     await hub._handle_qwen_tool_call(socket, lesson_id, {"call_id": "c1", "name": "board_intent", "arguments": {"intent": "heading", "focus": "new_content"}})
+    await _drain_drawings(hub, socket)
     assert socket.startup_has_board_event is False
     assert socket.last_board_director_error is not None
     # should send a startup status/error info, not crash
@@ -335,6 +351,7 @@ async def test_invalid_drawing_plan_reports_failure(monkeypatch) -> None:
     monkeypatch.setattr("app.board.intent_handler.call_board_director", bad_director)
 
     await hub._handle_qwen_tool_call(socket, lesson_id, {"call_id": "c1", "name": "board_intent", "arguments": {"intent": "heading", "focus": "new_content"}})
+    await _drain_drawings(hub, socket)
     assert socket.startup_has_board_event is False
     assert socket.last_board_director_error is not None
 
@@ -355,6 +372,7 @@ async def test_function_call_execution_failure_is_controlled(monkeypatch) -> Non
         raise RuntimeError("db boom")
 
     monkeypatch.setattr("app.board.registry.ToolRegistry.execute_structured", boom)
+    monkeypatch.setattr("app.board.registry.ToolRegistry.prepare_board_visual", boom)
 
     await hub._handle_qwen_tool_call(socket, lesson_id, {"call_id": "c1", "name": "board_intent", "arguments": {"intent": "heading"}})
     # No crash, failure recorded

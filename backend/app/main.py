@@ -18,6 +18,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.encoders import jsonable_encoder
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -178,6 +179,14 @@ def create_app() -> FastAPI:
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
     app.include_router(realtime_router, prefix=settings.api_prefix)
+
+    # Serve the built Flutter web app when available so the same origin can
+    # host both the API and the client.
+    from pathlib import Path
+
+    web_dir = Path(__file__).resolve().parents[2] / "app" / "build" / "web"
+    if web_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(web_dir), html=True), name="web")
     return app
 
 

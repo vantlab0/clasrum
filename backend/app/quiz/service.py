@@ -25,8 +25,8 @@ from app.core import errors
 from app.db.base import utcnow
 from app.db.models import Lesson
 from app.db.repositories import get_lesson
-from app.flashcards.generator import generate_with_llm, generate_offline
 from app.flashcards.context import FlashcardContext
+from app.quiz import generator as quiz_generator
 
 logger = logging.getLogger(__name__)
 
@@ -121,16 +121,14 @@ async def generate_quiz(
     )
 
     try:
-        if settings.effective_notes_api_key:
-            result = await generate_with_llm(
-                context, settings,
-                topic=refined_topic,
-                subject=payload.subject,
-                class_level=payload.class_level,
-                card_count=payload.question_count,
-            )
-        else:
-            result = generate_offline(context, refined_topic, payload.subject, payload.class_level)
+        result = await quiz_generator.generate(
+            context,
+            settings,
+            topic=refined_topic,
+            subject=payload.subject,
+            class_level=payload.class_level,
+            question_count=payload.question_count,
+        )
     except Exception as exc:  # noqa: BLE001 - generation failure path
         logger.warning("quiz generation failed for lesson %s: %s", lesson.id, exc)
         raise errors.internal_error(
@@ -139,50 +137,45 @@ async def generate_quiz(
         ) from exc
 
     # --- Step 3: Validate and format output ---
-    raw_cards = result.cards
-    if not isinstance(raw_cards, list) or not raw_cards:
+    raw_questions = result
+    if not isinstance(raw_questions, list) or not raw_questions:
         raise errors.internal_error("quiz model returned no questions")
 
-    # Clamp to max questions
-    questions_raw = raw_cards[:MAX_QUESTION_COUNT]
-
+    questions_raw = raw_questions[:MAX_QUESTION_COUNT]
     questions: list[dtos.QuizQuestionDTO] = []
-    for i, card in enumerate(questions_raw):
-        question_text = card.get("question", "").strip()
-        answer_text = card.get("answer", "").strip()
-        explanation = card.get("explanation")
-
-        if not question_text:
-            question_text = f"What is a key concept about {refined_topic}?"
-
-        # Build multiple-choice options: correct + 3 distractors
-        options = _build_options(question_text, answer_text, refined_topic, i)
-
-        # Find the correct index (the correct answer position)
+    for i, item in enumerate(questions_raw):
+        question_text = str(item.get("question") or "").strip()
+        answer_text = str(item.get("correct_answer") or "").strip()
+        explanation = item.get("explanation")
+        distractors = [
+            str(value).strip()
+            for value in (item.get("distractors") or [])[:3]
+            if str(value or "").strip()
+        ]
+        options = [answer_text] + distractors
+        if len(options) < 4 or len(set(o.lower() for o in options)) != len(options):
+            options = _build_options(question_text, answer_text, refined_topic, i)
+        random.seed(1000 + i)  # stable shuffle so correct_index stays correct
+        random.shuffle(options)
+        random.seed(None)
         correct_index = options.index(answer_text) if answer_text in options else 0
-
         questions.append(
             dtos.QuizQuestionDTO(
-                question=question_text,
+                question=question_text or f"What is a key concept about {refined_topic}?",
                 options=options,
                 correct_index=correct_index,
                 explanation=explanation if isinstance(explanation, str) else None,
             )
         )
 
-    # If we have fewer questions than requested, pad with generic questions
     while len(questions) < payload.question_count and len(questions) < MAX_QUESTION_COUNT:
+        fallback = _build_options("", f"A key point about {refined_topic}", refined_topic, len(questions))
         questions.append(
             dtos.QuizQuestionDTO(
                 question=f"What is a key concept about {refined_topic}?",
-                options=[
-                    f"Key point about {refined_topic}",
-                    f"Main idea of {refined_topic}",
-                    f"Important aspect of {refined_topic}",
-                    f"Core concept of {refined_topic}",
-                ],
-                correct_index=0,
-                explanation=f"The correct answer is: {options[0]}.",
+                options=fallback,
+                correct_index=fallback.index(f"A key point about {refined_topic}"),
+                explanation=f"The correct answer is: A key point about {refined_topic}.",
             )
         )
 

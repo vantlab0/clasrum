@@ -5,6 +5,7 @@ import 'package:flutter/painting.dart';
 
 import '../model/board_geometry.dart';
 import '../model/board_metrics.dart';
+import '../model/chalk_palette.dart';
 
 /// Bundled chalk fonts (see `app/assets/fonts/README.md`). The renderer always
 /// falls back to the platform font when the asset/family is unavailable, so
@@ -533,7 +534,7 @@ class ChalkTextEngine {
       ..style = PaintingStyle.stroke
       ..strokeWidth = math.max(1.0, layout.fontSizePx * 0.055)
       ..strokeCap = StrokeCap.round
-      ..color = layout.color.withValues(alpha: 0.8 * alpha);
+      ..color = ChalkPalette.yellow.withValues(alpha: 0.85 * alpha);
     canvas.drawPath(path, paint);
   }
 

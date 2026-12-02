@@ -8,6 +8,7 @@ import 'package:pwony/core/widgets/glass_widgets.dart';
 import 'package:pwony/features/flashcards/flashcards_screen.dart';
 import 'package:pwony/features/home/home_screen.dart';
 import 'package:pwony/features/notes/notes_screen.dart';
+import 'package:pwony/features/mingpt/mingpt_chat_screen.dart';
 import 'package:pwony/features/profile/profile_screen.dart';
 import 'package:pwony/features/test_yourself/test_yourself_screen.dart';
 import 'package:pwony/features/videos/videos_screen.dart';
@@ -45,31 +46,22 @@ void main() {
     expect(find.text('What do you want to learn today?'), findsOneWidget);
 
     // Notes and Profile are sheet destinations, not embedded tabs or pages.
-    await tester.tap(find.text('Notes'));
+    await tester.tap(find.text('MinGPT'));
     await tester.pumpAndSettle();
-    expect(find.byType(NotesScreen), findsOneWidget);
+    expect(find.byType(MinGptChatScreen), findsOneWidget);
     expect(
       find.ancestor(
-        of: find.byType(NotesScreen),
+        of: find.byType(MinGptChatScreen),
         matching: find.byType(BottomSheet),
       ),
       findsOneWidget,
     );
     expect(
       find.descendant(
-        of: find.byType(NotesScreen),
+        of: find.byType(MinGptChatScreen),
         matching: find.byType(Scaffold),
       ),
       findsNothing,
-    );
-    expect(
-      find.descendant(
-        of: find.byType(NotesScreen),
-        matching: find.byWidgetPredicate(
-          (widget) => widget is GlassContainer && widget.light,
-        ),
-      ),
-      findsWidgets,
     );
     await _dismissSheet(tester);
 

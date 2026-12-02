@@ -92,7 +92,11 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
       storage: widget.storage,
     );
     try {
-      return await service.generate(topic: topic, learningLevel: _classLevel);
+      return await service.generate(
+        topic: topic,
+        learningLevel: _classLevel,
+        feature: 'flashcards',
+      );
     } finally {
       service.close();
     }

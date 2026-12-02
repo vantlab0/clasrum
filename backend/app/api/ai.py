@@ -22,5 +22,7 @@ async def learning_context(
         payload.topic,
         payload.learning_level,
         settings,
+        feature=payload.feature,
+        images=payload.images,
     )
     return dtos.LearningContextResponse(description=description)

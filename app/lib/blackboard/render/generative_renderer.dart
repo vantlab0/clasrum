@@ -18,55 +18,20 @@ class GenerativeRenderResult {
   final Map<String, BoardRect> elementBounds;
 }
 
-/// Transform-independent plan metadata reused across progressive frames.
+/// Transform-independent plan metadata reused across frames.
 class _PlanGeometry {
-  _PlanGeometry({
-    required this.timelineById,
-    required this.stageWindows,
-    required this.order,
-  });
+  const _PlanGeometry({required this.order});
 
-  final Map<String, DrawingElementTimeline> timelineById;
-  final Map<int, _StageWindow> stageWindows;
   final List<DrawingElement> order;
 
-  static String keyFor(DrawingPlan plan, bool cueGated) {
+  static String keyFor(DrawingPlan plan) {
     final signature = plan.elements
-        .map(
-          (element) =>
-              '${element.id}:${element.stage}:${element.durationMs}:'
-              '${element.delayMs}:${element.layer}',
-        )
+        .map((element) => '${element.id}:${element.layer}:${element.clipId ?? ''}')
         .join(',');
-    return '${plan.elements.length}|${plan.totalDurationMs}|${cueGated ? 1 : 0}|$signature';
+    return '${plan.elements.length}|$signature';
   }
 
-  static _PlanGeometry build(DrawingPlan plan, bool cueGated) {
-    final timelineById = <String, DrawingElementTimeline>{
-      for (final timeline in computeElementTimelines(plan))
-        timeline.elementId: timeline,
-    };
-    final stageWindows = <int, _StageWindow>{};
-    if (cueGated) {
-      final stageNumbers = <int>{
-        for (final element in plan.elements) element.stage,
-      };
-      for (final stageNumber in stageNumbers) {
-        final stageTimelines = plan.elements
-            .where((element) => element.stage == stageNumber)
-            .map((element) => timelineById[element.id])
-            .whereType<DrawingElementTimeline>()
-            .toList(growable: false);
-        if (stageTimelines.isEmpty) continue;
-        var start = stageTimelines.first.startMs;
-        var end = stageTimelines.first.endMs;
-        for (final timeline in stageTimelines.skip(1)) {
-          if (timeline.startMs < start) start = timeline.startMs;
-          if (timeline.endMs > end) end = timeline.endMs;
-        }
-        stageWindows[stageNumber] = _StageWindow(start, end);
-      }
-    }
+  static _PlanGeometry build(DrawingPlan plan) {
     final declarationIndex = <String, int>{
       for (var i = 0; i < plan.elements.length; i++) plan.elements[i].id: i,
     };
@@ -76,27 +41,16 @@ class _PlanGeometry {
         if (layerCmp != 0) return layerCmp;
         return (declarationIndex[a.id] ?? 0).compareTo(declarationIndex[b.id] ?? 0);
       });
-    return _PlanGeometry(
-      timelineById: timelineById,
-      stageWindows: stageWindows,
-      order: order,
-    );
+    return _PlanGeometry(order: order);
   }
 }
 
-class _StageWindow {
-  const _StageWindow(this.startMs, this.endMs);
-
-  final int startMs;
-  final int endMs;
-}
-
-/// Renders a [DrawingPlan] progressively onto a [ui.Canvas].
+/// Renders a complete [DrawingPlan] onto a [ui.Canvas].
 ///
-/// Coordinates in the plan are normalized board coordinates (0..1). The
-/// renderer maps them to pixels through [BoardTransform] and reveals strokes
-/// progressively according to the plan timeline (stages, delays, durations,
-/// pauses) and the current overall [progress].
+/// Every element is visible immediately: there are no staged reveals and no
+/// chalk-writing animation. `progress` is retained for legacy callers but does
+/// not gate visibility. Optional per-element subtle motion (moving arrows,
+/// gentle rotation, drift or emphasis pulse) is driven by [animationClockMs].
 class GenerativeDrawingRenderer {
   GenerativeDrawingRenderer._();
 
@@ -107,28 +61,24 @@ class GenerativeDrawingRenderer {
     DrawingPlan plan,
     BoardTransform transform, {
     required double progress,
-    /// Per-stage reveal progress for cue-gated plans. When supplied, a stage
-    /// stays hidden until the matching transcript keyword fires.
+    /// Legacy stage reveal hints are ignored: illustrations render complete.
     Map<int, double>? stageProgress,
+    /// Monotonic animation clock in milliseconds, used only for optional
+    /// subtle motion. A value of 0 renders the static illustration.
+    int animationClockMs = 0,
     ChalkTextEngine? textEngine,
     BoardGeometryCache? geometryCache,
     /// Plan-local coordinates are mapped into this board region. When omitted,
     /// the plan keeps the legacy behavior of filling the whole board.
     BoardRect? placement,
   }) {
-    final clampedProgress = progress.clamp(0.0, 1.0);
     final engine = textEngine ?? _textEngine;
     final localTransform =
         placement == null ? transform : BoardTransform.forRegion(transform, placement);
-    final totalMs = plan.totalDurationMs;
-    final elapsedMs = (totalMs * clampedProgress).round();
-    final cueGated = stageProgress != null && stageProgress.isNotEmpty;
-    final cacheKey = _PlanGeometry.keyFor(plan, cueGated);
+    final cacheKey = _PlanGeometry.keyFor(plan);
     var geometry = geometryCache?.get<_PlanGeometry>(cacheKey);
-    geometry ??= _PlanGeometry.build(plan, cueGated);
+    geometry ??= _PlanGeometry.build(plan);
     geometryCache?.put(cacheKey, geometry);
-    final timelineById = geometry.timelineById;
-    final stageWindows = geometry.stageWindows;
     final order = geometry.order;
 
     // Cull plan-local elements outside the visible window before building any
@@ -153,27 +103,9 @@ class GenerativeDrawingRenderer {
         <({DrawingElement element, double progress, BoardRect bounds})>[];
     final neededClipIds = <String>{};
     for (final element in order) {
-      final timeline = timelineById[element.id];
-      double elementProgress;
-      if (cueGated) {
-        final stage = element.stage;
-        final revealed = (stageProgress[stage] ?? (stage <= 1 ? 1.0 : 0.0))
-            .clamp(0.0, 1.0);
-        if (revealed <= 0.0) continue;
-        final window = stageWindows[stage];
-        if (timeline == null || window == null || window.endMs <= window.startMs) {
-          elementProgress = revealed;
-        } else {
-          final localStart = timeline.startMs - window.startMs;
-          final localEnd = timeline.endMs - window.startMs;
-          final localElapsed =
-              (revealed * (window.endMs - window.startMs)).round();
-          elementProgress = _progressBetween(localElapsed, localStart, localEnd);
-        }
-      } else {
-        elementProgress = _elementProgress(timeline, elapsedMs);
-      }
-      if (elementProgress <= 0.0) continue;
+      // One complete illustration: no cue-gated stages, no writing pen and no
+      // sequential element animation. Every element starts fully visible.
+      const elementProgress = 1.0;
 
       final localBounds = element.bounds();
       final entry = (
@@ -223,6 +155,44 @@ class GenerativeDrawingRenderer {
         canvas.clipPath(clipPath);
       }
 
+      var animated = false;
+      final motion = element.animation;
+      if (motion != null && !motion.isNone && animationClockMs > 0) {
+        final localCenter = element.bounds().center;
+        final boardCenter = placement == null
+            ? localCenter
+            : BoardPoint(
+                placement.x + localCenter.x * placement.w,
+                placement.y + localCenter.y * placement.h,
+              );
+        final center = transform.toPixels(boardCenter);
+        final wave = math.sin(
+          2 * math.pi *
+              (((animationClockMs + motion.phaseMs) % motion.periodMs) /
+                  motion.periodMs),
+        );
+        canvas.save();
+        canvas.translate(center.dx, center.dy);
+        switch (motion.kind) {
+          case DrawingAnimationKind.flow:
+          case DrawingAnimationKind.translate:
+            canvas.translate(
+                wave * motion.amplitude * localTransform.unit * 0.06, 0);
+            break;
+          case DrawingAnimationKind.rotate:
+            canvas.rotate(wave * motion.amplitude * 0.18);
+            break;
+          case DrawingAnimationKind.pulse:
+            final scale = 1 + wave * motion.amplitude * 0.08;
+            canvas.scale(scale, scale);
+            break;
+          case DrawingAnimationKind.none:
+            break;
+        }
+        canvas.translate(-center.dx, -center.dy);
+        animated = true;
+      }
+
       try {
         _renderElement(
           canvas,
@@ -235,28 +205,15 @@ class GenerativeDrawingRenderer {
         if (hasClip) {
           canvas.restore();
         }
+        if (animated) {
+          canvas.restore();
+        }
       }
     }
 
     return GenerativeRenderResult(elementBounds: bounds);
   }
 
-  static double _elementProgress(DrawingElementTimeline? timeline, int elapsedMs) {
-    if (timeline == null) return 1.0;
-    return _progressBetween(elapsedMs, timeline.startMs, timeline.endMs);
-  }
-
-  static double _progressBetween(int elapsedMs, int startMs, int endMs) {
-    if (elapsedMs <= startMs) return 0.0;
-    if (elapsedMs >= endMs) return 1.0;
-    final span = endMs - startMs;
-    if (span <= 0) return 1.0;
-    return ((elapsedMs - startMs) / span).clamp(0.0, 1.0);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Element dispatch
-  // ---------------------------------------------------------------------------
 
   static void _renderElement(
     ui.Canvas canvas,

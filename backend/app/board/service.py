@@ -77,6 +77,7 @@ EVENT_CLEAR = "clear"
 EVENT_MOVE_ELEMENT = "move_element"
 EVENT_DRAW_PLAN = "draw_plan"  # Phase 4: generative AI drawing plan
 EVENT_EXTEND_DRAW_PLAN = "extend_draw_plan"  # Progressive batch extension of a draw_plan
+EVENT_SVG_ILLUSTRATION = "svg_illustration"  # Sanitized SVG illustration from the text model
 # Transient (non-persisted) progressive-drawing lifecycle signals. These are
 # broadcast to live clients but never written to the append-only event log and
 # never create board content; replay/snapshot restoration is unaffected.
@@ -110,6 +111,7 @@ BOARD_EVENT_TYPES: frozenset[str] = frozenset(
         EVENT_MOVE_ELEMENT,
         EVENT_DRAW_PLAN,
         EVENT_EXTEND_DRAW_PLAN,
+        EVENT_SVG_ILLUSTRATION,
     }
 )
 
@@ -132,7 +134,8 @@ NEW_ELEMENT_EVENTS: frozenset[str] = frozenset(
         EVENT_ADD_GRAPH_LABEL,
         EVENT_HIGHLIGHT,  # annotation element referencing target_ids
         EVENT_DRAW_PLAN,  # one element holding the whole generative plan
-        }
+        EVENT_SVG_ILLUSTRATION,  # one element holding a sanitized SVG picture
+    }
 )
 
 #: Event types that require an existing element_id.
@@ -169,6 +172,7 @@ ELEMENT_LEVELS: dict[str, int] = {
     EVENT_DRAW_DIAGRAM: 4,
     EVENT_DRAW_PLAN: 4,
     EVENT_EXTEND_DRAW_PLAN: 4,
+    EVENT_SVG_ILLUSTRATION: 4,
     EVENT_CREATE_COORDINATE_SYSTEM: 5,
     EVENT_PLOT_FUNCTION: 5,
     EVENT_PLOT_POINTS: 5,
@@ -1126,6 +1130,7 @@ __all__ = [
     "COORDINATE_SYSTEM_EVENTS",
     "ELEMENT_LEVELS",
     "EVENT_DRAW_PLAN",
+    "EVENT_SVG_ILLUSTRATION",
     "NEW_ELEMENT_EVENTS",
     "NON_ELEMENT_EVENTS",
     "TARGET_ELEMENT_EVENTS",

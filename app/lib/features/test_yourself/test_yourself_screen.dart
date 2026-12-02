@@ -139,6 +139,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
       return await service.generate(
         topic: topic,
         learningLevel: _classLevel ?? widget.storage.defaultLearningLevel,
+        feature: 'quiz',
       );
     } finally {
       service.close();

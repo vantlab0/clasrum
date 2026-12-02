@@ -43,7 +43,16 @@ void main() {
     expect(find.text('Beginner'), findsNothing);
     expect(find.text('30 min'), findsNothing);
 
-    await tester.tap(_semantics('Lesson setup'));
+    // The inline plus opens a translucent image source menu.
+    await tester.tap(_semantics('Add image for AI'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add a picture for the AI'), findsOneWidget);
+    expect(find.text('Camera'), findsOneWidget);
+    expect(find.text('Gallery'), findsOneWidget);
+    await tester.tapAt(Offset.zero); // dismiss without picking a file
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start'));
     await tester.pumpAndSettle();
     expect(find.text('Lesson setup'), findsOneWidget);
     expect(find.text('TOPIC'), findsOneWidget);

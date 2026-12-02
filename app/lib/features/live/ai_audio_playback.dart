@@ -64,14 +64,22 @@ class AiAudioPlaybackController extends ChangeNotifier {
   String? _activeResponseId;
   int _nextSequence = 0;
   int _lastEnqueuedSequence = -1;
+  int _chunksPlayed = 0;
 
   final Queue<_AudioChunk> _queue = Queue<_AudioChunk>();
+  /// Sequences are per Qwen response: each response restarts at 0. Tracking
+  /// them globally used to drop every frame of the next turn.
+  final Map<String, int> _lastSequenceByResponse = <String, int>{};
   String? _lastError;
   String? get lastError => _lastError;
 
   bool get isPlaying => _state == AiPlaybackState.playing;
   bool get isPaused => _state == AiPlaybackState.paused;
   bool get hasBufferedAudio => _queue.isNotEmpty;
+
+  /// Test-visible count of queued frames (playback may drain them asynchronously).
+  @visibleForTesting
+  int get debugBufferedCount => _queue.length;
 
   /// Ensures the PCM output is configured for [sampleRate]. Reconfigures only
   /// when needed and safe (no buffered/active audio).
@@ -125,6 +133,16 @@ class AiAudioPlaybackController extends ChangeNotifier {
           _state == AiPlaybackState.error) {
         _responseDone = false;
       }
+      // The model response lifecycle is separate from playback: a fresh
+      // response id starts a fresh sequence space even if the native player is
+      // still draining the previous turn's audio.
+      if (responseId != null && responseId.isNotEmpty && responseId != _activeResponseId) {
+        debugPrint('[AiAudioPlayback] new response $responseId (previous=$_activeResponseId)');
+        _activeResponseId = responseId;
+        _lastEnqueuedSequence = -1;
+        _chunksPlayed = 0;
+        _responseDone = false;
+      }
 
       final bytes = base64Decode(base64Pcm16);
       if (bytes.isEmpty) return;
@@ -136,10 +154,25 @@ class AiAudioPlaybackController extends ChangeNotifier {
       // can still deliver a frame twice. Drop duplicates/stale frames so the
       // native player never gets the same PCM twice.
       if (sequence != null) {
-        if (_lastEnqueuedSequence >= 0 && sequence <= _lastEnqueuedSequence) {
+        final responseKey = responseId ?? _activeResponseId ?? '';
+        final lastForResponse = responseKey.isEmpty
+            ? _lastEnqueuedSequence
+            : (_lastSequenceByResponse[responseKey] ?? -1);
+        if (lastForResponse >= 0 && sequence <= lastForResponse) {
+          debugPrint(
+            '[AiAudioPlayback] stale audio.delta dropped response=$responseKey '
+            'sequence=$sequence last=$lastForResponse',
+          );
           return;
         }
-        _lastEnqueuedSequence = sequence;
+        if (responseKey.isEmpty) {
+          _lastEnqueuedSequence = sequence;
+        } else {
+          _lastSequenceByResponse[responseKey] = sequence;
+          if (_lastSequenceByResponse.length > 16) {
+            _lastSequenceByResponse.remove(_lastSequenceByResponse.keys.first);
+          }
+        }
         if (sequence >= _nextSequence) _nextSequence = sequence + 1;
       }
 
@@ -204,14 +237,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
       _setState(AiPlaybackState.buffering);
       await ensureInitialized(sampleRate: _sampleRate);
       await _pumpFeed();
-    } else if (_responseDone) {
-      _completeIfDrained();
-    } else if (_state == AiPlaybackState.paused ||
-        _state == AiPlaybackState.interrupted ||
-        _state == AiPlaybackState.completed ||
-        _state == AiPlaybackState.error) {
-      _setState(AiPlaybackState.idle);
     }
+    // An empty queue between chunks is a buffer gap, never a teaching-turn
+    // boundary. Keep the current playback state stable across gaps so the UI
+    // does not emit a start/drain pair for every incoming chunk. Completion is
+    // decided only by audio.done plus native buffer drainage.
   }
 
   /// Stops playback for the current (interrupted) response and clears only its
@@ -222,6 +252,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _playbackEnabled = false;
     _responseDone = false;
     _lastEnqueuedSequence = -1;
+    _chunksPlayed = 0;
+    _lastSequenceByResponse.clear();
 
     if (keepNewer && interruptedResponseId != null) {
       _queue.removeWhere((c) => c.responseId == interruptedResponseId);
@@ -244,6 +276,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _playbackEnabled = false;
     _responseDone = false;
     _lastEnqueuedSequence = -1;
+    _chunksPlayed = 0;
+    _lastSequenceByResponse.clear();
     _queue.clear();
     _activeResponseId = null;
     try {
@@ -287,6 +321,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
       _activeResponseId ??= chunk.responseId;
       await _player.feed(chunk.samples);
       if (_disposed) return;
+      _chunksPlayed++;
       if (_state != AiPlaybackState.playing && _playbackEnabled) {
         _setState(AiPlaybackState.playing);
       }
@@ -304,12 +339,21 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
+  /// Playback-only completion: the model turn is already finished
+  /// (audio.done). This never drives teaching continuation or cancels a
+  /// healthy response.
   void _completeIfDrained() {
     if (_disposed) return;
     if (_queue.isEmpty && _responseDone) {
+      // This is the whole model response finishing, not a chunk boundary.
+      debugPrint(
+        '[AiAudioPlayback] response complete response=$_activeResponseId '
+        'chunks=$_chunksPlayed',
+      );
       _playbackEnabled = false;
       _activeResponseId = null;
       _responseDone = false;
+      _chunksPlayed = 0;
       _setState(AiPlaybackState.completed);
     }
   }

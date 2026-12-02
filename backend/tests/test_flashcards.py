@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from types import SimpleNamespace
 
 
 async def _wait_for_set(
@@ -115,3 +116,42 @@ async def test_missing_flashcard_set_returns_not_found(
     )
     assert response.status_code == 404, response.text
     assert response.json()["error"]["code"] == "not_found"
+
+
+def test_generators_accept_dict_transcript_rows():
+    """Flashcard context stores transcript rows as dicts, not dataclasses.
+
+    Both generators must read those rows without raising
+    ``AttributeError: 'dict' object has no attribute 'text'`` (which used to be
+    persisted as the visible set error).
+    """
+    from typing import get_type_hints
+
+    from app.config import get_settings
+    from app.contracts import dtos
+    from app.flashcards.context import FlashcardContext
+    from app.flashcards.generator import _build_user_prompt, generate_offline
+
+    # Type hints must also resolve: context.py previously omitted ``Any``.
+    get_type_hints(FlashcardContext)
+
+    context = FlashcardContext(
+        lesson=SimpleNamespace(topic="Cells", learning_description="cell biology"),
+        plan=dtos.LessonPlan(objectives=[], concepts=[]),
+        transcript=[
+            {
+                "speaker": "tutor",
+                "text": "A cell is the smallest structural unit of a living organism.",
+                "sequence": 1,
+            }
+        ],
+        board_elements=[],
+    )
+    result = generate_offline(context, "Cells", "Biology", "high_school")
+    assert result.cards
+
+    prompt = _build_user_prompt(
+        context, get_settings(), "Cells", "Biology", "high_school", 5
+    )
+    assert "[tutor]" in prompt
+    assert "smallest structural unit" in prompt

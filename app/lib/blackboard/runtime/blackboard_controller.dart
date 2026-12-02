@@ -124,6 +124,10 @@ class BlackboardController extends ChangeNotifier {
   /// Animation frame notifier for layout layers (one ticker for the whole board).
   Listenable get repaint => _scheduler.repaint;
 
+  /// Ask painters to repaint without changing document state (e.g. when an
+  /// asynchronously decoded SVG illustration becomes ready).
+  void notifyRepaint() => _scheduler.notifyFrame();
+
   /// The reveal clock, read by the layer painters for per-element progress.
   BoardAnimationScheduler get animations => _scheduler;
 
@@ -424,6 +428,13 @@ class BlackboardController extends ChangeNotifier {
     // Real drawing content arriving retires the waiting pen immediately.
     if (event.kind == BoardEventType.drawPlan) {
       _clearWaitingPen();
+      // A plan with optional subtle motion needs the ambient ticker to keep
+      // repainting; static illustrations do not.
+      final elements = event.payload['elements'];
+      if (elements is List &&
+          elements.any((item) => item is Map && item['animation'] is Map)) {
+        _scheduler.startAmbient();
+      }
       return;
     }
   }

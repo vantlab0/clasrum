@@ -361,15 +361,8 @@ async def end_lesson(
 
 
 async def needs_notes_prompt(db: AsyncSession, lesson: Lesson) -> bool:
-    """True when a finished transcript-only lesson should offer note generation."""
-    ended = lesson.status in ENDED_STATUSES or lesson.ended_at is not None
-    if not ended or lesson.notes_prompted:
-        return False
-    if not await lesson_has_transcript(db, lesson.id):
-        return False
-    if await lesson_has_notes(db, lesson.id):
-        return False
-    return True
+    """Notes saving is no longer offered from live tutorials."""
+    return False
 
 
 async def mark_notes_prompted(db: AsyncSession, lesson: Lesson) -> None:

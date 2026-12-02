@@ -17,6 +17,7 @@
     "draw_diagram",
     "draw_plan",
     "extend_draw_plan",
+    "svg_illustration",
     "create_coordinate_system",
     "plot_function",
     "plot_points",

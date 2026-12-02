@@ -18,6 +18,7 @@ import 'render/chalk_text.dart';
 import 'render/board_render_cache.dart';
 import 'render/generative_renderer.dart';
 import 'render/legacy_drawing_renderer.dart';
+import 'render/svg_picture_cache.dart';
 import 'render/writing_pen.dart';
 import 'runtime/animation_scheduler.dart';
 import 'runtime/blackboard_controller.dart';
@@ -185,6 +186,8 @@ class BlackboardView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // SVG illustrations decode asynchronously; repaint when a picture is ready.
+    SvgPictureCache.instance.onChanged = controller.notifyRepaint;
     final viewport = viewportController;
     final repaint = viewport == null
         ? controller.repaint
@@ -656,6 +659,17 @@ class _BoardPainter extends CustomPainter {
     // Annotations read the bounds registry, so their cached commands must also
     // follow any measurement change in the other layers.
     if (layer == 6) buffer..write('|')..write(bounds.version);
+    // Optional subtle illustration motion must invalidate the cached layer on
+    // every tick; static plans keep the normal cached path.
+    if (layer == BoardEventType.drawPlan.layer) {
+      final animated = document.elementsForLayer(layer).any((element) {
+        if (element.kind != BoardEventType.drawPlan) return false;
+        final elements = element.payload['elements'];
+        return elements is List &&
+            elements.any((item) => item is Map && item['animation'] is Map);
+      });
+      if (animated) buffer..write('|anim:')..write(animations.frameEpoch);
+    }
     return buffer.toString();
   }
 
@@ -772,6 +786,10 @@ class _BoardPainter extends CustomPainter {
         _paintDrawPlan(
             canvas, element, resolvedPosition, progress, illustrationColor);
         break;
+      case BoardEventType.svgIllustration:
+        _paintSvgIllustration(
+            canvas, element, resolvedPosition, progress, transform);
+        break;
       case BoardEventType.createCoordinateSystem:
         _paintCoordinateSystem(
             canvas, element, resolvedPosition, progress, illustrationColor);
@@ -825,6 +843,14 @@ class _BoardPainter extends CustomPainter {
     final rawStyle = (element.style ?? payload['style'] ?? _styleForType(element.type))
         .toString()
         .toLowerCase();
+
+    final isHeading = rawStyle == 'heading' ||
+        rawStyle == 'subheading' ||
+        rawStyle.startsWith('h');
+    final effectiveColor = isHeading
+        ? ChalkPalette.blue
+        : ChalkPalette.resolve(element.color);
+    final underline = payload['underline'] == true || isHeading;
 
     final text = _textForTextElement(element);
     if (text == null || text.isEmpty) return;
@@ -893,11 +919,12 @@ class _BoardPainter extends CustomPainter {
       text,
       origin: Offset(px, py),
       spec: styleSpec,
-      color: color,
+      color: effectiveColor,
       fontSizePx: fontSizePx,
       maxWidthPx: maxWidthPx,
       progress: progress,
       textAlign: textAlign,
+      underline: underline,
     );
 
     // Convert the TextPainter-painted rect through the viewport-aware inverse
@@ -1757,6 +1784,47 @@ class _BoardPainter extends CustomPainter {
 
   static final Set<String> _loggedPlanRenders = <String>{};
 
+  /// Paints a sanitized SVG illustration decoded by [SvgPictureCache].
+  void _paintSvgIllustration(
+    ui.Canvas canvas,
+    BoardElement element,
+    BoardPoint position,
+    double progress,
+    BoardTransform transform,
+  ) {
+    final payload = SvgIllustrationPayload(element.payload);
+    final svg = payload.svg;
+    if (svg.trim().isEmpty) return;
+    SvgPictureCache.instance.request(svg);
+    final decoded = SvgPictureCache.instance.get(svg);
+    if (decoded == null) return; // repaint happens when decoding completes
+
+    final placement = element.size == null
+        ? null
+        : BoardRect.fromPositionSize(position, element.size!);
+    final rect = placement ??
+        BoardRect(position.x, position.y, 1.0 - position.x, 1.0 - position.y);
+    final topLeft = transform.toPixels(rect.topLeft);
+    final bottomRight = transform.toPixels(rect.bottomRight);
+    final width = bottomRight.dx - topLeft.dx;
+    final height = bottomRight.dy - topLeft.dy;
+    if (width <= 0 || height <= 0 || decoded.size.width <= 0 || decoded.size.height <= 0) {
+      return;
+    }
+    final scale = math.min(width / decoded.size.width, height / decoded.size.height);
+    final drawnW = decoded.size.width * scale;
+    final drawnH = decoded.size.height * scale;
+    canvas.save();
+    canvas.translate(
+      topLeft.dx + (width - drawnW) / 2,
+      topLeft.dy + (height - drawnH) / 2,
+    );
+    canvas.scale(scale, scale);
+    canvas.drawPicture(decoded.picture);
+    canvas.restore();
+    bounds.put(element.elementId, rect);
+  }
+
   void _paintDrawPlan(
     ui.Canvas canvas,
     BoardElement element,
@@ -1771,32 +1839,9 @@ class _BoardPainter extends CustomPainter {
         '[BlackboardView] renderer received valid drawing plan element=${element.elementId} elements=${plan.elements.length} stages=${plan.stages.length}',
       );
     }
-    final rawTriggers = element.payload['triggers'];
-    final cueGated = rawTriggers is List &&
-        rawTriggers.any(
-          (trigger) =>
-              trigger is Map &&
-              (trigger['action'] ?? '').toString() == 'reveal',
-        );
-    Map<int, double>? stageProgress;
-    if (cueGated) {
-      stageProgress = <int, double>{1: progress.clamp(0.0, 1.0)};
-      for (final annotation in document.elementsForLayer(6)) {
-        final payload = annotation.payload;
-        if ((payload['style'] ?? annotation.style) != 'reveal') continue;
-        final planId = payload['plan_element_id'];
-        if (planId != null && planId.toString() != element.elementId) continue;
-        final rawStage = payload['stage'];
-        final stage = rawStage is num
-            ? rawStage.round()
-            : int.tryParse(rawStage?.toString() ?? '');
-        if (stage == null || stage <= 1) continue;
-        stageProgress[stage] =
-            animations.progress(annotation.elementId).clamp(0.0, 1.0);
-      }
-    }
     // Generated plan coordinates are plan-local; the board element owns the
-    // placement on the (possibly virtual) board.
+    // placement on the (possibly virtual) board. Illustrations are complete on
+    // arrival: no cue-gated stages and no staged reveal annotations.
     final placement = element.size == null
         ? null
         : BoardRect.fromPositionSize(position, element.size!);
@@ -1805,7 +1850,7 @@ class _BoardPainter extends CustomPainter {
       plan,
       transform,
       progress: progress,
-      stageProgress: stageProgress,
+      animationClockMs: animations.animationClock.inMilliseconds,
       textEngine: textEngine,
       geometryCache: geometryCache,
       placement: placement,
@@ -1871,66 +1916,57 @@ class _BoardPainter extends CustomPainter {
       return;
     }
 
-    // Natural "preparing to draw" motion inside the region: drift between
-    // waypoints with brief natural pauses and changing direction; not a spinner.
-    final cycle = (t % 6.4) / 6.4;
-    double p;
-    if (cycle < 0.22) {
-      p = _smooth((cycle / 0.22).clamp(0.0, 1.0)); // drift in
-    } else if (cycle < 0.40) {
-      p = 1.0; // natural pause
-    } else if (cycle < 0.62) {
-      p = 1.0 - _smooth(((cycle - 0.40) / 0.22).clamp(0.0, 1.0)); // drift back
-    } else if (cycle < 0.74) {
-      p = 0.0; // pause
-    } else if (cycle < 0.90) {
-      p = _smooth(((cycle - 0.74) / 0.16).clamp(0.0, 1.0)) * 0.45; // short move
-    } else {
-      p = 0.45; // pause before next cycle
+    // Waiting animation: 22 dots following a flow path
+    // top-left -> centre -> bottom-left -> top-right. A soft glow travels
+    // along the path, lifting each dot from grey to pure white in turn.
+    const dotCount = 22;
+    const waypoints = <Offset>[
+      Offset(0.08, 0.12),
+      Offset(0.5, 0.5),
+      Offset(0.08, 0.88),
+      Offset(0.92, 0.12),
+    ];
+    final pathLengths = <double>[0];
+    for (var i = 1; i < waypoints.length; i++) {
+      pathLengths.add(pathLengths.last +
+          (waypoints[i] - waypoints[i - 1]).distance);
     }
+    final total = pathLengths.last;
+    final cycleSeconds = 3.6;
+    final head = (t % cycleSeconds) / cycleSeconds;
 
-    // Two waypoints inside the region; p varies across them.
-    final aX = innerLeft + (innerRight - innerLeft) * 0.30;
-    final bX = innerLeft + (innerRight - innerLeft) * 0.70;
-    final aY = innerTop + (innerBottom - innerTop) * 0.55;
-    final bY = innerTop + (innerBottom - innerTop) * 0.45;
-    var penTip = ui.Offset(
-      (aX + (bX - aX) * p).clamp(innerLeft, innerRight),
-      (aY + (bY - aY) * p).clamp(innerTop, innerBottom),
-    );
-
-    // Subtle perpendicular wobble; clamp inside the region.
-    final wobble = math.sin(t * 2.1) * 1.6 + math.sin(t * 5.7 + 1.0) * 0.8;
-    penTip = penTip.translate(0, wobble);
-    penTip = ui.Offset(
-      penTip.dx.clamp(innerLeft, innerRight),
-      penTip.dy.clamp(innerTop, innerBottom),
-    );
-
-    final paint = Paint()
-      ..color = ChalkPalette.primary.withValues(alpha: 0.55)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8
-      ..strokeCap = StrokeCap.round;
-
-    // Pen body: short tilted stroke (small, chalk-like).
-    final angle = 0.5 + math.sin(t * 1.7) * 0.06;
-    final len = 11.0;
-    final dx = math.cos(angle) * len;
-    final dy = math.sin(angle) * len;
-    final bodyStart = penTip.translate(-dx * 0.35, -dy * 0.35);
-    final bodyEnd = penTip.translate(dx * 0.55, dy * 0.55);
-    canvas.drawLine(bodyStart, bodyEnd, paint);
-
-    // Pen tip: small filled dot at the writing point.
-    final tipPaint = Paint()
-      ..color = ChalkPalette.yellow.withValues(alpha: 0.7)
-      ..style = PaintingStyle.fill;
-    canvas.drawCircle(penTip, 1.9, tipPaint);
+    for (var i = 0; i < dotCount; i++) {
+      final u = i / (dotCount - 1);
+      final travelled = u * total;
+      var segment = 0;
+      while (segment < pathLengths.length - 2 &&
+          travelled > pathLengths[segment + 1]) {
+        segment++;
+      }
+      final segStart = pathLengths[segment];
+      final segEnd = pathLengths[segment + 1];
+      final local = segEnd > segStart ? (travelled - segStart) / (segEnd - segStart) : 0.0;
+      final p = Offset.lerp(waypoints[segment], waypoints[segment + 1], local) ??
+          waypoints.first;
+      final center = Offset(
+        innerLeft + (innerRight - innerLeft) * p.dx,
+        innerTop + (innerBottom - innerTop) * p.dy,
+      );
+      // Distance behind the travelling head, wrapped into 0..1.
+      final behind = (head - u + 1) % 1;
+      final glow = behind < 0.22 ? 1.0 - behind / 0.22 : 0.0;
+      final eased = glow * glow * (3 - 2 * glow);
+      final color = Color.lerp(const Color(0xFF5A5A5A), Colors.white, eased) ??
+          Colors.white;
+      canvas.drawCircle(
+        center,
+        1.5 + eased * 1.9,
+        Paint()
+          ..color = color.withValues(alpha: 0.5 + 0.5 * eased)
+          ..style = PaintingStyle.fill,
+      );
+    }
   }
-
-  /// Smoothstep easing for natural pen motion.
-  double _smooth(double x) => x * x * (3 - 2 * x);
 
   /// Computes the handwriting-pen tip in CANVAS PIXELS for the element
   /// currently being revealed, following the actual reveal progress and the

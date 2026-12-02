@@ -352,6 +352,10 @@ class ToolRegistry:
             return await self._execute_create_board_visual(
                 db, lesson_id, spec, args, source=source, animate=animate
             )
+        if spec.name == "request_svg_illustration":
+            return await self._execute_svg_illustration(
+                db, lesson_id, spec, args, source=source, animate=animate
+            )
         if spec.kind == "board":
             return await self._execute_board(
                 db, lesson_id, spec, args, source=source, animate=animate
@@ -362,46 +366,46 @@ class ToolRegistry:
     # Internal handler for create_board_visual: delegates to the board director
     # (Qwen3.7-Flash) and persists the drawing plan as a draw_plan event.
     # -----------------------------------------------------------------------
-    async def _execute_create_board_visual(
+    async def prepare_board_visual(
         self,
         db: AsyncSession,
         lesson_id: str,
-        spec: ToolSpec,
         args: CreateBoardVisualArgs,
         *,
         source: str,
         animate: bool,
-    ) -> dict[str, Any]:
+        format: str = "vector",
+    ) -> Any | dict[str, Any]:
+        """Validate + reserve a drawing region without calling the text model.
+
+        Returns a :class:`VisualReservation` on success, or a ready-made tool
+        result dict for a duplicate intent / invalid region. This is the fast
+        path used by the realtime hub so the tutor can keep speaking.
+        """
         from app.board import layout
         from app.board.intent_handler import (
-            BoardIntentHandler,
             IntentContext,
-            IntentHandlingError,
-            RESERVED_DRAWING_HEIGHT,
-            RESERVED_DRAWING_WIDTH,
+            VisualReservation,
             fetch_lesson_context,
             fetch_recent_transcript,
             summarize_board,
         )
         from app.board.layout import LayoutNoSpaceError, board_layout_lock
+        from app.board.intent_handler import (
+            RESERVED_DRAWING_HEIGHT,
+            RESERVED_DRAWING_WIDTH,
+        )
 
-        name = spec.name
         intent = str(getattr(args, "instruction", "") or "").strip()[:1000]
         if not intent:
-            return {"ok": False, "error": "invalid_arguments", "message": "intent is required", "retryable": True}
-        focus = "new_content"
-        # ``related_concept`` is a concept id, not a screen region.  Region hints
-        # come from the caller's explicit context when present.
+            return {
+                "ok": False,
+                "error": "invalid_arguments",
+                "message": "intent is required",
+                "retryable": True,
+            }
         context_hint = args.context.get("region_hint") if isinstance(args.context, dict) else None
         region_hint = context_hint if str(context_hint) in layout.REGION_RECTS else None
-
-        logger.info(
-            "create_board_visual received lesson=%s visual_type=%s complexity=%s intent=%s",
-            lesson_id,
-            args.visual_type,
-            args.complexity,
-            intent[:120],
-        )
 
         try:
             document = await self._board.reconstruct_document(db, lesson_id)
@@ -414,8 +418,6 @@ class ToolRegistry:
         lesson_state = await fetch_lesson_context(db, lesson_id)
         transcript = await fetch_recent_transcript(db, lesson_id)
 
-        # Reserve the region immediately (before generation); the board shows a
-        # waiting pen while the director works. Re-read under the layout lock.
         async with board_layout_lock(lesson_id):
             try:
                 document = await self._board.reconstruct_document(db, lesson_id)
@@ -425,12 +427,11 @@ class ToolRegistry:
             if duplicate is not None:
                 return duplicate
             manager = layout.BlackboardLayoutManager(document)
-            preferred_region = str(region_hint) if region_hint else None
             try:
                 _, region_rect = manager.find_region_for_visual(
                     width=RESERVED_DRAWING_WIDTH,
                     height=RESERVED_DRAWING_HEIGHT,
-                    preferred=preferred_region,
+                    preferred=str(region_hint) if region_hint else None,
                 )
             except LayoutNoSpaceError as exc:
                 logger.warning("create_board_visual no space lesson=%s", lesson_id)
@@ -442,6 +443,56 @@ class ToolRegistry:
                 }
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
 
+        request_key = _intent_key(intent)[:16] or "drawing"
+        prefix = "svg" if format == "svg" else "draw"
+        context = IntentContext(
+            board_summary=board_summary,
+            lesson_state=lesson_state,
+            transcript=transcript,
+            intent=intent,
+            focus="new_content",
+            region_hint=str(region_hint) if region_hint else None,
+        )
+        context_payload = {
+            "topic": lesson_state.get("topic"),
+            "subject": lesson_state.get("subject"),
+            "current_concept": lesson_state.get("current_concept")
+            or lesson_state.get("current_concept_title"),
+            "region": region_hint or "full",
+            "intent": intent,
+            "visual_type": args.visual_type,
+            "complexity": getattr(args, "complexity", "detailed"),
+            "format": format,
+        }
+        logger.info(
+            "visual reserved lesson=%s format=%s request=%s intent=%s",
+            lesson_id,
+            format,
+            request_key,
+            intent[:120],
+        )
+        return VisualReservation(
+            request_id=f"{prefix}_{request_key}",
+            intent=intent,
+            context=context,
+            region=region,
+            context_payload=context_payload,
+            source=source,
+            animate=animate,
+            format=format,
+        )
+
+    async def generate_board_visual(
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        reservation: Any,
+        *,
+        is_stale: Any | None = None,
+    ) -> dict[str, Any]:
+        """Run the text-model generation for an already-reserved illustration."""
+        from app.board.intent_handler import BoardIntentHandler, IntentHandlingError
+
         handler = BoardIntentHandler(
             board=self._board,
             registry=self,
@@ -449,46 +500,97 @@ class ToolRegistry:
         )
         t0 = __import__("time").perf_counter()
         try:
-            result = await handler._emit_progressive_plan(
-                db,
-                lesson_id,
-                IntentContext(
-                    board_summary=board_summary,
-                    lesson_state=lesson_state,
-                    transcript=transcript,
-                    intent=intent,
-                    focus=focus,
-                    region_hint=str(region_hint) if region_hint else None,
-                ),
-                source=source,
-                animate=animate,
-                region=region,
-                context_payload={
-                    "topic": lesson_state.get("topic"),
-                    "subject": lesson_state.get("subject"),
-                    "current_concept": lesson_state.get("current_concept")
-                    or lesson_state.get("current_concept_title"),
-                    "region": region_hint or "full",
-                    "intent": intent,
-                    "visual_type": args.visual_type,
-                    "complexity": args.complexity,
-                },
-            )
-        except asyncio.CancelledError:
-            raise
+            if getattr(reservation, "format", "vector") == "svg":
+                result = await handler.emit_svg_illustration(
+                    db,
+                    lesson_id,
+                    reservation.context,
+                    source=reservation.source,
+                    animate=reservation.animate,
+                    region=reservation.region,
+                    context_payload=reservation.context_payload,
+                    is_stale=is_stale,
+                )
+            else:
+                result = await handler.emit_complete_plan(
+                    db,
+                    lesson_id,
+                    reservation.context,
+                    source=reservation.source,
+                    animate=reservation.animate,
+                    region=reservation.region,
+                    context_payload=reservation.context_payload,
+                    is_stale=is_stale,
+                )
         except IntentHandlingError as exc:
-            logger.warning("create_board_visual director failed lesson=%s: %s", lesson_id, exc.message)
-            return exc.to_tool_result()
-        duration_ms = (__import__("time").perf_counter() - t0) * 1000
+            result = exc.to_tool_result()
+        except Exception:  # pragma: no cover - defensive: never kill a background task
+            logger.exception("board director failed lesson=%s", lesson_id)
+            result = {
+                "ok": False,
+                "error": "internal_error",
+                "message": "the illustration could not be generated",
+                "retryable": False,
+            }
         logger.info(
-            "create_board_visual director total_ms=%.1f lesson=%s", duration_ms, lesson_id,
-        )
-        logger.info(
-            "create_board_visual completed lesson=%s elements=%d",
+            "create_board_visual generation finished lesson=%s ok=%s duration_ms=%.1f",
             lesson_id,
-            result.get("plan", {}).get("element_count", 0),
+            bool(result.get("ok")),
+            (__import__("time").perf_counter() - t0) * 1000,
         )
         return result
+
+    async def _execute_create_board_visual(
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        spec: ToolSpec,
+        args: CreateBoardVisualArgs,
+        *,
+        source: str,
+        animate: bool,
+    ) -> dict[str, Any]:
+        """Synchronous internal path: reserve, generate, return the result."""
+        reservation = await self.prepare_board_visual(
+            db, lesson_id, args, source=source, animate=animate, format="svg"
+        )
+        if isinstance(reservation, dict):
+            return reservation
+        return await self.generate_board_visual(db, lesson_id, reservation)
+
+    async def _execute_svg_illustration(
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        spec: ToolSpec,
+        args: Any,
+        *,
+        source: str,
+        animate: bool,
+    ) -> dict[str, Any]:
+        """Realtime tool: text model generates a detailed SVG illustration."""
+        from types import SimpleNamespace
+
+        brief = str(getattr(args, "visual_brief", "") or "").strip()[:1200]
+        if not brief:
+            return {
+                "ok": False,
+                "error": "invalid_arguments",
+                "message": "visual_brief is required",
+                "retryable": True,
+            }
+        view_args = SimpleNamespace(
+            instruction=brief,
+            context=getattr(args, "context", None),
+            visual_type="svg_illustration",
+            complexity="detailed",
+        )
+        reservation = await self.prepare_board_visual(
+            db, lesson_id, view_args, source=source, animate=animate, format="svg"
+        )
+        if isinstance(reservation, dict):
+            return reservation
+        return await self.generate_board_visual(db, lesson_id, reservation)
 
     async def _execute_intent(
         self,

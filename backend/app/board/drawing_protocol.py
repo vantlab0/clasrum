@@ -415,6 +415,33 @@ _GEOMETRY_FOR_KIND: dict[str, tuple[type[ProtocolModel], ...]] = {
 _CLOSED_KINDS = frozenset({"polygon", "rectangle", "ellipse"})
 
 
+AnimationKind = Literal["none", "pulse", "translate", "rotate", "flow"]
+
+
+class DrawingAnimation(ProtocolModel):
+    """Optional *subtle* continuous motion for a meaningful component.
+
+    Illustrations are fully drawn and visible immediately. Animation is never
+    required to understand the diagram: it can only add a quiet accent such as
+    a moving arrow (`flow`), a gently drifting part (`translate`), a slow
+    rotation (`rotate`) or a faint emphasis pulse (`pulse`).
+    """
+
+    kind: AnimationKind = "none"
+    #: Fraction of the element size (or radians-equivalent for rotate). 0..1.
+    amplitude: Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)] = 0.25
+    period_ms: Annotated[int, Field(ge=500, le=12000)] = 2400
+    phase_ms: Annotated[int, Field(ge=0, le=12000)] = 0
+
+    def to_payload(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "amplitude": _round(self.amplitude),
+            "period_ms": self.period_ms,
+            "phase_ms": self.phase_ms,
+        }
+
+
 class DrawingElement(ProtocolModel):
     """One drawable element of a generated illustration."""
 
@@ -430,6 +457,7 @@ class DrawingElement(ProtocolModel):
         Annotated[str, StringConstraints(pattern=_ELEMENT_ID_RE, max_length=MAX_ELEMENT_ID)]
         | None
     ) = None
+    animation: DrawingAnimation | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -488,6 +516,8 @@ class DrawingElement(ProtocolModel):
                 payload["style"] = style
         if self.clip_id is not None:
             payload["clip_id"] = self.clip_id
+        if self.animation is not None and self.animation.kind != "none":
+            payload["animation"] = self.animation.to_payload()
         return payload
 
 
@@ -820,6 +850,7 @@ __all__ = [
     "DrawingPlan",
     "DrawingPlanError",
     "DrawingElement",
+    "DrawingAnimation",
     "DrawingStage",
     "PROTOCOL_NAME",
     "PROTOCOL_VERSION",

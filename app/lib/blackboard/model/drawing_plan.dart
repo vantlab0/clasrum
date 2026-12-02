@@ -881,6 +881,60 @@ class ArrowGeometry extends DrawingGeometry {
 // Element / Stage / Plan
 // ---------------------------------------------------------------------------
 
+/// Optional subtle continuous motion for a meaningful illustration component.
+///
+/// Animation never controls visibility: every element is already complete on
+/// the board. It can only add a quiet accent (a moving arrow, a slowly rotating
+/// part, a drifting component, or a soft emphasis pulse).
+enum DrawingAnimationKind { none, flow, translate, rotate, pulse }
+
+class DrawingAnimation {
+  const DrawingAnimation({
+    required this.kind,
+    required this.amplitude,
+    required this.periodMs,
+    required this.phaseMs,
+  });
+
+  final DrawingAnimationKind kind;
+  final double amplitude;
+  final int periodMs;
+  final int phaseMs;
+
+  bool get isNone => kind == DrawingAnimationKind.none;
+
+  factory DrawingAnimation.parse(Object? value, {String path = 'animation'}) {
+    final map = _map(value);
+    if (map == null) {
+      throw DrawingPlanParseException('must be an object', path: path);
+    }
+    final rawKind = _str(map['kind'])?.toLowerCase() ?? 'none';
+    final kind = switch (rawKind) {
+      'flow' => DrawingAnimationKind.flow,
+      'translate' => DrawingAnimationKind.translate,
+      'rotate' => DrawingAnimationKind.rotate,
+      'pulse' => DrawingAnimationKind.pulse,
+      _ => DrawingAnimationKind.none,
+    };
+    final amplitude = (_num(map['amplitude']) ?? 0.15).clamp(0.05, 0.35).toDouble();
+    final periodMs = _clampInt(_int(map['period_ms']) ?? 2400, 1200, 8000);
+    final phaseMs = _clampInt(_int(map['phase_ms']) ?? 0, 0, 8000);
+    return DrawingAnimation(
+      kind: kind,
+      amplitude: amplitude,
+      periodMs: periodMs,
+      phaseMs: phaseMs,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'kind': kind.name,
+        'amplitude': amplitude,
+        'period_ms': periodMs,
+        'phase_ms': phaseMs,
+      };
+}
+
 class DrawingElement {
   const DrawingElement({
     required this.id,
@@ -892,6 +946,7 @@ class DrawingElement {
     this.durationMs = 600,
     this.delayMs = 0,
     this.clipId,
+    this.animation,
   });
 
   final String id;
@@ -903,6 +958,7 @@ class DrawingElement {
   final int durationMs;
   final int delayMs;
   final String? clipId;
+  final DrawingAnimation? animation;
 
   bool get isClosed {
     if (kind.isClosed) return true;
@@ -951,6 +1007,11 @@ class DrawingElement {
     if (clipId != null && (!_elementIdRe.hasMatch(clipId) || clipId.length > 64)) {
       throw DrawingPlanParseException('invalid clip_id', path: '$path.clip_id');
     }
+    DrawingAnimation? animation;
+    if (map['animation'] != null) {
+      animation = DrawingAnimation.parse(map['animation'], path: '$path.animation');
+      if (animation.isNone) animation = null;
+    }
 
     final element = DrawingElement(
       id: id,
@@ -962,6 +1023,7 @@ class DrawingElement {
       durationMs: durationMs,
       delayMs: delayMs,
       clipId: clipId,
+      animation: animation,
     );
 
     if (!element.isClosed && style?.fillColor != null) {
@@ -983,6 +1045,7 @@ class DrawingElement {
         'delay_ms': delayMs,
         if (style != null && style!.toJson().isNotEmpty) 'style': style!.toJson(),
         if (clipId != null) 'clip_id': clipId,
+        if (animation != null) 'animation': animation!.toJson(),
       };
 
   BoardRect bounds() => geometry.bounds();

@@ -1,8 +1,8 @@
-"""Progressive illustration rendering (requirement 2) + pen lifecycle (1).
+"""Complete-illustration generation (no batches, no staged reveals).
 
-Backend tests: genuine incremental batches, first batch before full completion,
-stable ids + ordering, duplicate prevention, cancellation/partial failure,
-drawing retry, and no blocking of ordinary teaching.
+The drawing director produces ONE complete plan which is published as a single
+``draw_plan`` event. Generation runs in a background task owned by the realtime
+hub; stale results are rejected before they can touch the board.
 """
 from __future__ import annotations
 
@@ -11,30 +11,39 @@ import asyncio
 import pytest
 
 import app.board.intent_handler as ih
-from app.board.intent_handler import BoardIntentHandler, IntentContext
+from app.board.intent_handler import (
+    BoardIntentHandler,
+    IntentContext,
+    IntentHandlingError,
+)
 from app.board.service import BoardService
 
 
-def _rect(i: int, stage: int = 1) -> dict:
-    return {
+def _element(i: int, *, stage: int = 1, animation: dict | None = None) -> dict:
+    element = {
         "id": f"e{i}",
         "kind": "rectangle",
-        "geometry": {"position": {"x": 0.05 * (i % 8), "y": 0.05 * (i % 8)}, "size": {"w": 0.1, "h": 0.1}},
+        "geometry": {
+            "position": {"x": 0.05 * (i % 8), "y": 0.05 * (i % 8)},
+            "size": {"w": 0.1, "h": 0.1},
+        },
         "stage": stage,
         "duration_ms": 300,
         "delay_ms": 0,
     }
+    if animation is not None:
+        element["animation"] = animation
+    return element
 
 
-def _batch(elements, done, stages=None, triggers=None):
+def _plan(elements=None, *, stages=None, triggers=None) -> dict:
     return {
         "protocol": "clasrum.drawing",
         "version": 1,
-        "title": "T",
-        "elements": elements,
+        "title": "Complete illustration",
+        "elements": elements if elements is not None else [_element(1)],
         "stages": stages or [],
         "triggers": triggers or [],
-        "done": done,
     }
 
 
@@ -48,12 +57,12 @@ class _Rec:
 class _FakeBoard:
     """In-memory BoardService stand-in capturing append + transient order."""
 
-    def __init__(self, *, fail_on_batch=None, cancel_on_batch=None):
+    def __init__(self, *, fail_append=False):
         self.appended = []  # (type, payload, event_id)
         self.transients = []  # (type, payload)
         self.order = []  # interleaved 'append'/'transient'/'call'
-        self._fail_on_batch = fail_on_batch or set()
-        self._cancel_on_batch = cancel_on_batch or set()
+        self.animate_flags = []
+        self._fail_append = fail_append
         self.sequence = 0
 
     def set_publisher(self, p): ...
@@ -64,16 +73,16 @@ class _FakeBoard:
 
     async def append_event(self, db, lesson_id, event_type, payload, **kw):
         event_id = kw.get("event_id") or f"ev{self.sequence}"
-        batch_index = (payload or {}).get("batch_index")
-        self.order.append(("append", event_type, batch_index))
-        if batch_index in self._cancel_on_batch:
-            raise asyncio.CancelledError()
-        if batch_index in self._fail_on_batch:
+        self.order.append(("append", event_type))
+        self.animate_flags.append(kw.get("animate"))
+        if self._fail_append:
             raise RuntimeError("persist boom")
-        # only committed events are recorded
         self.appended.append((event_type, payload, event_id))
         self.sequence += 1
         return _Rec("el_plan", event_id, self.sequence)
+
+    async def reconstruct_document(self, db, lesson_id):
+        return {"elements": [], "last_sequence": 0}
 
 
 def _ctx(intent="draw X"):
@@ -83,21 +92,17 @@ def _ctx(intent="draw X"):
     )
 
 
-async def _no_triggers(db, lid, plan, idmap, eid):
-    return []
-
-
-async def _emit(board, **kw):
-    h = BoardIntentHandler(board=board)  # type: ignore[arg-type]
-    h._register_triggers = _no_triggers  # type: ignore[assignment]
-    return await h._emit_progressive_plan(
-        None, "lesson", _ctx(), source="qwen_tool", animate=True,
-        region=(0.1, 0.1, 0.5, 0.5), context_payload={}, **kw,
+async def _emit(board, *, is_stale=None, **kw):
+    handler = BoardIntentHandler(board=board)  # type: ignore[arg-type]
+    return await handler.emit_complete_plan(
+        None, "lesson", _ctx(), source="qwen_tool", animate=False,
+        region=(0.1, 0.1, 0.5, 0.5), context_payload={},
+        is_stale=is_stale, **kw,
     )
 
 
 # ---------------------------------------------------------------------------
-# requirement 1 + 2 ordering
+# one complete illustration
 # ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
@@ -107,267 +112,150 @@ async def test_drawing_requested_reserves_region_before_generation(monkeypatch):
 
     async def fake(context):
         calls["n"] += 1
-        # region reservation + pen signal must already have happened
         assert any(t == "drawing_requested" for t, _ in board.transients)
-        return _batch([_rect(1)], done=True)
+        return _plan()
 
     monkeypatch.setattr(ih, "call_board_director", fake)
     await _emit(board)
     req = [p for t, p in board.transients if t == "drawing_requested"][0]
     assert req["region"]["w"] > 0 and req["region"]["h"] > 0
     assert board.transients[0][0] == "drawing_requested"
+    assert calls["n"] == 1
 
-
-# ---------------------------------------------------------------------------
-# progressive batch delivery
-# ---------------------------------------------------------------------------
 
 @pytest.mark.asyncio
-async def test_progressive_batch_delivery(monkeypatch):
+async def test_single_draw_plan_event_and_no_extend_batches(monkeypatch):
+    board = _FakeBoard()
+    calls = {"n": 0}
+
+    async def fake(context):
+        calls["n"] += 1
+        return _plan([_element(1), _element(2), _element(3)])
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    result = await _emit(board)
+    assert result["ok"] is True
+    assert [t for t, _, _ in board.appended] == ["draw_plan"]
+    assert calls["n"] == 1, "one complete plan, not incremental batches"
+    assert board.appended[0][1]["complete"] is True
+    assert board.animate_flags == [False], "illustration renders immediately, no chalk animation"
+    assert result["cue_phrases"] == []
+
+
+@pytest.mark.asyncio
+async def test_staged_reveals_are_removed_from_complete_plan(monkeypatch):
+    board = _FakeBoard()
+
+    async def fake(context):
+        return _plan(
+            [_element(1, stage=1), _element(2, stage=2)],
+            stages=[{"stage": 1, "description": "outline", "element_ids": ["e1"], "pause_ms": 0},
+                    {"stage": 2, "description": "detail", "element_ids": ["e2"], "pause_ms": 0}],
+            triggers=[{"phrase": "detail", "target": "stage_2", "action": "reveal"}],
+        )
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    await _emit(board)
+    payload = board.appended[0][1]
+    assert "stages" not in payload
+    assert "triggers" not in payload
+    assert all(element["stage"] == 1 for element in payload["elements"])
+    # Every element is shown at once: no chalk-writing duration/delay timeline.
+    assert all(element["duration_ms"] == ih.MIN_DURATION_MS for element in payload["elements"])
+    assert all(element["delay_ms"] == 0 for element in payload["elements"])
+
+
+@pytest.mark.asyncio
+async def test_optional_subtle_animation_is_preserved(monkeypatch):
+    board = _FakeBoard()
+    motion = {"kind": "flow", "amplitude": 0.15, "period_ms": 2400, "phase_ms": 100}
+
+    async def fake(context):
+        return _plan([_element(1), _element(2, animation=motion)])
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    await _emit(board)
+    elements = board.appended[0][1]["elements"]
+    assert "animation" not in elements[0]
+    assert elements[1]["animation"]["kind"] == "flow"
+    assert elements[1]["animation"]["amplitude"] == 0.15
+
+
+@pytest.mark.asyncio
+async def test_invalid_model_output_fails_without_publishing(monkeypatch):
+    board = _FakeBoard()
+
+    async def fake(context):
+        return {"protocol": "clasrum.drawing", "version": 1, "elements": "bad"}
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    with pytest.raises(IntentHandlingError):
+        await _emit(board)
+    assert board.appended == []
+    assert any(t == "drawing_failed" for t, _ in board.transients)
+
+
+@pytest.mark.asyncio
+async def test_validation_retry_then_success(monkeypatch):
     board = _FakeBoard()
     state = {"n": 0}
 
     async def fake(context):
         state["n"] += 1
-        n = state["n"]
-        if n == 1:
-            return _batch([_rect(1), _rect(2)], done=False)
-        return _batch([_rect(3)], done=True)
+        if state["n"] == 1:
+            return {"protocol": "clasrum.drawing", "version": 1, "elements": []}
+        return _plan([_element(1)])
 
     monkeypatch.setattr(ih, "call_board_director", fake)
-    res = await _emit(board)
-    assert res["ok"] is True
-    types = [t for t, _, _ in board.appended]
-    assert types == ["draw_plan", "extend_draw_plan"], types
-    # first batch published before second generated/published
-    assert board.order[0][1] == "drawing_requested"
-    appends = [o for o in board.order if o[0] == "append"]
-    assert appends[0][1] == "draw_plan"
-    assert appends[1][1] == "extend_draw_plan"
+    result = await _emit(board)
+    assert result["ok"] is True
+    assert state["n"] == 2
+    assert len(board.appended) == 1
 
 
 @pytest.mark.asyncio
-async def test_first_batch_arrives_before_full_drawing_completion(monkeypatch):
+async def test_transport_failure_publishes_drawing_failed(monkeypatch):
+    board = _FakeBoard()
+
+    async def fake(context):
+        raise ih.IntentHandlingError("Board director timed out", code="qwen_unavailable")
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    with pytest.raises(IntentHandlingError):
+        await _emit(board)
+    assert board.appended == []
+    assert any(t == "drawing_failed" for t, _ in board.transients)
+
+
+@pytest.mark.asyncio
+async def test_stale_result_is_not_published(monkeypatch):
+    board = _FakeBoard()
+
+    async def fake(context):
+        return _plan()
+
+    monkeypatch.setattr(ih, "call_board_director", fake)
+    with pytest.raises(IntentHandlingError) as err:
+        await _emit(board, is_stale=lambda: True)
+    assert err.value.code == "stale_drawing"
+    assert board.appended == []
+    assert any(t == "drawing_cancelled" for t, _ in board.transients)
+
+
+@pytest.mark.asyncio
+async def test_generation_does_not_block_other_work(monkeypatch):
     board = _FakeBoard()
     gate = asyncio.Event()
 
     async def fake(context):
-        n = len([a for a in board.appended if a[0] in ("draw_plan", "extend_draw_plan")])
-        if n == 0:
-            return _batch([_rect(1)], done=False)
-        await gate.wait()  # second batch held back
-        return _batch([_rect(2)], done=True)
+        await gate.wait()
+        return _plan()
 
     monkeypatch.setattr(ih, "call_board_director", fake)
     task = asyncio.create_task(_emit(board))
-    # wait until first batch committed while second still blocked
-    for _ in range(50):
-        if any(a[0] == "draw_plan" for a in board.appended):
-            break
-        await asyncio.sleep(0.01)
-    assert any(a[0] == "draw_plan" for a in board.appended)
+    tick = asyncio.create_task(asyncio.sleep(0))
+    await asyncio.wait_for(tick, timeout=1)
     assert not task.done()
-    # first batch's complete=false; not waiting for the rest
-    dp = [a for a in board.appended if a[0] == "draw_plan"][0]
-    assert dp[1].get("complete") is False
     gate.set()
     await asyncio.wait_for(task, timeout=2)
-
-
-# ---------------------------------------------------------------------------
-# stable ids + ordering
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_stable_element_ids_and_ordering(monkeypatch):
-    board = _FakeBoard()
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1), _rect(2)], done=False)
-        return _batch([_rect(3), _rect(4)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    await _emit(board)
-    ids = []
-    for t, payload, _ in board.appended:
-        for e in payload.get("elements", []):
-            ids.append(e["id"])
-    assert ids == ["e1", "e2", "e3", "e4"], ids
-
-
-# ---------------------------------------------------------------------------
-# duplicate batches / duplicate ids
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_duplicate_batches_and_ids_prevented(monkeypatch):
-    board = _FakeBoard()
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1)], done=False)
-        # second batch repeats e1 and adds e2
-        return _batch([_rect(1), _rect(2)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    await _emit(board)
-    ids = [e["id"] for _, p, _ in board.appended for e in p.get("elements", [])]
-    assert ids == ["e1", "e2"], ids
-    # stable deterministic event ids -> idempotent replay, no duplicate events
-    event_ids = [eid for _, _, eid in board.appended]
-    assert len(event_ids) == len(set(event_ids))
-
-
-# ---------------------------------------------------------------------------
-# cancellation + partial failure
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_cancellation_keeps_committed_batches(monkeypatch):
-    board = _FakeBoard(cancel_on_batch={2})
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1)], done=False)
-        return _batch([_rect(2)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    # cancellation raised at append of batch 2
-    with pytest.raises(asyncio.CancelledError):
-        await _emit(board)
-    assert any(a[0] == "draw_plan" for a in board.appended)  # batch 1 committed
-    assert any(t == "drawing_cancelled" for t, _ in board.transients)
-
-
-@pytest.mark.asyncio
-async def test_cancellation_during_generation(monkeypatch):
-    board = _FakeBoard()
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1)], done=False)
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    with pytest.raises(asyncio.CancelledError):
-        await _emit(board)
-    assert any(a[0] == "draw_plan" for a in board.appended)
-    assert any(t == "drawing_cancelled" for t, _ in board.transients)
-
-
-@pytest.mark.asyncio
-async def test_partial_failure_keeps_committed_batches(monkeypatch):
-    board = _FakeBoard(fail_on_batch={2})
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1)], done=False)
-        return _batch([_rect(2)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    await _emit(board)
-    # batch 1 remains; batch 2 failed; drawing_failed signalled; not raised
-    assert any(a[0] == "draw_plan" for a in board.appended)
-    ids = [e["id"] for _, p, _ in board.appended for e in p.get("elements", [])]
-    assert ids == ["e1"], ids
-    assert any(t == "drawing_failed" for t, _ in board.transients)
-
-
-@pytest.mark.asyncio
-async def test_partial_failure_model_batch_invalid(monkeypatch):
-    board = _FakeBoard()
-    seq = {"n": 0}
-
-    async def fake(context):
-        seq["n"] += 1
-        if seq["n"] == 1:
-            return _batch([_rect(1)], done=False)
-        # invalid element kind in later batch
-        return {"protocol": "clasrum.drawing", "version": 1, "elements": [{"id": "x", "kind": "drop_table", "geometry": {}}], "done": True}
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    with pytest.raises(ih.IntentHandlingError):
-        await _emit(board)
-    assert any(a[0] == "draw_plan" for a in board.appended)  # committed batch 1 stays
-    assert any(t == "drawing_failed" for t, _ in board.transients)
-
-
-# ---------------------------------------------------------------------------
-# drawing retry
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_drawing_retry_on_invalid_batch(monkeypatch):
-    board = _FakeBoard()
-    attempts = {"n": 0}
-
-    async def fake(context):
-        attempts["n"] += 1
-        # first attempt invalid, correction retry valid
-        if attempts["n"] == 1:
-            return {"protocol": "clasrum.drawing", "version": 1, "elements": [{"id": "x", "kind": "drop_table", "geometry": {}}], "done": True}
-        return _batch([_rect(1)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    res = await _emit(board)
-    assert res["ok"] is True
-    assert attempts["n"] == 2  # one bounded correction retry
-
-
-@pytest.mark.asyncio
-async def test_drawing_retry_transport(monkeypatch):
-    board = _FakeBoard()
-    attempts = {"n": 0}
-
-    async def fake(context):
-        attempts["n"] += 1
-        if attempts["n"] < 3:
-            raise ih.IntentHandlingError("rate limited", code="qwen_rate_limited", retryable=True)
-        return _batch([_rect(1)], done=True)
-
-    # transport retry happens inside call_board_director; here simulate by
-    # retrying _generate_batch's call. call_board_director itself raises; our
-    # progressive layer surfaces it. We test bounded validation retry instead.
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    # _generate_batch re-raises transport errors (not validation retry);
-    # drawing retry for transport is handled inside call_board_director.
-    with pytest.raises(ih.IntentHandlingError):
-        await _emit(board)
-
-
-# ---------------------------------------------------------------------------
-# no drawing request blocks ordinary teaching
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_drawing_request_does_not_block_other_work(monkeypatch):
-    board = _FakeBoard()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def fake(context):
-        started.set()
-        await release.wait()  # drawing director slow
-        return _batch([_rect(1)], done=True)
-
-    monkeypatch.setattr(ih, "call_board_director", fake)
-    task = asyncio.create_task(_emit(board))
-    await asyncio.wait_for(started.wait(), timeout=1)
-    # ordinary teaching work on the same loop proceeds while drawing runs
-    await asyncio.sleep(0)
-    ordinary = asyncio.create_task(asyncio.sleep(0))
-    await asyncio.wait_for(ordinary, timeout=1)
-    assert not task.done()
-    release.set()
-    await asyncio.wait_for(task, timeout=2)
+    assert len(board.appended) == 1
