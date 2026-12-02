@@ -369,7 +369,7 @@ class _MonochromeLiquidGlassNavBarState
             size: Size(78, 78),
             painter: _OrganicLiquidPainter(
               progress: 0.35,
-              color: Color(0x381677FF), // AppColors.primary at 22% opacity
+              color: Color(0x384847B2), // AppColors.primary at 22% opacity
             ),
           ),
           GestureDetector(

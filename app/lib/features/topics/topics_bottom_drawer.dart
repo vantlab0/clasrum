@@ -19,7 +19,7 @@ import '../mingpt/mingpt_chat_screen.dart';
 ///      persisted lesson plan), close the sheet, navigate to the dedicated
 ///      MiniGPT page.
 ///
-/// Primary accent: #1677FF. No hardcoded demo courses/topics.
+/// Primary accent: #4847B2. No hardcoded demo courses/topics.
 class TopicsBottomDrawer extends StatefulWidget {
   const TopicsBottomDrawer({
     super.key,
@@ -41,7 +41,7 @@ class TopicsBottomDrawer extends StatefulWidget {
 enum _LoadState { loading, loaded, empty, error }
 
 class _TopicsBottomDrawerState extends State<TopicsBottomDrawer> {
-  static const Color _accentBlue = AppColors.primary; // #1677FF
+  static const Color _accentBlue = AppColors.primary; // #4847B2 
 
   late final CourseService _courses =
       widget.courseService ?? CourseService(config: widget.config, storage: widget.storage);

@@ -1,16 +1,16 @@
 import 'package:flutter/material.dart';
 
-/// CLASRUM premium UI palette — primary blue #1677FF with neutral glass.
+/// CLASRUM premium UI palette — primary #4847B2 with neutral glass.
 /// Blackboard/chalk rendering uses its own palette in `blackboard/model`.
 abstract final class AppColors {
   // ── Primary identity ─────────────────────────────────────────────────
-  /// CLASRUM primary blue (#1677FF): the single primary color used by actions,
+  /// CLASRUM primary (#4847B2): the single primary color used by actions,
   /// active navigation states and UI indicators across the interface.
-  static const Color primary = Color(0xFF1677FF);
+  static const Color primary = Color(0xFF4847B2);
   static const Color primaryMid = Color(0xFF72849E);
   static const Color iceWhite = Color(0xFFF4F6F9);
 
-  /// Card surface gradient: primary blue → steel blue-grey → soft ice-white.
+  /// Card surface gradient: primary → steel → soft ice-white.
   static const Color cardGradientStart = primary;
   static const Color cardGradientMid = primaryMid;
   static const Color cardGradientEnd = iceWhite;
@@ -116,17 +116,17 @@ abstract final class AppShadows {
   /// Shadow for the slate capsule primary action on a glass surface.
   static const List<BoxShadow> primaryAction = <BoxShadow>[
     BoxShadow(
-      color: Color(0x3D1677FF),
+      color: Color(0x3D4847B2),
       blurRadius: 16,
       spreadRadius: -3,
       offset: Offset(0, 8),
     ),
   ];
 
-  /// Wide, low-opacity blue-tinted shadow that makes session cards float.
+  /// Wide, low-opacity tinted shadow that makes session cards float.
   static const List<BoxShadow> sessionCard = <BoxShadow>[
     BoxShadow(
-      color: Color(0x241677FF), // rgba(22, 119, 255, 0.14)
+      color: Color(0x244847B2), // rgba(72, 71, 178, 0.14)
       blurRadius: 24,
       offset: Offset(0, 10),
     ),

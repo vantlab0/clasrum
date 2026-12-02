@@ -284,7 +284,7 @@ class _SimpleSyntaxHighlighter extends SyntaxHighlighter {
   }
 
   TextStyle _style(_TokKind kind) => switch (kind) {
-        _TokKind.keyword => const TextStyle(color: Color(0xFF7AA2F7)),
+        _TokKind.keyword => const TextStyle(color: Color(0xFF4847B2)),
         _TokKind.string => const TextStyle(color: Color(0xFF9ECE6A)),
         _TokKind.number => const TextStyle(color: Color(0xFFFF9E64)),
         _TokKind.comment => const TextStyle(color: Color(0xFF8E8E93), fontStyle: FontStyle.italic),
