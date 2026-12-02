@@ -257,7 +257,7 @@ async def _system_prompt_for(db: AsyncSession, lesson: Lesson, student: User) ->
     )
 
 
-async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[str, Any] | None) -> None:
+async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[str, Any] | None, *, student_answer: str = "") -> None:
     """Feed the tutor's assessment back into LangGraph (progression + memory)."""
     if not assessment or _mode_of(lesson) != CONVERSATION_MODE_TOPIC_LEARNING:
         return
@@ -269,7 +269,7 @@ async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[s
         if isinstance(correct, bool):
             await graph_service.record_answer(
                 db, lesson.id,
-                student_answer=note or (misconception or ""),
+                student_answer=student_answer or note or (misconception or ""),
                 correct=correct,
                 concept=concept,
                 feedback=misconception or note or None,
@@ -292,7 +292,7 @@ async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[s
                     db, student_id=lesson.student_id, subject=subject,
                     concept=concept, correct=None, misconception=misconception,
                 )
-        if assessment.get("ready_to_advance") is True:
+        if assessment.get("ready_to_advance") is True and not isinstance(correct, bool):
             await graph_service.advance_concept(db, lesson.id, concept_id=None, reason="student ready")
     except Exception:  # noqa: BLE001 - never let memory writes break the reply
         logger.warning("failed to apply assessment to graph", exc_info=True)
@@ -328,7 +328,7 @@ async def send_message(
     clean_reply, assessment = strip_assessment_block(raw_reply)
 
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
-    await _apply_assessment(db, lesson, assessment)
+    await _apply_assessment(db, lesson, assessment, student_answer=content)
 
     lesson.last_activity_at = _utcnow()
     await db.flush()
@@ -401,7 +401,7 @@ async def stream_message(
 
     clean_reply, assessment = strip_assessment_block(full)
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
-    await _apply_assessment(db, lesson, assessment)
+    await _apply_assessment(db, lesson, assessment, student_answer=content)
     lesson.last_activity_at = _utcnow()
     await db.flush()
 
