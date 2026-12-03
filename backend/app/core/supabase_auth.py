@@ -43,9 +43,26 @@ def _get_jwks_client(url: str) -> jwt.PyJWKClient | None:
         return _jwks_client
 
 
+def _jwks_url(settings) -> str:
+    """Explicit SUPABASE_JWKS_URL, else derive from the Supabase project URL.
+
+    Supabase publishes its (asymmetric ES256/RS256) verification keys at
+    `<project>/auth/v1/.well-known/jwks.json`. Falling back to this when
+    `SUPABASE_JWKS_URL` is unset avoids spurious 401s on otherwise-configured
+    projects. Returns "" when Supabase is not configured at all.
+    """
+    explicit = (getattr(settings, "supabase_jwks_url", "") or "").strip()
+    if explicit:
+        return explicit
+    base = (getattr(settings, "supabase_url", "") or "").strip().rstrip("/")
+    if base:
+        return f"{base}/auth/v1/.well-known/jwks.json"
+    return ""
+
+
 def _decode_with_jwks(token: str) -> dict[str, Any] | None:
     settings = get_settings()
-    url = (getattr(settings, "supabase_jwks_url", "") or "").strip()
+    url = _jwks_url(settings)
     client = _get_jwks_client(url)
     if client is None:
         return None
