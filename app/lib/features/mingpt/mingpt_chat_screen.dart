@@ -1,7 +1,10 @@
 import 'dart:async';
-import 'dart:ui';
 
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../core/config.dart';
 import '../../core/storage.dart';
@@ -13,9 +16,8 @@ import '../../main.dart';
 import '../../services/conversation_service.dart';
 import '../../services/upload_service.dart';
 import 'ai_response_renderer.dart';
-import 'mini_gpt_icons.dart';
 import 'mini_gpt_input_bar.dart';
-import 'mini_gpt_sidebar.dart';
+import 'widgets/mini_gpt_chrome.dart';
 
 /// MiniGPT — dedicated full-screen chat page (NOT a bottom sheet).
 ///
@@ -74,6 +76,22 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
   String? _courseTitle;
   String? _topicTitle;
 
+  // ------------------------------------------------------- chrome integration
+  /// Recent conversations backing the sidebar history (real conversation
+  /// history service; `ConversationService.listConversations`).
+  final List<MiniGptChatItem> _recentChats = <MiniGptChatItem>[];
+
+  /// Attachments picked from the chrome composer, uploaded through the
+  /// existing [UploadService]; ready ones are sent with the next message.
+  final List<PendingAttachment> _pendingAttachments = <PendingAttachment>[];
+
+  final ImagePicker _imagePicker = ImagePicker();
+
+  // Voice: existing speech-to-text implementation.
+  final SpeechToText _speech = SpeechToText();
+  bool _speechAvailable = false;
+  bool _listening = false;
+
   @override
   void initState() {
     super.initState();
@@ -82,6 +100,8 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     _courseTitle = widget.courseTitle;
     _topicTitle = widget.topicTitle;
     _bootstrap();
+    _loadRecentChats();
+    _initSpeech();
   }
 
   @override
@@ -89,6 +109,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     _scrollController.dispose();
     _conversations.dispose();
     _uploads.dispose();
+    if (_listening) _speech.stop();
     super.dispose();
   }
 
@@ -183,7 +204,11 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
         }
       });
     } finally {
-      if (mounted) { setState(() { _sending = false; _streamingIndex = null; }); _scrollToBottom(); }
+      if (mounted) {
+        setState(() { _sending = false; _streamingIndex = null; });
+        _scrollToBottom();
+        unawaited(_loadRecentChats()); // refresh sidebar titles/order after a message
+      }
     }
   }
 
@@ -191,6 +216,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     // New chat always creates a SEPARATE general_chat conversation.
     setState(() { _sending = false; });
     _messages.clear();
+    _pendingAttachments.clear();
     try {
       final conv = await _conversations.createConversation(conversationMode: ConversationMode.generalChat);
       if (!mounted) return;
@@ -198,6 +224,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
         _conversation = conv; _conversationId = conv.id; _mode = ConversationMode.generalChat;
         _courseTitle = null; _topicTitle = null;
       });
+      unawaited(_loadRecentChats());
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not start a new chat')));
@@ -213,6 +240,17 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     _scrollToBottom();
   }
 
+  /// Sidebar `onSelectChat` receives a conversation id; resolve it through the
+  /// conversation-history service, then open it.
+  Future<void> _openConversationById(String id) async {
+    if (id.isEmpty || id == _conversationId) return;
+    try {
+      final conv = await _conversations.getConversation(id);
+      if (!mounted) return;
+      await _openConversation(conv);
+    } catch (_) {/* keep current conversation */}
+  }
+
   void _scrollToBottom() {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollController.hasClients) {
@@ -222,107 +260,229 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     });
   }
 
+  // ------------------------------------------------- chrome wiring (UI only)
+  /// `MiniGptChrome.onSend` passes just the text; fold in any uploaded
+  /// attachments so message sending + rendering stay intact.
+  void _onChromeSend(String message) {
+    final ready = _pendingAttachments.where((a) => a.ready).toList();
+    _pendingAttachments.removeWhere((a) => a.ready);
+    _send(message, ready);
+  }
+
+  // ------------------------------------------------------------ attachments
+  /// Connect the attachment popup to the existing upload service.
+  /// `type` is 'gallery' | 'camera' | 'file'.
+  Future<void> _handleAttachment(String type) async {
+    try {
+      switch (type) {
+        case 'gallery':
+          await _pickGallery();
+          break;
+        case 'camera':
+          await _pickCamera();
+          break;
+        case 'file':
+          await _pickFile();
+          break;
+      }
+    } catch (e) {
+      _snack('Could not add attachment');
+    }
+  }
+
+  Future<void> _pickGallery() async {
+    final image = await _imagePicker.pickImage(source: ImageSource.gallery, imageQuality: 88);
+    if (image != null) await _addPickedFile(image);
+  }
+
+  Future<void> _pickCamera() async {
+    final image = await _imagePicker.pickImage(source: ImageSource.camera, imageQuality: 88);
+    if (image != null) await _addPickedFile(image);
+  }
+
+  Future<void> _pickFile() async {
+    final files = await FilePicker.pickFiles(type: FileType.any);
+    for (final f in files) {
+      Uint8List? bytes;
+      int? size = f.lengthSync();
+      try {
+        bytes = await f.readAsBytes();
+        size ??= bytes.length;
+      } catch (_) {/* may not be readable */}
+      await _addAttachment(PendingAttachment(
+        localPath: f.path ?? f.name,
+        name: f.name,
+        sizeBytes: size,
+        isImage: _isImageName(f.name),
+        bytes: bytes,
+      ));
+    }
+  }
+
+  Future<void> _addPickedFile(XFile file) async {
+    final bytes = kIsWeb ? await file.readAsBytes() : null;
+    final length = await file.length();
+    await _addAttachment(PendingAttachment(
+      localPath: file.path,
+      name: file.name,
+      mimeType: file.mimeType,
+      sizeBytes: length,
+      isImage: true,
+      bytes: bytes,
+    ));
+  }
+
+  /// Add + upload through the existing [UploadService]; queued for next send.
+  Future<void> _addAttachment(PendingAttachment attachment) async {
+    if (!mounted) return;
+    setState(() { _pendingAttachments.add(attachment); attachment.isUploading = true; });
+    try {
+      await _uploadAttachment(attachment); // existing upload service
+      if (!mounted) return;
+      setState(() { attachment.isUploading = false; });
+      _snack('Attached ${attachment.name}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() { attachment.isUploading = false; attachment.error = 'Upload failed'; });
+      _snack('Could not upload ${attachment.name}');
+    }
+  }
+
+  bool _isImageName(String name) {
+    final n = name.toLowerCase();
+    return n.endsWith('.png') || n.endsWith('.jpg') || n.endsWith('.jpeg') ||
+        n.endsWith('.gif') || n.endsWith('.webp') || n.endsWith('.bmp');
+  }
+
   Future<void> _uploadAttachment(PendingAttachment attachment) => _uploads.upload(attachment);
+
+  // ------------------------------------------------------------------ voice
+  Future<void> _initSpeech() async {
+    try {
+      _speechAvailable = await _speech.initialize(
+        onError: (e) {},
+        onStatus: (status) {
+          if (mounted) setState(() => _listening = status == 'listening');
+        },
+      );
+    } catch (_) {
+      _speechAvailable = false;
+    }
+  }
+
+  /// Voice mode — connect to the existing speech-to-text implementation.
+  void startVoiceMode() => _toggleSpeech();
+
+  /// Dictation — connect to the existing speech-to-text implementation.
+  void startSpeechToText() => _toggleSpeech();
+
+  Future<void> _toggleSpeech() async {
+    if (!_speechAvailable) {
+      _snack('Voice input isn\'t available on this device.');
+      return;
+    }
+    if (_listening) {
+      await _speech.stop();
+      if (mounted) setState(() => _listening = false);
+      return;
+    }
+    await _speech.listen(
+      onResult: (result) {
+        // Recognized words are submitted through the same message pipeline.
+        if (result.finalResult) {
+          final words = result.recognizedWords.trim();
+          if (mounted) setState(() => _listening = false);
+          if (words.isNotEmpty) {
+            final ready = _pendingAttachments.where((a) => a.ready).toList();
+            _pendingAttachments.removeWhere((a) => a.ready);
+            _send(words, ready);
+          }
+        }
+      },
+    );
+    if (mounted) setState(() => _listening = true);
+  }
+
+  void _snack(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
+
+  // --------------------------------------------------------------- menu bar
+  /// Menu actions (`profile` | `settings` | `logout`, plus `upgrade`):
+  /// existing authentication + navigation stay intact.
+  Future<void> _handleMenuAction(String action) async {
+    final st = widget.storage ?? _NullStorage();
+    switch (action) {
+      case 'profile':
+        if (!mounted) return;
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ProfileScreen(config: widget.config, storage: st)));
+        return;
+      case 'settings':
+        if (!mounted) return;
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsScreen(config: widget.config, storage: st)));
+        return;
+      case 'upgrade':
+        if (!mounted) return;
+        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const UpgradeScreen()));
+        return;
+      case 'logout':
+        final auth = AuthScope.maybeOf(context)?.authService;
+        if (auth != null) { await auth.signOut(); } else { await st.clearUserScopedData(); }
+        return;
+    }
+  }
+
+  // ------------------------------------------------------- sidebar history
+  /// Real conversation history from the conversation-history service.
+  Future<void> _loadRecentChats() async {
+    try {
+      final items = await _conversations.listConversations(limit: 100);
+      if (!mounted) return;
+      setState(() {
+        _recentChats
+          ..clear()
+          ..addAll(items.map((c) => MiniGptChatItem(id: c.id, title: c.title)).toList());
+      });
+    } catch (_) {/* keep existing history */}
+  }
 
   // ------------------------------------------------------------------ build
   @override
   Widget build(BuildContext context) {
     final isTopic = _mode == ConversationMode.topicLearning;
-    return Scaffold(
-      backgroundColor: AppColors.background,
-      drawer: isTopic ? null : MiniGptSidebar(
-        config: widget.config,
-        storage: widget.storage ?? _NullStorage(),
-        onNewChat: _newChat,
-        onSelectConversation: _openConversation,
-      ),
-      // keyboard-aware: resize body when keyboard opens; composer stays visible
-      resizeToAvoidBottomInset: true,
-      appBar: _buildHeader(context, isTopic),
-      body: SafeArea(
-        top: false,
-        child: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? _errorView()
-                : Column(
-                    children: <Widget>[
-                      if (isTopic && (_topicTitle != null)) _topicContextBar(),
-                      Expanded(child: _messageList()),
-                      MiniGptInputBar(
-                        onSend: _send,
-                        isSubmitting: _sending,
-                        attachmentUploader: _uploadAttachment,
-                        // empty-input waveform -> real voice mode (speech-to-text)
-                      ),
-                    ],
-                  ),
-      ),
-    );
-  }
 
-  PreferredSizeWidget _buildHeader(BuildContext context, bool isTopic) {
-    return PreferredSize(
-      preferredSize: const Size.fromHeight(56),
-      child: ClipRect(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-          child: Container(
-            color: AppColors.background.withValues(alpha: 0.6),
-            padding: EdgeInsets.only(top: MediaQuery.paddingOf(context).top, left: 12, right: 12),
-            height: 56 + MediaQuery.paddingOf(context).top,
-            child: Row(
-              children: <Widget>[
-                if (isTopic)
-                  MiniGptCircleButton(
-                    semantics: 'Back',
-                    onTap: () => Navigator.of(context).pop(),
-                    child: const Icon(Icons.arrow_back, color: Colors.white, size: 20),
-                  )
-                else
-                  Builder(
-                    builder: (ctx) => MiniGptCircleButton(
-                      semantics: 'Open sidebar',
-                      onTap: () => Scaffold.of(ctx).openDrawer(),
-                      child: const MiniGptMenuLinesIcon(size: 22),
-                    ),
-                  ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    isTopic ? (_topicTitle ?? 'Topic') : 'MiniGPT',
-                    maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600),
-                  ),
+    // Existing MiniGPT conversation body (message list rendering untouched).
+    final Widget existingChatMessageList = SafeArea(
+      top: false,
+      bottom: false,
+      child: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? _errorView()
+              : Column(
+                  children: <Widget>[
+                    if (isTopic && (_topicTitle != null)) _topicContextBar(),
+                    Expanded(child: _messageList()),
+                  ],
                 ),
-                _accountPill(context),
-              ],
-            ),
-          ),
-        ),
-      ),
     );
-  }
 
-  Widget _accountPill(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          MiniGptCircleButton(
-            size: 34, semantics: 'New chat',
-            background: Colors.transparent,
-            onTap: _newChat,
-            child: const MiniGptNewChatIcon(size: 20),
-          ),
-          _AccountMenu(config: widget.config, storage: widget.storage),
-        ],
-      ),
+    // Only header, sidebar presentation and composer UI are replaced by chrome.
+    return MiniGptChrome(
+      recentChats: _recentChats,
+
+      activeChatId: _conversationId,
+
+      onNewChat: _newChat,
+      onSelectChat: _openConversationById,
+      onSend: _onChromeSend,
+      onVoiceMode: startVoiceMode,
+      onDictation: startSpeechToText,
+      onAttachment: _handleAttachment,
+      onMenuAction: _handleMenuAction,
+
+      child: existingChatMessageList,
     );
   }
 
@@ -398,58 +558,6 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
       ]),
     );
   }
-}
-
-/// Anchored three-dot account menu: Profile, Settings, Logout, other actions.
-class _AccountMenu extends StatelessWidget {
-  const _AccountMenu({required this.config, required this.storage});
-  final AppConfig config;
-  final AppStorage? storage;
-
-  @override
-  Widget build(BuildContext context) {
-    return PopupMenuButton<String>(
-      tooltip: 'More',
-      icon: const Icon(Icons.more_vert, color: Colors.white, size: 20),
-      color: AppColors.surfaceHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      onSelected: (value) => _onSelected(context, value),
-      itemBuilder: (context) => <PopupMenuEntry<String>>[
-        const PopupMenuItem<String>(value: 'profile', child: _MenuRow(icon: Icons.person_outline, label: 'Profile')),
-        const PopupMenuItem<String>(value: 'settings', child: _MenuRow(icon: Icons.settings_outlined, label: 'Settings')),
-        const PopupMenuItem<String>(value: 'upgrade', child: _MenuRow(icon: Icons.workspace_premium_outlined, label: 'Upgrade to Pro')),
-        const PopupMenuDivider(),
-        const PopupMenuItem<String>(value: 'logout', child: _MenuRow(icon: Icons.logout, label: 'Logout')),
-      ],
-    );
-  }
-
-  Future<void> _onSelected(BuildContext context, String value) async {
-    final st = storage;
-    switch (value) {
-      case 'profile':
-        if (st != null) Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => ProfileScreen(config: config, storage: st)));
-        return;
-      case 'settings':
-        if (st != null) Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => SettingsScreen(config: config, storage: st)));
-        return;
-      case 'upgrade':
-        Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => const UpgradeScreen()));
-        return;
-      case 'logout':
-        final auth = AuthScope.maybeOf(context)?.authService;
-        if (auth != null) { await auth.signOut(); } else { await st?.clearUserScopedData(); }
-        return;
-    }
-  }
-}
-
-class _MenuRow extends StatelessWidget {
-  const _MenuRow({required this.icon, required this.label});
-  final IconData icon;
-  final String label;
-  @override
-  Widget build(BuildContext context) => Row(children: <Widget>[Icon(icon, size: 18, color: AppColors.white), const SizedBox(width: 12), Text(label, style: const TextStyle(color: AppColors.white))]);
 }
 
 /// Fallback no-op storage so MiniGPT works when embedded without persistence.

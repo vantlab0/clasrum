@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 
-/// CLASRUM premium UI palette — primary #4847B2 with neutral glass.
+/// CLASRUM premium UI palette — primary #2B3E5C with neutral glass.
 /// Blackboard/chalk rendering uses its own palette in `blackboard/model`.
 abstract final class AppColors {
   // ── Primary identity ─────────────────────────────────────────────────
-  /// CLASRUM primary (#4847B2): the single primary color used by actions,
+  /// CLASRUM primary (#2B3E5C): the single primary color used by actions,
   /// active navigation states and UI indicators across the interface.
-  static const Color primary = Color(0xFF4847B2);
+  static const Color primary = Color(0xFF2B3E5C);
   static const Color primaryMid = Color(0xFF72849E);
   static const Color iceWhite = Color(0xFFF4F6F9);
 
@@ -116,7 +116,7 @@ abstract final class AppShadows {
   /// Shadow for the slate capsule primary action on a glass surface.
   static const List<BoxShadow> primaryAction = <BoxShadow>[
     BoxShadow(
-      color: Color(0x3D4847B2),
+      color: Color(0x3D2B3E5C),
       blurRadius: 16,
       spreadRadius: -3,
       offset: Offset(0, 8),
@@ -126,7 +126,7 @@ abstract final class AppShadows {
   /// Wide, low-opacity tinted shadow that makes session cards float.
   static const List<BoxShadow> sessionCard = <BoxShadow>[
     BoxShadow(
-      color: Color(0x244847B2), // rgba(72, 71, 178, 0.14)
+      color: Color(0x242B3E5C), // rgba(43, 62, 92, 0.14)
       blurRadius: 24,
       offset: Offset(0, 10),
     ),
@@ -146,7 +146,7 @@ abstract final class AppShadows {
 
 abstract final class AppTheme {
   static ThemeData dark() {
-    final base = ThemeData(brightness: Brightness.dark, useMaterial3: true);
+    final base = ThemeData(brightness: Brightness.dark, useMaterial3: true, fontFamily: 'Inter');
     const scheme = ColorScheme.dark(
       primary: AppColors.accent,
       onPrimary: AppColors.white,
@@ -180,7 +180,11 @@ abstract final class AppTheme {
           ),
           labelMedium: _body(12, AppColors.muted),
         )
-        .apply(bodyColor: AppColors.white, displayColor: AppColors.white);
+        .apply(
+          bodyColor: AppColors.white,
+          displayColor: AppColors.white,
+          fontFamily: 'Inter',
+        );
 
     final inputBorder = OutlineInputBorder(
       borderRadius: BorderRadius.circular(AppRadius.lg),

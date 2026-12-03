@@ -93,7 +93,7 @@ void main() {
     });
 
     testWidgets('safe svg renders', (tester) async {
-      await tester.pumpWidget(_app('<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#4847B2"/></svg>'));
+      await tester.pumpWidget(_app('<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#2B3E5C"/></svg>'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     });

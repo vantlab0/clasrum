@@ -124,8 +124,8 @@ void main() {
     expect(find.byType(ProfileScreen), findsOneWidget);
   });
 
-  test('AppColors.primary is CLASRUM #4847B2', () {
-    expect(AppColors.primary.toARGB32(), 0xFF4847B2);
+  test('AppColors.primary is CLASRUM #2B3E5C', () {
+    expect(AppColors.primary.toARGB32(), 0xFF2B3E5C);
   });
 }
 

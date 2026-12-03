@@ -56,7 +56,7 @@ typedef AttachmentUploader = Future<void> Function(PendingAttachment attachment)
 ///
 /// 50px pill, `rgba(45,45,45,0.95)`, `#3E3E3E` border, `#525252` focus,
 /// 12px backdrop blur, full radius, Inter 16, placeholder "Reply to MiniGPT",
-/// 36px `+`, 32px mic, 36px `#4847B2` action (waveform → send arrow).
+/// 36px `+`, 32px mic, 36px `#2B3E5C` action (waveform → send arrow).
 class MiniGptInputBar extends StatefulWidget {
   const MiniGptInputBar({
     super.key,
@@ -446,7 +446,7 @@ class MiniGptInputBarState extends State<MiniGptInputBar> {
           width: 36,
           height: 36,
           decoration: BoxDecoration(
-            color: pressed ? const Color(0xFF3C3B8E) : const Color(0xFF4847B2),
+            color: pressed ? const Color(0xFF23334C) : const Color(0xFF2B3E5C),
             shape: BoxShape.circle,
           ),
           child: Center(
