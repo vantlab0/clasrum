@@ -833,6 +833,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final lessons = _lessons
         .where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? ''))
+        .where((l) => !_isMiniGptGeneralChat(l)) // MiniGPT chat history lives only in MiniGPT sidebar
         .take(12)
         .toList();
     if (lessons.isEmpty) {
@@ -892,6 +893,19 @@ class _HomeScreenState extends State<HomeScreen> {
         );
       },
     );
+  }
+
+  /// MiniGPT general-chat history is NOT a live-tutorial session; it belongs
+  /// only in the MiniGPT sidebar (Recent chats), never homepage Recent Sessions.
+  bool _isMiniGptGeneralChat(Map<String, dynamic> lesson) {
+    final conversationMode =
+        (lesson['conversation_mode'] ?? lesson['mode'] ?? '').toString();
+    final kind =
+        (lesson['kind'] ?? lesson['source'] ?? lesson['type'] ?? '').toString();
+    if (conversationMode == 'general_chat' || conversationMode == 'minigpt') {
+      return true;
+    }
+    return kind == 'conversation' || kind == 'minigpt' || kind == 'general_chat';
   }
 
   String _unsplashPreviewUrl({required String id, required String topic}) {

@@ -287,6 +287,10 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,
                         focusedBorder: InputBorder.none,
+                        disabledBorder: InputBorder.none,
+                        // No secondary background / highlight inside typing area
+                        filled: false,
+                        fillColor: Colors.transparent,
                         contentPadding: EdgeInsets.symmetric(horizontal: 8),
                         isCollapsed: true,
                       ),
@@ -343,6 +347,22 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
             children: [
               Row(
                 children: [
+                  // Back button: close sidebar and return to home screen.
+                  IconButton(
+                    tooltip: 'Back to home',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(),
+                    onPressed: () {
+                      setState(() => _sidebarOpen = false);
+                      final navigator = Navigator.of(context);
+                      navigator.popUntil((route) => route.isFirst);
+                    },
+                    icon: const Icon(
+                      Icons.arrow_back,
+                      color: _white,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
                   Container(
                     width: 28,
                     height: 28,
@@ -360,7 +380,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 10),
+                  const SizedBox(width: 8),
                   const Text(
                     'MiniGpt',
                     style: TextStyle(

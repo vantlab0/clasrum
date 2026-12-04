@@ -420,6 +420,9 @@ class MiniGptInputBarState extends State<MiniGptInputBar> {
           enabledBorder: InputBorder.none,
           focusedBorder: InputBorder.none,
           disabledBorder: InputBorder.none,
+          // No secondary background / highlight inside typing area
+          filled: false,
+          fillColor: Colors.transparent,
           contentPadding: EdgeInsets.zero,
           hintText: widget.hintText,
           hintStyle: const TextStyle(

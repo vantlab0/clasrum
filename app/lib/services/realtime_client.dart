@@ -163,6 +163,13 @@ class RealtimeClient extends ChangeNotifier {
   String? _leaseId;
   String? get leaseId => _leaseId;
 
+  /// Single active assistant response. Only one `response_id` may stream at a
+  /// time; events from duplicate/extra response ids are dropped so only one
+  /// response is ever accepted. Reset on `audio.done`, `audio.truncated`,
+  /// `session.interrupted`, `session.ended`, `session.ready`.
+  String? _activeResponseId;
+  String? get activeResponseId => _activeResponseId;
+
   String? _lastError;
   String? get lastError => _lastError;
 
@@ -443,14 +450,17 @@ class RealtimeClient extends ChangeNotifier {
         _reconnectTimer = null;
         _connectTimeout?.cancel();
         _connectTimeout = null;
+        _activeResponseId = null; // fresh session: no active response
         if (_state == ConnectionState.connecting) {
           _setState(ConnectionState.connected);
         }
         break;
       case RealtimeMessageType.sessionInterrupted:
+        _activeResponseId = null; // no active response after interruption
         _setState(ConnectionState.interrupted);
         break;
       case RealtimeMessageType.sessionEnded:
+        _activeResponseId = null;
         _setState(ConnectionState.disconnected);
         break;
       case RealtimeMessageType.error:
@@ -485,8 +495,59 @@ class RealtimeClient extends ChangeNotifier {
         break;
     }
 
+    // Enforce a single active assistant response. Events carrying a
+    // `response_id` are accepted only for the one active response id; frames
+    // from duplicate/extra response ids are dropped (not emitted/broadcast).
+    if (!_acceptResponseEvent(type, message)) {
+      return;
+    }
+
     if (!_disposed) {
       _messageController.add(message);
+    }
+  }
+
+  bool _acceptResponseEvent(RealtimeMessageType type, RealtimeMessage message) {
+    final rid = message.responseId;
+    switch (type) {
+      case RealtimeMessageType.audioDelta:
+        if (rid != null && rid.isNotEmpty) {
+          final active = _activeResponseId;
+          if (active == null) {
+            _activeResponseId = rid; // first response becomes the active one
+          } else if (active != rid) {
+            _debug('dropping audio.delta from extra response_id=$rid '
+                '(active=$active)');
+            return false; // ignore duplicate/extra response id
+          }
+        }
+        return true;
+      case RealtimeMessageType.audioDone:
+        // Only the active response may complete; clear it. Unknown/extra ids
+        // are ignored so they cannot end the active response.
+        if (rid != null && rid.isNotEmpty) {
+          final active = _activeResponseId;
+          if (active != null && active != rid) {
+            _debug('dropping audio.done from extra response_id=$rid '
+                '(active=$active)');
+            return false;
+          }
+        }
+        _activeResponseId = null;
+        return true;
+      case RealtimeMessageType.audioTruncated:
+        if (rid != null && rid.isNotEmpty) {
+          final active = _activeResponseId;
+          if (active != null && active != rid) {
+            _debug('dropping audio.truncated from extra response_id=$rid '
+                '(active=$active)');
+            return false;
+          }
+        }
+        _activeResponseId = null;
+        return true;
+      default:
+        return true; // non-audio events are unaffected
     }
   }
 
