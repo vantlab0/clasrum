@@ -49,7 +49,7 @@ class Settings(BaseSettings):
 
     # --- Qwen Realtime ----------------------------------------------------
     qwen_api_key: str = ""
-    qwen_realtime_url: str = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+    qwen_realtime_url: str = "wss://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"
     qwen_model: str = "qwen3.8-omni-flash-realtime"
     qwen_voice: str = "Katerina"
     qwen_input_sample_rate: int = 16000
@@ -66,14 +66,14 @@ class Settings(BaseSettings):
 
     # --- Structured notes generation -------------------------------------
     notes_model: str = "qwen3.7-flash"
-    notes_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    notes_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
     notes_api_key: str = ""  # falls back to qwen_api_key
     notes_timeout_seconds: float = 120.0
     notes_max_transcript_chars: int = 60000
 
     # --- Board Director (intent -> structured board plan) ------------------
     board_director_model: str = "qwen3.7-flash"  # Flash-tier director for drawing plans
-    board_director_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    board_director_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
     board_director_api_key: str = ""  # falls back to effective_notes_api_key / qwen_api_key
     board_director_timeout_seconds: float = 90.0
 
