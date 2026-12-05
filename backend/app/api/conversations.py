@@ -23,6 +23,7 @@ from app.db.constants import LessonStatus
 from app.lessons.service import list_transcript
 from app.graph.service import load_lesson_plan, load_lesson_state
 from app.conversations import service as conversations_service
+from app.conversations import voice_service as conversation_voice_service
 
 router = APIRouter(prefix="/conversations", tags=["conversations"])
 
@@ -336,3 +337,61 @@ async def delete_conversation(
     lesson = await require_lesson_owner(conversation_id, student, db)
     await db.delete(lesson)
     await db.flush()
+
+
+@router.post("/{conversation_id}/voice/sessions", status_code=201)
+async def create_voice_session(
+    conversation_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+) -> dict:
+    """Create/return a MinGPT voice session bound to the conversation.
+
+    Returns the voice session id, thread id (== conversation id), mode and the
+    WebSocket path the client should open (built relative to the API origin).
+    """
+    vsession = await conversation_voice_service.create_voice_session(
+        db, student.id, conversation_id,
+        ws_path=f"/api/v1/ws/conversations/{conversation_id}/voice",
+    )
+    await db.commit()
+    return {
+        "session_id": vsession.session_id,
+        "conversation_id": vsession.conversation_id,
+        "thread_id": vsession.thread_id,
+        "conversation_mode": vsession.conversation_mode,
+        "course_title": vsession.course_title,
+        "topic_title": vsession.topic_title,
+        "subject": vsession.subject,
+        "ws_path": vsession.ws_path,
+    }
+
+
+@router.post("/{conversation_id}/voice/sessions/end", status_code=200)
+async def end_voice_session(
+    conversation_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+    reason: str | None = None,
+) -> dict:
+    """End a MinGPT voice session and flush captured notes."""
+    result = await conversation_voice_service.finalize_voice_session(
+        db,
+        conversation_id=conversation_id,
+        student_id=student.id,
+        reason=reason,
+    )
+    await db.commit()
+    return result
+
+
+@router.get("/{conversation_id}/notes", response_model=list[dict])
+async def list_conversation_notes(
+    conversation_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+) -> list[dict]:
+    """List notes captured for a conversation (voice + any other notes)."""
+    lesson = await require_lesson_owner(conversation_id, student, db)
+    notes = await conversation_voice_service.list_voice_notes(db, conversation_id, student.id)
+    return notes

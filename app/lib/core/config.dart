@@ -112,6 +112,17 @@ class AppConfig {
     ).replace(scheme: _baseUri.scheme == 'https' ? 'wss' : 'ws');
   }
 
+  /// Builds the MinGPT conversation voice WebSocket URL (`?token=<jwt>`).
+  ///
+  /// Conversation voice is conversation-scoped, NOT lesson-scoped: it must
+  /// never reuse the classroom `/ws/lessons/{id}` path with a conversation id.
+  Uri conversationVoiceSocketUri(String conversationId, {required String token}) {
+    return apiUri(
+      '/ws/conversations/$conversationId/voice',
+      query: <String, String>{'token': token},
+    ).replace(scheme: _baseUri.scheme == 'https' ? 'wss' : 'ws');
+  }
+
   static String _normalize(String raw) {
     var value = raw.trim();
     if (value.isEmpty) {

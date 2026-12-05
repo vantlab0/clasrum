@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:file_picker/file_picker.dart';
@@ -7,9 +6,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:speech_to_text/speech_to_text.dart';
 import 'package:record/record.dart';
-import '../../services/realtime_client.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 
 import '../../core/config.dart';
 import '../../core/storage.dart';
@@ -18,6 +16,7 @@ import '../../features/profile/profile_screen.dart';
 import '../../features/settings/settings_screen.dart';
 import '../../features/upgrade/upgrade_screen.dart';
 import '../../main.dart';
+import '../../services/conversation_voice_client.dart';
 import '../../services/conversation_service.dart';
 import '../../services/upload_service.dart';
 import 'ai_response_renderer.dart';
@@ -93,10 +92,20 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
 
   final ImagePicker _imagePicker = ImagePicker();
 
-  // Voice: existing speech-to-text implementation.
+  // Voice: existing speech-to-text implementation (dictation into the field).
   final SpeechToText _speech = SpeechToText();
   bool _speechAvailable = false;
   bool _listening = false;
+
+  // Live voice (conversation-scoped realtime session).
+  ConversationVoiceClient? _voiceClient;
+  AudioRecorder? _voiceRecorder;
+  StreamSubscription<Uint8List>? _voiceRecorderSub;
+  StreamSubscription<dynamic>? _ampSub;
+  StreamSubscription<dynamic>? _voiceMsgSub;
+  StreamSubscription<dynamic>? _voiceConnSub;
+  bool _voiceConnected = false;
+  String? _voiceError;
 
   @override
   void initState() {
@@ -116,6 +125,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     _conversations.dispose();
     _uploads.dispose();
     if (_listening) _speech.stop();
+    _endVoiceSession(silent: true);
     super.dispose();
   }
 
@@ -552,46 +562,105 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
   /// Voice mode — connect to the existing speech-to-text implementation.
   void startVoiceMode() => _toggleSpeech();
 
-  RealtimeClient? _realtimeVoice;
-  AudioRecorder? _voiceRecorder;
-
-  /// Realtime voice-only mode: wired to the qwen3.8-omni-flash-realtime model.
-  /// Input bar transitions to a live wave; users talk by voice only.
+  /// Live voice-only mode: conversation-scoped realtime session with the Qwen
+  /// Realtime model (server VAD, continuous dialogue, barge-in).
+  ///
+  /// Creates/ensures a backend voice session bound to the conversation, opens
+  /// the conversation-scoped WebSocket, streams PCM16 mic audio, and feeds
+  /// amplitude into the live waveform. Transcript turns are appended to the
+  /// MinGPT message list.
   Future<void> _startRealtimeVoice() async {
     final id = _conversationId ?? await _ensureConversation();
-    if (id == null) return; // quiet; no black toast
+    if (id == null) return;
+    if (_voiceClient != null) return; // already active
+
+    if (mounted) setState(() {
+      _voiceConnected = false;
+      _voiceError = null;
+    });
+
     try {
-      _realtimeVoice?.dispose();
-      final client = RealtimeClient(config: widget.config, storage: widget.storage ?? _NullStorage());
-      _realtimeVoice = client;
-      await client.connect(lessonId: id); // realtime model: qwen3.8-omni-flash-realtime (server)
+      // 1) Create/ensure the backend voice session (REST).
+      final session = await _conversations.createVoiceSession(id);
+      _debug('voice session created: $session');
+
+      // 2) Open the conversation-scoped WebSocket.
+      final client = ConversationVoiceClient(
+        config: widget.config,
+        storage: widget.storage ?? _NullStorage(),
+      );
+      _voiceClient = client;
+
+      _voiceMsgSub = client.messages.listen((msg) {
+        if (!mounted) return;
+        switch (msg.type) {
+          case ConversationVoiceMessageType.sessionReady:
+            _onVoiceConnected(session: session);
+            break;
+          case ConversationVoiceMessageType.audioDelta:
+            // Audio is played by the audio layer (handled elsewhere / out of
+            // scope for this vertical slice); we keep the UI in live-wave mode.
+            break;
+          case ConversationVoiceMessageType.transcriptEntry:
+            _onVoiceTranscript(msg);
+            break;
+          case ConversationVoiceMessageType.sessionEnded:
+            _onVoiceEnded(reason: msg.payload['reason'] as String?);
+            break;
+          case ConversationVoiceMessageType.error:
+            _onVoiceError(msg.errorMessage ?? 'Voice session error');
+            break;
+          default:
+            break;
+        }
+      });
+      _voiceConnSub = client.connectionState.listen((state) {
+        if (!mounted) return;
+        if (state == ConversationVoiceConnectionState.error) {
+          _onVoiceError(client.lastError ?? 'Voice connection failed');
+        }
+      });
+
+      await client.connect(conversationId: id);
+
+      // 3) Open the mic and stream PCM16 continuously (server VAD segments turns).
       _voiceRecorder = AudioRecorder();
       if (await _voiceRecorder!.hasPermission()) {
         final stream = await _voiceRecorder!.startStream(const RecordConfig(
-          encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1,
-          echoCancel: true, noiseSuppress: true,
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+          echoCancel: true,
+          noiseSuppress: true,
         ));
         _voiceRecorderSub?.cancel();
-        _voiceRecorderSub = stream.listen((chunk) => client.sendAudioFrame(Uint8List.fromList(chunk)));
+        _voiceRecorderSub = stream.listen(
+          (chunk) => client.sendAudioFrame(Uint8List.fromList(chunk)),
+        );
         // live waveform follows voice audio amplitude
         _ampSub?.cancel();
         _ampSub = _voiceRecorder!.onAmplitudeChanged(const Duration(milliseconds: 100)).listen((amp) {
           final db = amp.current; // dBFS
           final norm = ((db + 45) / 45).clamp(0.0, 1.0); // ~-45dB..0dB -> 0..1
-          _onRealtimeVoiceAmplitude(norm.toDouble());
+          _onVoiceAmplitude(norm.toDouble());
         });
-        // turn detection ON for voice-only realtime
-        await client.audioStart(requestId: 'mingpt_voice');
       }
-      _onRealtimeVoiceConnected(); // 'Connecting to Mingbai' -> live waveform (no toast)
+
+      // If the socket reports ready before we get here, _onVoiceConnected has
+      // already flipped the UI to the live waveform.
+      if (!mounted) return;
+      if (_voiceClient?.state == ConversationVoiceConnectionState.connected &&
+          !_voiceConnected) {
+        _onVoiceConnected(session: session);
+      }
     } catch (e) {
-      _onRealtimeVoiceConnected(); // still show waveform; no black alert toast
+      _debug('voice start failed: $e');
+      if (!mounted) return;
+      setState(() => _voiceError = 'Could not start the voice session.');
+      // Still flip to waveform so the user can tap to exit/retry.
+      _chromeKey.currentState?.onVoiceConnected();
     }
   }
-
-
-  StreamSubscription<Uint8List>? _voiceRecorderSub;
-  StreamSubscription<dynamic>? _ampSub;
 
   /// Dictation — connect to the existing speech-to-text implementation.
   void startSpeechToText() => _toggleSpeech();
@@ -623,14 +692,108 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     if (mounted) setState(() => _listening = true);
   }
 
-  void _onRealtimeVoiceAmplitude(double value) {
+  void _onVoiceAmplitude(double value) {
     _chromeKey.currentState?.onVoiceAmplitude(value);
   }
 
-  void _onRealtimeVoiceConnected() {
-    // notify chrome to leave 'Connecting to Mingbai' and show live waveform
-    if (mounted) setState(() {});
+  void _onVoiceConnected({required Map<String, dynamic> session}) {
+    if (!mounted) return;
+    setState(() {
+      _voiceConnected = true;
+      _voiceError = null;
+    });
     _chromeKey.currentState?.onVoiceConnected();
+    _debug('voice connected session=${session['session_id']}');
+  }
+
+  void _onVoiceTranscript(ConversationVoiceMessage msg) {
+    if (!mounted) return;
+    final entry = msg.payload['entry'];
+    if (entry == null) return;
+    final speaker = (entry['speaker'] as String?) ?? 'assistant';
+    final text = (entry['text'] as String?) ?? '';
+    if (text.trim().isEmpty) return;
+    final role = speaker == 'student' ? 'user' : 'assistant';
+    setState(() {
+      _messages.add(ChatMessage(
+        role: role,
+        content: text,
+        id: msg.payload['entry_id']?.toString() ?? '',
+      ));
+    });
+    _scrollToBottom();
+  }
+
+  void _onVoiceError(String message) {
+    if (!mounted) return;
+    setState(() => _voiceError = message);
+    _snack(message);
+  }
+
+  void _onVoiceEnded({String? reason}) {
+    if (!mounted) return;
+    setState(() {
+      _voiceConnected = false;
+    });
+    _chromeKey.currentState?.onVoiceEnd?.call();
+    _debug('voice ended reason=$reason');
+  }
+
+  void _onVoiceConnectedAdapter() {
+    // Chrome requests the connecting -> live wave transition. The real signal
+    // comes from the WS session.ready handler (_onVoiceConnected), but this
+    // keeps the chrome callback contract satisfied.
+    if (!mounted) return;
+    setState(() => _voiceConnected = true);
+    _chromeKey.currentState?.onVoiceConnected();
+  }
+
+  void _debug(String message) {
+    if (kDebugMode) {
+      debugPrint('[MinGptChatScreen] $message');
+    }
+  }
+
+  /// Stop the mic, close the WebSocket, tell the backend to end the session,
+  /// and restore the text composer.
+  Future<void> _endVoiceSession({bool silent = false}) async {
+    _voiceRecorderSub?.cancel();
+    _voiceRecorderSub = null;
+    _ampSub?.cancel();
+    _ampSub = null;
+    _voiceMsgSub?.cancel();
+    _voiceMsgSub = null;
+    _voiceConnSub?.cancel();
+    _voiceConnSub = null;
+
+    // Stop the recorder.
+    final recorder = _voiceRecorder;
+    _voiceRecorder = null;
+    if (recorder != null) {
+      try {
+        if (await recorder.hasPermission()) {
+          await recorder.stop();
+        }
+      } catch (_) {}
+      await recorder.dispose();
+    }
+
+    // Close the WS (sends session.end via disconnect path is best-effort;
+    // also call end() explicitly when not silent).
+    final client = _voiceClient;
+    _voiceClient = null;
+    if (!silent && client != null) {
+      try {
+        await client.end(reason: 'student');
+      } catch (_) {}
+    }
+    await client?.disconnect();
+
+    if (!mounted) return;
+    setState(() {
+      _voiceConnected = false;
+      _voiceError = null;
+    });
   }
 
   void _snack(String message) {
@@ -721,8 +884,9 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
       onSelectChat: _openConversationById,
       onSend: _onChromeSend,
       onVoiceMode: _startRealtimeVoice,
-      onVoiceConnected: _onRealtimeVoiceConnected,
-      onVoiceAmplitude: _onRealtimeVoiceAmplitude,
+      onVoiceConnected: _onVoiceConnectedAdapter,
+      onVoiceAmplitude: _onVoiceAmplitude,
+      onVoiceEnd: _endVoiceSession,
       onDictation: startSpeechToText,
       onAttachment: _handleAttachment,
       onMenuAction: _handleMenuAction,

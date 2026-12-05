@@ -23,6 +23,7 @@ from app.db.models import (
     StudentLearningObservation,
     StudentLearningProfile,
 )
+from app.db.repositories import get_profile
 from app.graph.state import (
     STATUS_MASTERED,
     STATUS_NEEDS_PRACTICE,
@@ -39,6 +40,11 @@ MAX_OBSERVATION_ROWS = 10
 MAX_OBSERVATION_CHARS = 600
 MIN_MEANINGFUL_OBSERVATION_CHARS = 8
 MAX_MISCONCEPTIONS = 5
+
+# Bounded retrieval caps used by voice/personalization paths so the prompt stays
+# under the ~20k-char instruction budget.
+VOICE_MAX_MASTERY_ROWS = 12
+VOICE_MAX_OBSERVATION_ROWS = 8
 
 VALID_OBSERVATION_KINDS = frozenset(
     {
@@ -317,6 +323,91 @@ async def delete_student_memory(db: AsyncSession, student_id: str) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 
+async def retrieve_student_memory(
+    db: AsyncSession,
+    student_id: str,
+    *,
+    subject: str | None = None,
+    mastery_limit: int = VOICE_MAX_MASTERY_ROWS,
+    observation_limit: int = VOICE_MAX_OBSERVATION_ROWS,
+) -> StudentMemory:
+    """Bounded student-wide memory snapshot for voice/personalization prompts.
+
+    Unlike :func:`retrieve_memory` (lesson-isolated), this gathers the student's
+    long-term memory across lessons: profile preferences/level, recent mastery
+    (all subjects), and recent observations. Used to personalize the voice
+    session instructions without dumping raw transcripts.
+
+    All fields are clamped to bounded sizes so the prompt stays safe.
+    """
+    memory = StudentMemory()
+    memory["profile"] = {}
+    memory["mastery"] = []
+    memory["observations"] = []
+    memory["prior_difficulty"] = []
+    memory["subjects_studied"] = []
+    memory["lesson_history"] = []
+
+    profile = await get_profile(db, student_id)
+    if profile is not None:
+        memory["profile"] = {
+            "level": profile.level,
+            "preferred_duration_minutes": profile.preferred_duration_minutes,
+            "subjects_studied": list(profile.subjects_studied or []),
+            "strengths": list(profile.strengths or []),
+            "weaknesses": list(profile.weaknesses or []),
+        }
+        memory["subjects_studied"] = list(profile.subjects_studied or [])
+
+    mastery_stmt = (
+        select(StudentConceptMastery)
+        .where(StudentConceptMastery.student_id == student_id)
+        .order_by(StudentConceptMastery.last_reviewed_at.desc().nulls_last())
+        .limit(max(1, min(int(mastery_limit), 50)))
+    )
+    mastery_rows = (await db.execute(mastery_stmt)).scalars().all()
+    mastery: list[dict[str, Any]] = []
+    for row in mastery_rows:
+        mastery.append(
+            {
+                "subject": str(row.subject or "")[:120],
+                "concept": str(row.concept or "")[:240],
+                "mastery_level": int(row.mastery_level or 0),
+                "status": str(row.status or STATUS_NOT_STARTED)[:32],
+                "attempts": int(row.attempts or 0),
+                "correct_answers": int(row.correct_answers or 0),
+                "misconceptions": list(row.misconceptions or [])[:MAX_MISCONCEPTIONS],
+            }
+        )
+    memory["mastery"] = mastery
+
+    obs_stmt = (
+        select(StudentLearningObservation)
+        .where(StudentLearningObservation.student_id == student_id)
+        .order_by(StudentLearningObservation.created_at.desc())
+        .limit(max(1, min(int(observation_limit), 50)))
+    )
+    if subject:
+        obs_stmt = obs_stmt.where(StudentLearningObservation.subject == subject)
+    observation_rows = (await db.execute(obs_stmt)).scalars().all()
+    observations: list[dict[str, Any]] = []
+    for row in observation_rows:
+        text = str(row.observation or "").strip()
+        if not text:
+            continue
+        observations.append(
+            {
+                "concept": str(row.concept or "")[:120],
+                "kind": str(row.kind or "observation")[:48],
+                "observation": text[:MAX_OBSERVATION_CHARS],
+                "created_at": _recent(row.created_at),
+                "lesson_id": str(row.lesson_id or "")[:64],
+            }
+        )
+    memory["observations"] = observations
+    return memory
+
+
 async def store_put_memory(
     store: Any,
     *,
@@ -391,9 +482,12 @@ __all__ = [
     "OBSERVATIONS_NAMESPACE",
     "PROFILE_NAMESPACE",
     "VALID_OBSERVATION_KINDS",
+    "VOICE_MAX_MASTERY_ROWS",
+    "VOICE_MAX_OBSERVATION_ROWS",
     "delete_student_memory",
     "record_observation",
     "retrieve_memory",
+    "retrieve_student_memory",
     "status_for_mastery",
     "store_delete_memory",
     "store_put_memory",

@@ -217,6 +217,45 @@ class ConversationService {
     return messages.whereType<Map>().map((m) => ChatMessage.fromJson(Map<String, dynamic>.from(m))).toList();
   }
 
+  // ----------------------------------------------------------------- voice --
+
+  /// Create/return a MinGPT voice session bound to [conversationId].
+  ///
+  /// POST /conversations/{id}/voice/sessions → {session_id, conversation_id,
+  /// thread_id, conversation_mode, course_title, topic_title, subject, ws_path}
+  Future<Map<String, dynamic>> createVoiceSession(String conversationId) async {
+    final response = await _post(
+      config.apiUri('/conversations/$conversationId/voice/sessions'),
+      <String, dynamic>{},
+    );
+    return _decode(response);
+  }
+
+  /// End a MinGPT voice session and flush captured notes.
+  ///
+  /// POST /conversations/{id}/voice/sessions/end
+  Future<Map<String, dynamic>> endVoiceSession(
+    String conversationId, {
+    String? reason,
+  }) async {
+    final response = await _post(
+      config.apiUri('/conversations/$conversationId/voice/sessions/end'),
+      <String, dynamic>{if (reason != null) 'reason': reason},
+    );
+    return _decode(response);
+  }
+
+  /// List notes captured for [conversationId] (voice + any other notes).
+  ///
+  /// GET /conversations/{id}/notes
+  Future<List<Map<String, dynamic>>> listConversationNotes(
+    String conversationId,
+  ) async {
+    final body = _decode(await _get(config.apiUri('/conversations/$conversationId/notes')));
+    final items = (body as List?) ?? const [];
+    return items.whereType<Map>().map((m) => Map<String, dynamic>.from(m)).toList();
+  }
+
   Future<ConversationMode> getConversationMode(String id) async {
     final body = _decode(await _get(config.apiUri('/conversations/$id/messages')));
     return ConversationMode.fromWire(body['conversation_mode'] as String?);

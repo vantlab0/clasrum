@@ -43,17 +43,26 @@ from app.board.service import (
 from app.board.registry import LessonStatePublisher
 from app.config import get_settings
 from app.contracts import dtos, mappers
+from app.conversations import voice_service as conversation_voice_service
 from app.core import errors
 from app.core.deps import resolve_student
 from app.db.constants import BoardEventSource, Speaker
 from app.db.models import Lesson
 from app.db.session import session_scope
 from app.graph import service as graph_service
+from app.graph.memory import retrieve_student_memory
 from app.graph.prompts import (
     LECTURER_PERSONA,
+    build_minigpt_voice_instructions,
     build_pedagogy_section,
     safe_display_name,
     student_name_line,
+)
+from app.graph.state import (
+    CONVERSATION_MODE_GENERAL_CHAT,
+    CONVERSATION_MODE_TOPIC_LEARNING,
+    normalize_conversation_mode,
+    teaching_state,
 )
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
@@ -294,6 +303,7 @@ class LessonSocket:
     lesson_id: str
     student_id: str
     lease_id: str
+    voice_mode: bool = False
     # Student display name (when known) for natural, non-mechanical addressing.
     student_display_name: str = ""
     applied_sequence: int = 0
@@ -406,6 +416,9 @@ class LessonRealtimeHub:
         self._sockets: dict[str, LessonSocket] = {}
         # lesson_id -> set of all sockets (including superseded, pending close)
         self._all: dict[str, set[LessonSocket]] = {}
+        # conversation_id -> active MinGPT voice socket (voice sessions reuse the
+        # lesson row as their conversation).
+        self._voice_sockets: dict[str, LessonSocket] = {}
         self._lock = asyncio.Lock()
         self._board: BoardService | None = None
         self._qwen_factory: type[QwenSession] | None = None
@@ -747,6 +760,478 @@ class LessonRealtimeHub:
                     and not self._startup_board_ready(socket)
                 ):
                     self._startup_active_lease.pop(socket.lesson_id, None)
+
+    # ------------------------------------------------------------------ voice --
+    # MinGPT conversation voice sessions. Conversations are Lesson rows
+    # (mode = general_chat | topic_learning) whose LangGraph thread id is the
+    # conversation id, so voice reuses the existing graph + memory stack.
+
+    async def connect_voice(
+        self, websocket: WebSocket, conversation_id: str, token: str | None
+    ) -> None:
+        """Accept a MinGPT voice WS, authenticate, open Qwen with voice instructions.
+
+        Voice mode uses server VAD (continuous, always-open mic) instead of the
+        classroom mic.unlock PTT. The client streams PCM16 continuously while
+        the session is active.
+        """
+        await websocket.accept()
+        socket = LessonSocket(
+            websocket=websocket,
+            lesson_id=conversation_id,
+            student_id="",
+            lease_id=uuid.uuid4().hex,
+            voice_mode=True,
+        )
+
+        # Authenticate + conversation ownership (token from query param).
+        async with session_scope() as db:
+            try:
+                student = await resolve_student(db, token)
+            except errors.ApiError as exc:
+                await _send_close(socket, exc.status_code, CLOSE_FORBIDDEN, exc.message)
+                return
+            lesson = await conversation_voice_service.require_conversation_owner(
+                db, conversation_id, student.id
+            )
+            socket.student_id = student.id
+            socket.student_display_name = safe_display_name(
+                getattr(student, "display_name", "") or ""
+            )
+
+        # Supersede any existing voice socket for this conversation.
+        async with self._lock:
+            old = self._voice_sockets.get(conversation_id)
+            if old is not None and old is not socket:
+                try:
+                    await old.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_SESSION_INTERRUPTED,
+                            "reason": "superseded",
+                            "at_sequence": old.applied_sequence,
+                        }
+                    )
+                    await old.websocket.close(code=CLOSE_SUPERSEDED)
+                except Exception:  # pragma: no cover - best effort
+                    logger.warning(
+                        "failed to close superseded voice socket conversation=%s",
+                        conversation_id,
+                        exc_info=True,
+                    )
+                await self._cancel_pending_work(old, reason="superseded")
+                old.closed.set()
+            self._voice_sockets[conversation_id] = socket
+            self._all.setdefault(conversation_id, set()).add(socket)
+
+        try:
+            await websocket.send_json(
+                {
+                    MSG_TYPE: "connected",
+                    "lease_id": socket.lease_id,
+                    "lesson_id": conversation_id,
+                }
+            )
+
+            # Create/ensure the voice session (thread, lifecycle) and build the
+            # personalized voice instructions from memory + graph state.
+            settings = get_settings()
+            if self._qwen_factory is None:
+                raise RuntimeError("Qwen Realtime transport is not configured")
+            async with session_scope() as db:
+                vsession = await conversation_voice_service.create_voice_session(
+                    db, student.id, conversation_id,
+                    ws_path=f"/api/v1/ws/conversations/{conversation_id}/voice",
+                )
+                lesson = await db.get(Lesson, conversation_id)
+                assert lesson is not None
+                state = await graph_service.load_lesson_state(conversation_id)
+                teaching = teaching_state(state) if isinstance(state, dict) else {}
+                plan = (state or {}).get("plan") or {}
+                memory = await retrieve_student_memory(
+                    db,
+                    student.id,
+                    subject=lesson.subject or lesson.course_title or "General Studies",
+                )
+                instructions = build_minigpt_voice_instructions(
+                    conversation_id=conversation_id,
+                    conversation_mode=vsession.conversation_mode,
+                    topic=vsession.topic_title,
+                    subject=vsession.subject or lesson.subject or "General Studies",
+                    learning_level=lesson.learning_level,
+                    duration_minutes=lesson.duration_minutes,
+                    student_display_name=socket.student_display_name,
+                    student_memory=memory,
+                    teaching_state=teaching,
+                    plan=plan,
+                    remaining_minutes=int(teaching.get("remaining_seconds") or 0) // 60,
+                )
+
+            qwen = self._qwen_factory()
+            socket.qwen = qwen
+            try:
+                await asyncio.wait_for(
+                    qwen.connect(
+                        instructions=instructions,
+                        tools=_openai_tools(),
+                    ),
+                    timeout=max(1.0, float(settings.qwen_connect_timeout_seconds)),
+                )
+                socket.last_qwen_event_at = time.monotonic()
+                logger.info(
+                    "qwen voice session established conversation=%s lease=%s model=%s",
+                    conversation_id,
+                    socket.lease_id,
+                    settings.qwen_model,
+                )
+            except Exception as exc:
+                logger.exception("Qwen voice connect failed conversation=%s", conversation_id)
+                async with self._lock:
+                    self._voice_sockets.pop(conversation_id, None)
+                    self._all.get(conversation_id, set()).discard(socket)
+                actual = f"{type(exc).__name__}: {exc}".strip()
+                if len(actual) > 240:
+                    actual = actual[:237] + "..."
+                await _send_error(
+                    socket,
+                    "qwen_unavailable",
+                    "Could not connect to the voice model. " + actual,
+                    retryable=True,
+                )
+                try:
+                    await socket.websocket.close(code=CLOSE_QWEN_UNAVAILABLE)
+                except Exception:  # pragma: no cover - best effort
+                    pass
+                return
+
+            # session.ready (voice variant): server VAD, mic not locked.
+            await socket.websocket.send_json(
+                {
+                    MSG_TYPE: MSG_SESSION_READY,
+                    "lesson_id": conversation_id,
+                    "student_id": student.id,
+                    "lease_id": socket.lease_id,
+                    "conversation_id": conversation_id,
+                    "conversation_mode": vsession.conversation_mode,
+                    "thread_id": vsession.thread_id,
+                    "audio": {
+                        "input_sample_rate": settings.qwen_input_sample_rate,
+                        "output_sample_rate": settings.qwen_output_sample_rate,
+                        "format": "pcm16",
+                        "channels": 1,
+                        "turn_detection": "server_vad",
+                        "mic_locked": False,
+                    },
+                }
+            )
+            logger.info(
+                "voice session.ready sent conversation=%s lease=%s mode=%s",
+                conversation_id,
+                socket.lease_id,
+                vsession.conversation_mode,
+            )
+
+            # Bridge Qwen -> client in the background.
+            socket.qwen_task = asyncio.create_task(
+                self._qwen_voice_loop(socket, conversation_id)
+            )
+
+            # Client -> Qwen loop (continuous audio, no PTT gate).
+            await self._client_voice_loop(socket, conversation_id)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            await self.disconnect_voice(socket)
+
+    async def disconnect_voice(self, socket: LessonSocket) -> None:
+        """Tear down a voice socket; finalize the session on the backend."""
+        conversation_id = socket.lesson_id
+        try:
+            async with session_scope() as db:
+                await conversation_voice_service.finalize_voice_session(
+                    db,
+                    conversation_id=conversation_id,
+                    student_id=socket.student_id or "",
+                    reason="disconnected",
+                )
+        except Exception:  # pragma: no cover - teardown must not raise
+            logger.warning(
+                "voice finalize failed conversation=%s", conversation_id, exc_info=True
+            )
+        if socket.qwen_task is not None:
+            socket.qwen_task.cancel()
+        if socket.qwen is not None:
+            try:
+                await socket.qwen.aclose()
+            except Exception:  # pragma: no cover
+                logger.warning("qwen voice close failed conversation=%s", conversation_id, exc_info=True)
+        socket.closed.set()
+        async with self._lock:
+            self._all.setdefault(conversation_id, set()).discard(socket)
+            if self._voice_sockets.get(conversation_id) is socket:
+                self._voice_sockets.pop(conversation_id, None)
+
+    async def _client_voice_loop(
+        self, socket: LessonSocket, conversation_id: str
+    ) -> None:
+        """Read client voice messages: continuous PCM audio + control.
+
+        The microphone is always open (server VAD); there is no audio.start /
+        audio.stop gating. Audio frames are forwarded to Qwen as they arrive.
+        """
+        assert socket.qwen is not None
+        while not socket.closed.is_set():
+            try:
+                message = await socket.websocket.receive()
+            except WebSocketDisconnect:
+                break
+            except Exception:  # pragma: no cover - transport error
+                logger.warning("voice client receive failed conversation=%s", conversation_id, exc_info=True)
+                break
+
+            if message.get("type") == "websocket.receive":
+                bytes_data = message.get("bytes")
+                if bytes_data is not None:
+                    # Continuous mic stream (PCM16 mono 16 kHz). Always accepted
+                    # in voice mode; Qwen's server VAD segments turns.
+                    import base64
+
+                    b64 = base64.b64encode(bytes_data).decode("ascii")
+                    try:
+                        await socket.qwen.append_audio(b64)
+                    except Exception:  # pragma: no cover
+                        logger.warning("voice qwen append_audio failed conversation=%s", conversation_id, exc_info=True)
+                    continue
+                text = message.get("text")
+                if text is not None:
+                    await self._handle_client_voice_text(socket, conversation_id, text)
+                    continue
+
+    async def _handle_client_voice_text(
+        self, socket: LessonSocket, conversation_id: str, text: str
+    ) -> None:
+        try:
+            envelope = json.loads(text)
+        except json.JSONDecodeError:
+            await _send_error(socket, "invalid_json", "malformed WS message")
+            return
+        msg_type = str(envelope.get("type") or "")
+        logger.info(
+            "voice.client.action type=%s conversation=%s payload=%s",
+            msg_type, conversation_id, _jsonable(envelope),
+        )
+
+        if msg_type == CLIENT_PING:
+            await socket.websocket.send_json({MSG_TYPE: MSG_PONG, "t": envelope.get("t")})
+            return
+
+        if msg_type == CLIENT_SESSION_INTERRUPT:
+            # Barge-in: cancel the tutor response so the student can speak.
+            socket.active_response_id = None
+            try:
+                if socket.qwen is not None:
+                    await socket.qwen.cancel_response()
+            except Exception:  # pragma: no cover
+                logger.warning("voice qwen cancel_response failed conversation=%s", conversation_id, exc_info=True)
+            await self._cancel_pending_work(socket, reason="interrupted")
+            return
+
+        if msg_type == CLIENT_SESSION_END:
+            reason = str(envelope.get("reason") or "student")
+            try:
+                async with session_scope() as db:
+                    await conversation_voice_service.finalize_voice_session(
+                        db,
+                        conversation_id=conversation_id,
+                        student_id=socket.student_id,
+                        reason=reason,
+                    )
+            except Exception:  # pragma: no cover
+                logger.exception("voice session end failed conversation=%s", conversation_id)
+            try:
+                await socket.websocket.send_json(
+                    {MSG_TYPE: MSG_SESSION_ENDED, "reason": reason}
+                )
+            except Exception:  # pragma: no cover
+                pass
+            return
+
+        await _send_error(socket, "invalid_arguments", f"unknown voice message type {msg_type!r}")
+
+    async def _qwen_voice_loop(
+        self, socket: LessonSocket, conversation_id: str
+    ) -> None:
+        """Bridge Qwen voice events -> client; run lesson tools for memory."""
+        assert socket.qwen is not None
+        from app.board.registry import ToolRegistry
+
+        socket.voice_notes: list[dict[str, Any]] = []
+        try:
+            async for event in socket.qwen.iterate():
+                if socket.closed.is_set():
+                    break
+                socket.last_qwen_event_at = time.monotonic()
+                etype = str(event.get("type") or "")
+
+                if etype == "error":
+                    err = event.get("error") if isinstance(event.get("error"), dict) else {}
+                    code = err.get("code") or event.get("code") or "qwen_error"
+                    msg = err.get("message") or event.get("message") or "Qwen error"
+                    logger.warning("voice qwen error conversation=%s code=%s message=%s", conversation_id, code, msg)
+                    await _send_error(socket, "qwen_unavailable", str(msg), retryable=True)
+                    continue
+
+                if etype in {
+                    "response.audio.delta",
+                    "response.output_audio.delta",
+                }:
+                    response_id = str(event.get("response_id") or socket.active_response_id or "")
+                    socket.active_response_id = response_id or socket.active_response_id
+                    await socket.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_AUDIO_DELTA,
+                            "data": event.get("delta"),
+                            "sample_rate": get_settings().qwen_output_sample_rate,
+                            "response_id": response_id,
+                        }
+                    )
+                    continue
+
+                if etype in {
+                    "response.audio.done",
+                    "response.output_audio.done",
+                }:
+                    response_id = str(event.get("response_id") or socket.active_response_id or "")
+                    await socket.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_AUDIO_DONE,
+                            "response_id": response_id,
+                        }
+                    )
+                    socket.active_response_id = None
+                    continue
+
+                if etype in {"response.cancelled", "response.cancel"}:
+                    socket.active_response_id = None
+                    continue
+
+                if etype in {
+                    "conversation.item.input_audio_transcription.completed",
+                    "response.audio_transcript.delta",
+                    "response.audio_transcript.done",
+                    "response.output_audio_transcript.delta",
+                    "response.output_audio_transcript.done",
+                }:
+                    socket.last_qwen_transcript_at = time.monotonic()
+                    response_id = str(event.get("response_id") or socket.active_response_id or "")
+                    entry = _transcript_entry_from_qwen(event)
+                    if entry is not None:
+                        speaker = str(entry.get("speaker") or Speaker.TUTOR)
+                        is_final = etype in {
+                            "conversation.item.input_audio_transcription.completed",
+                            "response.audio_transcript.done",
+                            "response.output_audio_transcript.done",
+                        }
+                        try:
+                            async with session_scope() as db:
+                                await append_transcript_entry(
+                                    db,
+                                    conversation_id,
+                                    speaker,
+                                    str(entry.get("text") or ""),
+                                )
+                                await db.commit()
+                        except Exception:  # pragma: no cover
+                            logger.exception("voice transcript persist failed conversation=%s", conversation_id)
+                        await socket.websocket.send_json(
+                            {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry}
+                        )
+                        # Server-side note capture on finalized student turns.
+                        if is_final and speaker == Speaker.STUDENT:
+                            await self._capture_voice_notes(socket, conversation_id, str(entry.get("text") or ""))
+                        continue
+
+                if etype == "response.function_call_arguments.done":
+                    response_id = str(event.get("response_id") or socket.active_response_id or "")
+                    call_id = str(event.get("call_id") or "")
+                    tool_name = str(event.get("name") or "")
+                    if response_id and call_id:
+                        tool_event = {
+                            "call_id": call_id,
+                            "name": tool_name,
+                            "arguments": event.get("arguments", "{}"),
+                            "response_id": response_id,
+                        }
+                        await self._execute_qwen_tool_call(
+                            socket, conversation_id, tool_event, response_id
+                        )
+                    continue
+
+                if etype == "response.done":
+                    response = event.get("response") if isinstance(event.get("response"), dict) else {}
+                    response_id = str(response.get("id") or event.get("response_id") or socket.active_response_id or "")
+                    socket.active_response_id = None
+                    continue
+
+                if etype == "teacher.state":
+                    await socket.websocket.send_json(
+                        {MSG_TYPE: MSG_TEACHER_STATE, **event.get("payload", {})}
+                    )
+                    continue
+
+        finally:
+            # End of Qwen stream: flush notes one last time.
+            try:
+                if socket.qwen is not None and not socket.closed.is_set():
+                    pending = [t for t in socket.tool_tasks.values() if not t.done()]
+                    if pending:
+                        await asyncio.wait_for(
+                            asyncio.gather(*pending, return_exceptions=True), timeout=30.0
+                        )
+            except (asyncio.TimeoutError, asyncio.CancelledError):  # pragma: no cover
+                pass
+            if not socket.closed.is_set():
+                logger.warning("voice qwen stream ended conversation=%s", conversation_id)
+                try:
+                    await socket.websocket.send_json(
+                        {MSG_TYPE: MSG_ERROR, "code": "qwen_unavailable", "message": "The voice tutor was interrupted.", "retryable": True}
+                    )
+                except Exception:  # pragma: no cover
+                    pass
+
+    async def _capture_voice_notes(
+        self, socket: LessonSocket, conversation_id: str, student_text: str
+    ) -> None:
+        """Server-side note extraction from a finalized student turn.
+
+        Runs a lightweight deterministic extractor for note candidates
+        (key_fact, definition, step, correction, action_item) and persists them
+        through the conversation voice service so they appear in the Notes
+        experience and update LangGraph memory.
+        """
+        candidates = _extract_note_candidates(student_text)
+        if not candidates:
+            return
+        try:
+            async with session_scope() as db:
+                for cand in candidates:
+                    result = await conversation_voice_service.capture_note(
+                        db,
+                        conversation_id=conversation_id,
+                        student_id=socket.student_id,
+                        title=cand["title"],
+                        body=cand["body"],
+                        kind=cand["kind"],
+                        concept=cand.get("concept"),
+                    )
+                    socket.voice_notes.append(
+                        {
+                            "note_id": result.get("note_id"),
+                            "kind": result.get("kind"),
+                            "concept": result.get("concept"),
+                        }
+                    )
+        except Exception:  # pragma: no cover - note capture must not kill the session
+            logger.warning("voice note capture failed conversation=%s", conversation_id, exc_info=True)
 
     async def _lock_answer_mic(self, socket: LessonSocket, *, reason: str) -> None:
         """End an answer window and tell the client to close its microphone."""
@@ -4200,6 +4685,105 @@ def _openai_tools() -> list[dict[str, Any]]:
 
     # Realtime model receives intent + lesson tools only; low-level board tools are internal.
     return ToolRegistry().public_openai_tools()
+
+
+# ---------------------------------------------------------------------------
+# Voice helpers (module-level; used by the MinGPT conversation voice path)
+# ---------------------------------------------------------------------------
+
+NOTE_MAX_TITLE = 200
+
+VOICE_NOTE_KINDS = frozenset(
+    {"key_fact", "definition", "step", "correction", "action_item", "observation"}
+)
+
+
+def _transcript_entry_from_qwen(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a transcript entry dict from a Qwen transcript event."""
+    text = str(event.get("transcript") or event.get("text") or "").strip()
+    if not text:
+        return None
+    etype = str(event.get("type") or "")
+    if etype == "conversation.item.input_audio_transcription.completed":
+        speaker = Speaker.STUDENT
+    elif etype in {
+        "response.audio_transcript.done",
+        "response.output_audio_transcript.done",
+    }:
+        speaker = Speaker.TUTOR
+    else:
+        # delta events: default to tutor for output audio transcripts.
+        speaker = Speaker.TUTOR
+    from datetime import datetime, timezone
+
+    return {
+        "speaker": speaker,
+        "text": text,
+        "started_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def _extract_note_candidates(text: str) -> list[dict[str, Any]]:
+    """Heuristic extraction of note candidates from a spoken turn.
+
+    Returns a list of {title, body, kind, concept?}. Kept deterministic and
+    dependency-free so note capture works with no extra LLM call.
+    """
+    if not text or len(text.strip()) < 8:
+        return []
+    text = text.strip()
+    lowered = text.lower()
+    candidates: list[dict[str, Any]] = []
+
+    def add(kind: str, title: str, body: str, concept: str | None = None) -> None:
+        candidates.append(
+            {
+                "kind": kind,
+                "title": title[:NOTE_MAX_TITLE],
+                "body": body[:4000],
+                "concept": concept,
+            }
+        )
+
+    # Corrections.
+    correction_triggers = ("no,", "actually", "correction", "i meant", "that's wrong", "not ")
+    if any(t in lowered for t in correction_triggers):
+        add("correction", "Correction", text)
+    # Definitions.
+    def_triggers = (" is ", " means ", " stands for ", " definition of ", " called ")
+    if any(t in lowered for t in def_triggers):
+        concept = None
+        for marker in (" is ", " means "):
+            idx = lowered.find(marker)
+            if idx != -1:
+                concept = text[:idx].strip().rstrip("?.")[:120] or None
+                break
+        add("definition", "Definition", text, concept=concept)
+    # Steps / how-to.
+    step_triggers = ("first", "then", "next", "step", "do this", "follow these")
+    if any(t in lowered for t in step_triggers) and any(ch.isdigit() for ch in text[:12]):
+        add("step", "Step", text)
+    elif "step" in lowered:
+        add("step", "Step", text)
+    # Action items.
+    action_triggers = ("you should", "try to", "remember to", "practice", "homework", "review")
+    if any(t in lowered for t in action_triggers):
+        add("action_item", "Action item", text)
+    # Key facts.
+    fact_triggers = ("important", "key", "remember", "note that", "keep in mind")
+    if any(t in lowered for t in fact_triggers):
+        add("key_fact", "Key fact", text)
+
+    # De-duplicate by body, cap count.
+    seen: set[str] = set()
+    unique: list[dict[str, Any]] = []
+    for c in candidates:
+        key = c["body"].strip().casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(c)
+    return unique[:5]
 
 
 __all__ = [

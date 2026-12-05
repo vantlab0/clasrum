@@ -107,4 +107,31 @@ async def lessons_ws(
     await hub.connect(websocket, lesson_id, token)
 
 
+@router.websocket("/conversations/{conversation_id}/voice")
+async def conversation_voice_ws(
+    conversation_id: str,
+    token: str | None = Query(default=None, description="JWT access token"),
+    websocket: WebSocket = None,  # type: ignore[assignment]
+) -> None:
+    """WebSocket endpoint for a MinGPT conversation voice session.
+
+    Voice mode uses server VAD (continuous, always-open mic) instead of the
+    classroom mic.unlock PTT. Auth via ``?token=<jwt>``; ownership resolved
+    server-side; the client never supplies a student id.
+    """
+    hub = get_hub()
+
+    # Reject early if Qwen is not configured (no offline fallback for voice).
+    settings = __import__("app.config", fromlist=["get_settings"]).get_settings()
+    if not settings.qwen_api_key:
+        logger.error("Qwen Realtime API key is not configured; refusing voice socket")
+        await websocket.close(code=1011, reason="AI tutor is not configured")
+        return
+
+    qwen_factory = lambda: QwenRealtimeSession(settings.qwen_api_key)  # noqa: E731
+    hub = configure_hub(qwen_factory=qwen_factory)
+
+    await hub.connect_voice(websocket, conversation_id, token)
+
+
 __all__ = ["router", "configure_hub", "get_hub"]

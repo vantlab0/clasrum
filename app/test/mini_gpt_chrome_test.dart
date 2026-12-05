@@ -10,6 +10,7 @@ Widget _app({
   required VoidCallback onDictation,
   required ValueChanged<String> onAttachment,
   required ValueChanged<String> onMenuAction,
+  VoidCallback? onVoiceEnd,
 }) {
   return MaterialApp(
     home: MiniGptChrome(
@@ -24,6 +25,7 @@ Widget _app({
       onDictation: onDictation,
       onAttachment: onAttachment,
       onMenuAction: onMenuAction,
+      onVoiceEnd: onVoiceEnd,
       child: const SizedBox(),
     ),
   );
@@ -34,34 +36,57 @@ void main() {
       (tester) async {
     final sent = <String>[];
     var voice = 0;
-    var dictation = 0;
-    // voiceMode wired (empty composer delegates to onVoiceMode internally)
-    assert(voice == 0);
 
     await tester.pumpWidget(_app(
       onNewChat: () {},
       onSelectChat: (_) {},
       onSend: sent.add,
       onVoiceMode: () => voice++,
-      onDictation: () => dictation++,
+      onDictation: () {},
       onAttachment: (_) {},
       onMenuAction: (_) {},
     ));
 
     expect(find.text('Reply to MiniGpt'), findsOneWidget);
 
+    // Typed text + send still works.
     await tester.enterText(find.byType(TextField), '  hello  ');
     await tester.pump();
     await tester.testTextInput.receiveAction(TextInputAction.send);
     await tester.pump();
     expect(sent, contains('hello'));
 
+    // Empty composer: blue waveform button starts live voice.
     await tester.tap(find.byIcon(Icons.mic_none));
     await tester.pump();
-    expect(voice, 1); // voice button triggers realtime voice mode
+    expect(voice, 1);
   });
 
-  testWidgets('sidebar lists recent chats + new chat + menu', (tester) async {
+  testWidgets('empty blue waveform button enters voice UI',
+      (tester) async {
+    var voice = 0;
+    var voiceEnd = 0;
+
+    await tester.pumpWidget(_app(
+      onNewChat: () {},
+      onSelectChat: (_) {},
+      onSend: (_) {},
+      onVoiceMode: () => voice++,
+      onDictation: () {},
+      onAttachment: (_) {},
+      onMenuAction: (_) {},
+      onVoiceEnd: () => voiceEnd++,
+    ));
+
+    // Empty composer: the blue send/waveform circle shows _WaveformPainter.
+    // Tapping it starts live voice (same as the mic icon).
+    await tester.tap(find.byIcon(Icons.mic_none));
+    await tester.pump();
+    expect(voice, 1);
+  });
+
+  testWidgets('sidebar lists recent chats + new chat + menu',
+      (tester) async {
     final selected = <String>[];
     String? menu;
     var newChats = 0;

@@ -807,11 +807,167 @@ def _memory_summary_for_prompt(memory: dict | None) -> str:
     return "\n".join(lines)[:2000]
 
 
+def build_minigpt_voice_instructions(
+    *,
+    conversation_id: str,
+    conversation_mode: str,
+    topic: str,
+    subject: str,
+    learning_level: str,
+    duration_minutes: int,
+    student_display_name: str | None = None,
+    student_memory: dict[str, Any] | None = None,
+    teaching_state: dict[str, Any] | None = None,
+    plan: dict[str, Any] | None = None,
+    remaining_minutes: int | None = None,
+) -> str:
+    """Build Qwen Realtime instructions for a MinGPT conversation voice session.
+
+    Continuous, barge-in-capable voice dialogue (server VAD, always-open mic),
+    personalized from the student's long-term memory and the conversation's
+    LangGraph state. No classroom PTT / mic.unlock gating.
+    """
+    memory = student_memory or {}
+    state = teaching_state or {}
+    plan = plan or {}
+    minutes_left = remaining_minutes
+    if minutes_left is None:
+        minutes_left = max(0, int(state.get("remaining_seconds") or 0) // 60)
+
+    name_line = student_name_line(student_display_name)
+
+    # ---- persona by conversation mode ----
+    if conversation_mode == CONVERSATION_MODE_TOPIC_LEARNING:
+        persona = (
+            "You are MiniGPT in TOPIC LEARNING mode — a patient, encouraging "
+            "private human lecturer teaching ONE student a single topic. You "
+            "teach this student one-to-one, never a classroom. "
+            + TOPIC_LEARNING_SYSTEM_PROMPT
+        )
+    else:
+        persona = (
+            "You are MiniGPT in GENERAL CHAT mode — a natural, friendly, "
+            "intelligent conversational companion. You are NOT automatically a "
+            "lecturer: do not force lesson plans or teaching-stage progression "
+            "unless the student asks to be taught. "
+            + MINI_GPT_GENERAL_CHAT_PROMPT
+        )
+
+    # ---- compressed memory summary (bounded, prompt-safe) ----
+    mem_lines: list[str] = []
+    profile = memory.get("profile") or {}
+    if profile:
+        level = profile.get("level")
+        subjects = profile.get("subjects_studied") or []
+        if level:
+            mem_lines.append(f"- Student level hint: {level} (confirm from evidence, never assume).")
+        if subjects:
+            mem_lines.append(f"- Subjects studied: {', '.join(subjects[:6])}.")
+        strengths = profile.get("strengths") or []
+        weaknesses = profile.get("weaknesses") or []
+        if strengths:
+            mem_lines.append(f"- Known strengths: {', '.join(strengths[:4])}.")
+        if weaknesses:
+            mem_lines.append(f"- Known weaknesses: {', '.join(weaknesses[:4])}.")
+    mastery = memory.get("mastery") or []
+    if mastery:
+        strong = [m for m in mastery if int(m.get("mastery_level") or 0) >= 4][:4]
+        weak = [m for m in mastery if int(m.get("mastery_level") or 0) <= 2][:4]
+        if strong:
+            mem_lines.append("- Mastered concepts: " + "; ".join(
+                f"{m.get('concept')} ({m.get('subject')})" for m in strong
+            ))
+        if weak:
+            mem_lines.append("- Needing practice: " + "; ".join(
+                f"{m.get('concept')} ({m.get('subject')})" for m in weak
+            ))
+    misconceptions: list[str] = []
+    for m in mastery:
+        if isinstance(m, dict) and m.get("misconceptions"):
+            misconceptions.extend(str(x) for x in m["misconceptions"][:3])
+    if misconceptions:
+        mem_lines.append("- Known misconceptions to recheck: " + "; ".join(misconceptions[:6]))
+    observations = memory.get("observations") or []
+    if observations:
+        mem_lines.append("- Recent observations: " + "; ".join(
+            str(o.get("observation")) for o in observations[:5] if o.get("observation")
+        ))
+    memory_block = ""
+    if mem_lines:
+        memory_block = "\n## What you know about this student (long-term memory)\n" + "\n".join(mem_lines)
+
+    # ---- conversation context ----
+    context_lines: list[str] = [
+        f"- Conversation id: {conversation_id}",
+        f"- Mode: {conversation_mode}",
+        f"- Topic: {topic}",
+        f"- Subject: {subject or 'General Studies'}",
+        f"- Student level: {learning_level} (starting hint only)",
+        f"- Planned duration: {duration_minutes} minutes (about {minutes_left} left)",
+    ]
+    if conversation_mode == CONVERSATION_MODE_TOPIC_LEARNING:
+        current = state.get("current_concept_id")
+        progress = state.get("progress")
+        context_lines.append(
+            f"- Current concept: {current or 'not started yet'}"
+        )
+        context_lines.append(
+            f"- Progress: {round(float(progress or 0) * 100)}% of concepts completed"
+        )
+        completed = state.get("completed_concept_ids") or []
+        pending = state.get("pending_concept_ids") or []
+        if completed:
+            context_lines.append(f"- Completed concepts: {', '.join(completed[:6])}.")
+        if pending:
+            context_lines.append(f"- Pending concepts: {', '.join(pending[:6])}.")
+    if plan:
+        objectives = [str(o) for o in (plan.get("objectives") or [])[:5]]
+        if objectives:
+            context_lines.append(f"- Objectives: {'; '.join(objectives)}.")
+
+    voice_rules = (
+        "\n## Voice session rules (continuous dialogue, barge-in supported)\n"
+        "- This is a live voice conversation: speak naturally, keep turns short, "
+        "and leave room for the student to respond. Output is converted to "
+        "speech — no markdown, no bullets, no emoji, no code fences, no raw "
+        "LaTeX; say math in words.\n"
+        "- The student can interrupt (barge-in) at any moment. When that happens, "
+        "stop immediately, listen, and respond to what they actually said before "
+        "continuing.\n"
+        "- Acknowledge what the student says; pick up on their actual words; "
+        "show interest in their reasoning.\n"
+        "- Teach one small idea per turn; check understanding before advancing. "
+        "Never dump a whole lecture.\n"
+        "- Use the student's name naturally and sparingly when you know it; never "
+        "invent or guess a name.\n"
+        "- Capture educationally valuable moments as notes: key facts, definitions, "
+        "steps, corrections, and action items. These are persisted server-side "
+        "and become part of the student's notes.\n"
+        "- In topic_learning mode, follow the persisted plan one concept at a "
+        "time. In general_chat mode, chat naturally and only teach if asked.\n"
+        "- When the student is done or time is nearly up, summarise briefly and "
+        "wrap up warmly."
+    )
+
+    sections = [
+        persona + name_line,
+        "\n## Conversation context\n" + "\n".join(context_lines),
+        memory_block,
+        voice_rules,
+    ]
+    prompt = "\n\n".join(sections)
+    # Hard cap so voice instructions stay prompt-safe (< ~20k chars).
+    if len(prompt) > MAX_PROMPT_CHARS:
+        prompt = prompt[: MAX_PROMPT_CHARS - 1] + "\n…"
+    return prompt
+
+
 __all__ = [
     "ADAPTIVE_TEACHING_CYCLE",
     "MINI_GPT_GENERAL_CHAT_PROMPT",
     "MINI_GPT_TOPIC_LEARNING_PROMPT",
     "mini_gpt_system_prompt",
+    "build_minigpt_voice_instructions",
     "CONVERSATIONAL_STYLE",
     "LECTURER_PERSONA",
     "LECTURER_PERSONALITY",

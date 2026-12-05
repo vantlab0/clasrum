@@ -55,6 +55,9 @@ class MiniGptChrome extends StatefulWidget {
   /// reports live voice amplitude (0..1) so the waveform follows voice audio
   final void Function(double)? onVoiceAmplitude;
 
+  /// called when the live voice session ends (user tapped waveform or error).
+  final VoidCallback? onVoiceEnd;
+
   // per-chat actions (three-dot menu)
   final ValueChanged<String>? onRenameChat;
   final ValueChanged<String>? onPinChat;
@@ -79,6 +82,7 @@ class MiniGptChrome extends StatefulWidget {
     required this.onMenuAction,
     this.onVoiceConnected,
     this.onVoiceAmplitude,
+    this.onVoiceEnd,
     this.onRenameChat,
     this.onPinChat,
     this.onShareChat,
@@ -121,7 +125,8 @@ class MiniGptChromeState extends State<MiniGptChrome> {
   void _send() {
     final message = _controller.text.trim();
     if (message.isEmpty) {
-      widget.onVoiceMode();
+      // Empty-state blue waveform button starts live voice mode.
+      _enterVoice();
       return;
     }
 
@@ -425,6 +430,7 @@ class MiniGptChromeState extends State<MiniGptChrome> {
       _voiceActive = false;
       _voiceConnecting = false;
     });
+    widget.onVoiceEnd?.call();
   }
 
   /// Called by parent when realtime voice successfully connects.
@@ -435,6 +441,14 @@ class MiniGptChromeState extends State<MiniGptChrome> {
   /// Called by parent with live voice amplitude (0..1).
   void onVoiceAmplitude(double value) {
     if (mounted) setState(() => _voiceAmplitude = value.clamp(0.0, 1.0));
+  }
+
+  /// Called by parent when the live voice session ends; restores the composer.
+  void onVoiceEnd() {
+    if (mounted) setState(() {
+      _voiceActive = false;
+      _voiceConnecting = false;
+    });
   }
 
   Future<void> _showChatActions(
@@ -1229,8 +1243,15 @@ class _LiveWaveformState extends State<_LiveWaveform>
                     crossAxisAlignment: CrossAxisAlignment.center,
                     children: List.generate(28, (i) {
                       final phase = (_c.value * 6.283185307179586 + i * 0.5);
-                      final h = (8 + 14 * (0.5 + 0.5 * _sinApprox(phase)))
-                          .clamp(4.0, 28.0);
+                      final base =
+                          (8 + 14 * (0.5 + 0.5 * _sinApprox(phase))).clamp(
+                        4.0,
+                        28.0,
+                      );
+                      // Mix live amplitude (0..1) into bar height so the wave
+                      // responds to speech while keeping an idle breathing motion.
+                      final ampBoost = widget.amplitude * 20.0;
+                      final h = (base + ampBoost).clamp(4.0, 40.0);
                       return Container(
                         width: 3,
                         height: h,

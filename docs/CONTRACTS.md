@@ -429,6 +429,70 @@ Reliability:
 
 ---
 
+## 6b. Conversation voice WebSocket (MinGPT live voice)
+
+Endpoint: `GET /api/v1/ws/conversations/{conversation_id}/voice?token=<jwt>`
+(upgrade to WS). One socket per active conversation voice session. Audio flows
+through the backend (the Qwen API key never reaches the client).
+
+This is **distinct** from the classroom lesson WS (`/ws/lessons/{id}`). A
+MinGPT conversation id must never be passed to `connect(lessonId: ...)`.
+
+Server→client (JSON text frames unless noted):
+
+| type | payload |
+|---|---|
+| `connected` | `{lease_id, lesson_id}` |
+| `session.ready` | `{lesson_id, student_id, lease_id, conversation_id, conversation_mode, thread_id, audio: {input_sample_rate:16000, output_sample_rate:24000, format:"pcm16", channels:1, turn_detection:"server_vad", mic_locked:false}}` |
+| `audio.delta` | `{data: "<base64 pcm16>", sample_rate: 24000, response_id}` tutor speech chunk |
+| `audio.done` | `{response_id}` end of a tutor utterance |
+| `transcript.entry` | `{entry: TranscriptEntry}` |
+| `teacher.state` | `{speaking: bool, listening: bool, thinking: bool}` |
+| `session.interrupted` | `{reason, at_sequence}` — superseded by a newer voice socket |
+| `session.ended` | `{reason}` voice session ended |
+| `error` | `{code, message, retryable}` |
+| `pong` | `{t}` |
+
+Client→server:
+
+| type | payload |
+|---|---|
+| binary frame | raw little-endian PCM16 mono 16 kHz microphone audio (continuous, streamed while the session is active) |
+| `session.interrupt` | `{}` — barge-in: server cancels Qwen response, truncates playback |
+| `session.end` | `{reason?}` |
+| `ping` | `{}` |
+
+### Turn detection
+
+MinGPT voice uses **server VAD** (`turn_detection:"server_vad"`), not the
+classroom manual/mic.unlock PTT. The client streams PCM16 continuously while
+the session is active; Qwen's server VAD segments turns. Barge-in is supported
+via `session.interrupt`.
+
+### Voice tools (Qwen function calling)
+
+The voice session exposes the classroom realtime tools plus voice-specific
+note-capture tools. The registry exposes exactly the registered tools; voice
+mode adds `note_capture` (below) and does not require blackboard tools unless
+topic-learning explicitly needs them.
+
+| tool | purpose |
+|---|---|
+| `note_capture` | Emit a note candidate during the voice session: `{title, body, kind, concept?}` where `kind ∈ {key_fact, definition, step, correction, action_item, observation}`. Backend persists a `lesson_notes` row (status `ready`) against the conversation and writes educational memory (observation / mastery) when the kind signals a teachable moment. |
+
+### Voice session REST
+
+| method | path | body/query | response |
+|---|---|---|---|
+| POST | `/conversations/{id}/voice/sessions` | `{}` | `{session_id, conversation_id, thread_id, conversation_mode, course_title, topic_title, subject, ws_path}` |
+| POST | `/conversations/{id}/voice/sessions/end` | `{reason?}` | `{ok, conversation_id, thread_id, reason, status, notes[], note_count}` |
+| GET | `/conversations/{id}/notes` | — | `[NoteSummary]` — includes voice-captured notes |
+
+Every voice-scoped row is owned by the authenticated `student_id`; the client
+never supplies a student id.
+
+---
+
 ## 7. Error envelope
 
 ```json
