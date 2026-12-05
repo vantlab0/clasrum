@@ -1037,13 +1037,15 @@ class CreateBoardVisualArgs(StrictModel):
         "engineering_illustration",
         "process_diagram",
         "structured_explanation",
-    ] = Field(description="Type of complex visual to generate.")
+    ] = Field(default="diagram", description="Type of complex visual to generate.")
     instruction: ShortText = Field(description="Instruction describing what the visual should teach.")
     complexity: Literal["simple", "medium", "detailed"] = Field(
-        description="Complexity level: simple (few elements), medium (moderate detail), detailed (rich diagram)."
+        default="detailed",
+        description="Complexity level: simple (few elements), medium (moderate detail), detailed (rich diagram).",
     )
     context: Any = Field(
-        description="Lesson context passed to the board director (topic, concepts, recent transcript, current board content)."
+        default=None,
+        description="Lesson context passed to the board director (topic, concepts, recent transcript, current board content).",
     )
     related_concept: IdText | None = Field(
         default=None, description="Optional lesson concept identifier to focus the visual."
@@ -1072,7 +1074,8 @@ class CreateSvgIllustrationArgs(StrictModel):
         )
     )
     context: Any = Field(
-        description="Optional extra lesson context (region_hint, recent focus)."
+        default=None,
+        description="Optional extra lesson context (region_hint, recent focus).",
     )
     related_concept: IdText | None = Field(default=None)
 
@@ -1531,8 +1534,11 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "viewpoint, real parts, arrows, equations and exact labels in visual_brief. "
         "Before calling it, tell the student briefly that you are preparing a sketch "
         "and that they can relax while it appears. Generation is asynchronous: "
+        "this tool is acknowledged immediately and does NOT pause or wait; "
         "keep teaching immediately, refer to the labels once the illustration lands, "
-        "and write the key terms yourself with board_write_on_board while you teach.",
+        "and write the key terms yourself with board_write_on_board while you teach. "
+        "Only visual_brief is required; context is optional. There is no extra "
+        "confirmation to wait for.",
         (),
     ),
 )

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
+import '../../core/widgets/translucent_popup.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/config.dart';
@@ -938,30 +939,24 @@ class _ImageCard extends StatelessWidget {
                 child: Material(
                   color: Colors.black.withValues(alpha: 0.25),
                   shape: const CircleBorder(),
-                  child: PopupMenuButton<_CardMenuAction>(
-                    tooltip: 'Options',
-                    icon: const PwonyIcon(
-                      PwonyIconKind.moreOptions,
-                      size: 18,
-                      color: AppColors.white,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () async {
+                      final value = await showTranslucentMenuAnchored<_CardMenuAction>(
+                        context: context,
+                        items: const [
+                          TranslucentMenuItem(label: 'Rename', icon: Icons.edit_outlined, value: _CardMenuAction.rename),
+                          TranslucentMenuItem(label: 'Share', icon: Icons.share_outlined, value: _CardMenuAction.share),
+                          // delete in red text + last item
+                          TranslucentMenuItem(label: 'Delete', icon: Icons.delete_outline, value: _CardMenuAction.delete, destructive: true),
+                        ],
+                      );
+                      if (value != null) onMenuSelected(value);
+                    },
+                    child: const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: PwonyIcon(PwonyIconKind.moreOptions, size: 18, color: AppColors.white),
                     ),
-                    onSelected: onMenuSelected,
-                    color: AppColors.surfaceHigh,
-                    itemBuilder: (context) =>
-                        const <PopupMenuEntry<_CardMenuAction>>[
-                      PopupMenuItem<_CardMenuAction>(
-                        value: _CardMenuAction.rename,
-                        child: Text('Rename'),
-                      ),
-                      PopupMenuItem<_CardMenuAction>(
-                        value: _CardMenuAction.delete,
-                        child: Text('Delete'),
-                      ),
-                      PopupMenuItem<_CardMenuAction>(
-                        value: _CardMenuAction.share,
-                        child: Text('Share'),
-                      ),
-                    ],
                   ),
                 ),
               ),

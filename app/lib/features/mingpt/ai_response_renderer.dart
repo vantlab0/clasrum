@@ -43,13 +43,20 @@ class AiResponseRenderer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final color = textColor ?? AppColors.white;
-    final blocks = _splitBlocks(data);
+    final color = textColor ?? AppColors.primary; // Deep Slate Navy on Ice White
+    final blocks = _splitBlocks(_stripEmojis(data));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
         for (final block in blocks) _renderBlock(context, block, color),
+        if (isStreaming) ...[
+          // typing animation while the AI response is still streaming
+          if (blocks.isEmpty)
+            _TypingIndicator(color: color)
+          else
+            _TypingCursor(color: color),
+        ],
       ],
     );
   }
@@ -113,13 +120,23 @@ class _MarkdownBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final base = styleSheet ?? MarkdownStyleSheet.fromTheme(Theme.of(context));
     final sheet = base.copyWith(
-      p: base.p?.copyWith(color: color, height: 1.5, fontSize: 15) ?? TextStyle(color: color, height: 1.5, fontSize: 15),
-      a: (base.a ?? const TextStyle()).copyWith(color: AppColors.primary),
+      p: base.p?.copyWith(color: color, height: 1.5, fontSize: 17) ?? TextStyle(color: color, height: 1.5, fontSize: 17),
+      a: (base.a ?? const TextStyle()).copyWith(color: AppColors.primary, decoration: TextDecoration.underline),
       code: (base.code ?? const TextStyle()).copyWith(color: color, backgroundColor: AppColors.surfaceHigh),
-      h1: base.h1?.copyWith(color: color) ?? TextStyle(color: color, fontSize: 22, fontWeight: FontWeight.bold),
-      h2: base.h2?.copyWith(color: color) ?? TextStyle(color: color, fontSize: 19, fontWeight: FontWeight.bold),
-      h3: base.h3?.copyWith(color: color) ?? TextStyle(color: color, fontSize: 17, fontWeight: FontWeight.w600),
-      tableBorder: TableBorder.all(color: AppColors.border),
+      // clear hierarchy: heading + sub-heading text sizes
+      h1: base.h1?.copyWith(color: color, fontWeight: FontWeight.bold, fontSize: 27) ?? TextStyle(color: color, fontSize: 27, fontWeight: FontWeight.bold),
+      h2: base.h2?.copyWith(color: color, fontWeight: FontWeight.bold, fontSize: 23) ?? TextStyle(color: color, fontSize: 23, fontWeight: FontWeight.bold),
+      h3: base.h3?.copyWith(color: color, fontWeight: FontWeight.w600, fontSize: 20) ?? TextStyle(color: color, fontSize: 20, fontWeight: FontWeight.w600),
+      h4: base.h4?.copyWith(color: color, fontWeight: FontWeight.w600, fontSize: 18) ?? TextStyle(color: color, fontSize: 18, fontWeight: FontWeight.w600),
+      h5: base.h5?.copyWith(color: color, fontWeight: FontWeight.w600, fontSize: 17) ?? TextStyle(color: color, fontSize: 17, fontWeight: FontWeight.w600),
+      h6: base.h6?.copyWith(color: color, fontWeight: FontWeight.w600, fontSize: 16) ?? TextStyle(color: color, fontSize: 16, fontWeight: FontWeight.w600),
+      // well-structured tables: border + header + readable cells + scroll
+      tableBorder: TableBorder.all(color: AppColors.border, width: 1),
+      tableHead: (base.tableHead ?? const TextStyle()).copyWith(color: color, fontWeight: FontWeight.bold),
+      tableBody: (base.tableBody ?? const TextStyle()).copyWith(color: color),
+      tableCellsPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      tableColumnWidth: const FlexColumnWidth(),
+      tableScrollbarThumbVisibility: true,
       listBullet: (base.listBullet ?? const TextStyle()).copyWith(color: color),
       blockquote: base.blockquote?.copyWith(color: color.withValues(alpha: 0.85)),
     );
@@ -401,3 +418,79 @@ bool _looksLikeHtmlBlock(String trimmed) {
   };
   return htmlTags.contains(tag);
 }
+
+
+/// Blinking block cursor shown at the end of a streaming AI response.
+class _TypingCursor extends StatefulWidget {
+  const _TypingCursor({required this.color});
+  final Color color;
+
+  @override
+  State<_TypingCursor> createState() => _TypingCursorState();
+}
+
+class _TypingCursorState extends State<_TypingCursor> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 530))..repeat(reverse: true);
+
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 2, left: 1, bottom: 2),
+      child: FadeTransition(
+        opacity: _c,
+        child: Container(width: 8, height: 16, color: widget.color),
+      ),
+    );
+  }
+}
+
+/// Three-dot typing indicator shown before the first streamed token.
+class _TypingIndicator extends StatefulWidget {
+  const _TypingIndicator({required this.color});
+  final Color color;
+
+  @override
+  State<_TypingIndicator> createState() => _TypingIndicatorState();
+}
+
+class _TypingIndicatorState extends State<_TypingIndicator> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat();
+
+  @override
+  void dispose() { _c.dispose(); super.dispose(); }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(3, (i) {
+          return AnimatedBuilder(
+            animation: _c,
+            builder: (_, __) {
+              final t = (_c.value - i * 0.2).clamp(0.0, 1.0);
+              final opacity = 0.3 + 0.7 * (t < 0.5 ? t * 2 : (1 - t) * 2);
+              return Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                child: Opacity(opacity: opacity, child: Container(width: 7, height: 7, decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle))),
+              );
+            },
+          );
+        }),
+      ),
+    );
+  }
+}
+
+
+/// Remove emoji / pictographs (no emojis in AI output). Keeps text hierarchy.
+final RegExp _emojiRe = RegExp(
+  '[\u{1F000}-\u{1FAFF}\u{1F300}-\u{1F6FF}\u{1F900}-\u{1F9FF}\u{1FA70}-\u{1FAFF}\u{2600}-\u{27BF}\u{2190}-\u{21FF}\u{2B00}-\u{2BFF}\u{FE00}-\u{FE0F}\u{200D}\u{2122}\u{2139}\u{00A9}\u{00AE}]',
+  unicode: true,
+);
+
+String _stripEmojis(String input) => input.replaceAll(_emojiRe, '').replaceAll(RegExp(r'[ \t]+\n'), '\n');

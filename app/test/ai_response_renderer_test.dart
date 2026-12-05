@@ -26,10 +26,10 @@ void main() {
 
     testWidgets('incomplete LaTeX while streaming does not crash', (tester) async {
       await tester.pumpWidget(_app(r'$$\frac{1}{2', streaming: true));
-      await tester.pumpAndSettle();
+      await tester.pump(); // typing cursor runs an infinite animation; don't settle
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(_app(r'inline $x^2 +', streaming: true));
-      await tester.pumpAndSettle();
+      await tester.pump();
       expect(tester.takeException(), isNull);
     });
 
@@ -109,7 +109,7 @@ void main() {
     testWidgets('incomplete markdown while streaming does not crash', (tester) async {
       for (final partial in ['**bold', '- item', '| a |', '#', '```dart\nvoid main() {', '<b>open']) {
         await tester.pumpWidget(_app(partial, streaming: true));
-        await tester.pumpAndSettle();
+        await tester.pump(); // typing cursor runs an infinite animation; don't settle
         expect(tester.takeException(), isNull, reason: 'partial=$partial');
       }
     });

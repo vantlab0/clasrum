@@ -750,11 +750,29 @@ def mini_gpt_system_prompt(
             prompt += "\nWhat is known about this student in THIS conversation:\n" + mem
         if student_name:
             prompt += f"\nThe student's name is {student_name}."
-        return prompt
-    return MINI_GPT_GENERAL_CHAT_PROMPT + (
+        return prompt + _MINI_GPT_FORMATTING + _MINI_GPT_BIT_BY_BIT
+    return MINI_GPT_GENERAL_CHAT_PROMPT + _MINI_GPT_FORMATTING + (
         f"\nThe student's name is {student_name}." if student_name else ""
     )
 
+
+
+
+_MINI_GPT_FORMATTING = (
+    "\n\nFORMATTING (always): Never use emojis. Keep clear text hierarchy using "
+    "Markdown headings (#, ##, ###) and sub-headings. Structure output instead of "
+    "dumping one compact paragraph: short paragraphs with blank lines between them, "
+    "bullet/numbered lists where helpful, and well-formed tables for comparisons. "
+    "Use correct spacing; never cram everything together. Keep typography readable. "
+    "LaTeX math ($...$ inline, $$...$$ block) where relevant. Sanitized images only "
+    "from free sources (e.g. Unsplash)."
+)
+
+_MINI_GPT_BIT_BY_BIT = (
+    "\n\nTEACHING PACE: Teach one small piece at a time, bit by bit, like a real "
+    "one-to-one conversation with a student, not by dropping a full essay/text chunk. "
+    "Say a little, then check understanding, then continue. Keep turns short."
+)
 
 def _plan_summary_for_prompt(plan: dict) -> str:
     lines: list[str] = []

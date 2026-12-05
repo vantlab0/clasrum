@@ -81,6 +81,20 @@ class AiAudioPlaybackController extends ChangeNotifier {
   @visibleForTesting
   int get debugBufferedCount => _queue.length;
 
+  /// Active tutor response id currently feeding the shared playback queue.
+  String? get activeResponseId => _activeResponseId;
+
+  /// Whether a response has signalled all audio received (audio.done) but the
+  /// native buffer may still be draining.
+  bool get responseDone => _responseDone;
+
+  /// Compact structured snapshot of playback queue state for diagnostics.
+  /// Never includes audio content.
+  String debugQueueState() =>
+      'state=${_state.name} queue=${_queue.length} active=${_activeResponseId ?? "-"} '
+      'responseDone=$_responseDone playbackEnabled=$_playbackEnabled '
+      'chunksPlayed=$_chunksPlayed';
+
   /// Ensures the PCM output is configured for [sampleRate]. Reconfigures only
   /// when needed and safe (no buffered/active audio).
   Future<void> ensureInitialized({int? sampleRate}) async {

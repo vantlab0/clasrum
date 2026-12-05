@@ -346,6 +346,10 @@ class LessonSocket:
     # done event or repeated tool settlement must never create a second turn.
     continuation_by_response: dict[str, str] = field(default_factory=dict)
     continuations_this_turn: int = 0
+    # Tutor-turn correlation id for structured diagnostic logging. A new
+    # tutor-turn id is minted whenever a fresh teaching chain begins; the
+    # per-response ids stay on Qwen's response ids. Diagnostic only.
+    tutor_turn_id: str = ""
     # Replayed function_call_arguments.done events must never execute a tool
     # twice. Cache the first result per (response_id, call_id) and resend it.
     tool_call_results: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -369,6 +373,12 @@ class LessonSocket:
     response_request_pending_at: float = 0.0
     response_request_guard_task: asyncio.Task[None] | None = None
     response_create_in_flight: bool = False
+    # Authoritative "a response.create is outstanding awaiting server ack"
+    # flag. Unlike ``response_request_pending`` it is NOT released by the 1s
+    # guard timeout; it is cleared only by ``response.created``, a terminal
+    # transport failure, or cancellation. Prevents accidental concurrent
+    # duplicate response.create when the server is slow to acknowledge.
+    response_create_awaiting_created: bool = False
     last_response_request_at: float = 0.0
     # Reserved while a response.create is pending so an audio-gap repeat can
     # attach an "audio only, no board tools" policy to the next response gate.
@@ -603,7 +613,7 @@ class LessonRealtimeHub:
                 # Capture while the session is open; the Lesson row is detached
                 # once the block exits.
                 learning_description = lesson.learning_description
-                board_envelope = await get_board_snapshot(db, lesson, include_events=False)
+                board_envelope = await get_board_snapshot(db, lesson, include_events=True)
                 board_events = await BoardService().get_events(db, lesson.id)
                 cursor = await get_transcript_cursor(db, lesson.id)
 
@@ -743,6 +753,8 @@ class LessonRealtimeHub:
         # A real student turn resets the teaching-chain ledger.
         socket.continuation_by_response.clear()
         socket.continuations_this_turn = 0
+        # Diagnostic tutor-turn correlation id for a fresh teaching chain.
+        socket.tutor_turn_id = f"tutor_turn_{uuid.uuid4().hex[:12]}"
         if not socket.mic_unlocked and not socket.audio_turn_active:
             return
         request_id = socket.mic_request_id
@@ -944,6 +956,11 @@ class LessonRealtimeHub:
             await _send_error(socket, "invalid_json", "malformed WS message")
             return
         msg_type = str(envelope.get("type") or "")
+        # Verbose, structured: log EVERY client action received.
+        logger.info(
+            "client.action type=%s tutor_turn=%s active_response=%s payload=%s",
+            msg_type, socket.tutor_turn_id, socket.active_response_id, _jsonable(envelope),
+        )
 
         if msg_type == CLIENT_PING:
             await socket.websocket.send_json({MSG_TYPE: MSG_PONG, "t": envelope.get("t")})
@@ -1087,7 +1104,7 @@ class LessonRealtimeHub:
                     lesson = await fresh_db.get(Lesson, lesson_id)
                     assert lesson is not None
                     envelope_board = await lessons_service.get_board_snapshot(
-                        fresh_db, lesson, include_events=False
+                        fresh_db, lesson, include_events=True
                     )
                 await socket.websocket.send_json(
                     {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": _jsonable(envelope_board)}
@@ -1901,6 +1918,14 @@ class LessonRealtimeHub:
         if response_id and response_id in socket.response_lifecycles:
             socket.response_lifecycles[response_id].has_function_call = True
         logger.warning("qwen function_call lesson=%s name=%s call_id=%s response_id=%s", lesson_id, name, call_id, response_id)
+        logger.info(
+            "qwen.function_call name=%s call_id=%s response_id=%s arguments=%s",
+            name, call_id, response_id, arguments,
+        )
+        logger.info(
+            "tool-call tutor_turn=%s response=%s call_id=%s name=%s state=received active_response=%s",
+            socket.tutor_turn_id, response_id, call_id, name, socket.active_response_id,
+        )
 
         if name in DRAWING_TOOL_NAMES:
             # Fast path: validate + reserve, acknowledge Qwen immediately, and
@@ -2059,6 +2084,13 @@ class LessonRealtimeHub:
                 await socket.qwen.function_call_output(call_id, json.dumps(result))
         except Exception:  # pragma: no cover
             logger.warning("qwen function_call_output failed lesson=%s", lesson_id, exc_info=True)
+        # Verbose, structured: log EVERY tool result returned to the model.
+        logger.info(
+            "qwen.function_call_output name=%s call_id=%s response_id=%s ok=%s output=%s",
+            name, call_id, response_id,
+            bool(result.get("ok")) if isinstance(result, dict) else False,
+            json.dumps(result) if isinstance(result, (dict, list)) else result,
+        )
         return result
 
     # -- response gating / central response requests ----------------------
@@ -2144,6 +2176,10 @@ class LessonRealtimeHub:
         response_id: str = "",
     ) -> None:
         async with socket.response_request_lock:
+            # The authoritative outstanding-create flag clears on ANY terminal
+            # transition (server ack, transport failure, cancellation); it is
+            # independent of the latch-released ``response_request_pending``.
+            socket.response_create_awaiting_created = False
             if not socket.response_request_pending:
                 return
             logger.info(
@@ -2223,7 +2259,12 @@ class LessonRealtimeHub:
                 socket.lesson_id, reason, origin_response_id,
             )
             return False
-        if not (socket.startup_has_board_event or socket.last_board_event_at > 0):
+        if not (
+            socket.startup_has_board_event
+            or socket.last_board_event_at > 0
+            or socket.startup_has_visual_event
+            or socket.startup_has_board_tool_call
+        ):
             logger.warning(
                 "continuation skipped lesson=%s reason=%s detail=teaching_not_ready origin=%s",
                 socket.lesson_id, reason, origin_response_id,
@@ -2267,6 +2308,14 @@ class LessonRealtimeHub:
                 "continuation executed lesson=%s reason=%s origin=%s",
                 socket.lesson_id, reason, origin_response_id,
             )
+            logger.info(
+                "auto-continue.trigger tutor_turn=%s response=%s trigger=%s "
+                "origin=%s active_response=%s lifecycle=%s continuations_this_turn=%s "
+                "auto_continue_count=%s",
+                socket.tutor_turn_id, origin_response_id, reason, origin_response_id,
+                socket.active_response_id, _active_lifecycle_state(socket),
+                socket.continuations_this_turn, socket.auto_continue_count,
+            )
         return requested
 
     async def _request_response(
@@ -2286,6 +2335,17 @@ class LessonRealtimeHub:
         guard is reserved, so a skipped create cannot strand an instruction in
         Qwen's conversation history.
         """
+        # Structured diagnostic: one authoritative record per create request.
+        logger.info(
+            "response.create.request tutor_turn=%s response=%s reason=%s caller=%s "
+            "active_response=%s lifecycle=%s pending=%s in_flight=%s awaiting_created=%s "
+            "waiting=%s finished=%s",
+            socket.tutor_turn_id, "-", reason, _response_create_caller(),
+            socket.active_response_id, _active_lifecycle_state(socket),
+            socket.response_request_pending, socket.response_create_in_flight,
+            socket.response_create_awaiting_created,
+            socket.waiting_for_student, socket.lesson_finished,
+        )
         logger.warning(
             "continuation scheduled lesson=%s reason=%s waiting=%s active=%s finished=%s",
             socket.lesson_id, reason, socket.waiting_for_student,
@@ -2300,15 +2360,25 @@ class LessonRealtimeHub:
                 reason, socket.lesson_id, socket.waiting_for_student, socket.lesson_finished,
             )
             return False
+        if not socket.tutor_turn_id:
+            socket.tutor_turn_id = f"tutor_turn_{uuid.uuid4().hex[:12]}"
         now = time.monotonic()
         async with socket.response_request_lock:
-            if socket.active_response_id is not None or socket.response_request_pending:
+            if (
+                socket.active_response_id is not None
+                or socket.response_request_pending
+                or socket.response_create_in_flight
+                or socket.response_create_awaiting_created
+            ):
                 logger.info(
-                    "response.create skipped reason=%s lesson=%s active_response=%s pending=%s",
+                    "response.create skipped reason=%s lesson=%s active_response=%s pending=%s "
+                    "in_flight=%s awaiting_created=%s",
                     reason,
                     socket.lesson_id,
                     socket.active_response_id,
                     socket.response_request_pending,
+                    socket.response_create_in_flight,
+                    socket.response_create_awaiting_created,
                 )
                 return False
             unresolved = [
@@ -2338,6 +2408,10 @@ class LessonRealtimeHub:
             socket.response_request_pending = True
             socket.response_request_pending_at = now
             socket.response_create_in_flight = True
+            # Authoritative outstanding-create flag: not released by the 1s
+            # pending guard timeout; cleared on response.created / failure /
+            # cancellation. Blocks accidental concurrent duplicate creates.
+            socket.response_create_awaiting_created = True
             socket.next_response_audio_only_recovery = audio_only_recovery
             # create_response() returns before Qwen acknowledges it. Keep the
             # pending guard until response.created *and* until this transport
@@ -2347,30 +2421,56 @@ class LessonRealtimeHub:
                 self._response_request_guard(socket, now),
                 name=f"response-create-guard-{socket.lesson_id}",
             )
-        if before_create is not None:
-            try:
-                if not await before_create():
+        my_request_at = now
+        # ``before_create`` and the transport call are both covered by
+        # ``finally`` so ``response_create_in_flight`` can never latch.
+        try:
+            if before_create is not None:
+                try:
+                    if not await before_create():
+                        await self._clear_response_request_guard(
+                            socket, reason="before_create_failed"
+                        )
+                        return False
+                except Exception:  # pragma: no cover - best-effort prompt transport
+                    logger.warning(
+                        "before_create failed reason=%s lesson=%s", reason, socket.lesson_id,
+                        exc_info=True,
+                    )
                     await self._clear_response_request_guard(
                         socket, reason="before_create_failed"
                     )
                     return False
-            except Exception:  # pragma: no cover - best-effort prompt transport
-                logger.warning(
-                    "before_create failed reason=%s lesson=%s", reason, socket.lesson_id,
-                    exc_info=True,
+            # Re-validate our reservation is still ours after ``before_create``
+            # and the pending-guard timer: cancellation, interruption, or guard
+            # expiry must not let us send a duplicate response.create.
+            async with socket.response_request_lock:
+                still_reserved = (
+                    socket.response_request_pending
+                    and socket.response_request_pending_at == my_request_at
+                    and socket.active_response_id is None
+                    and not socket.closed.is_set()
                 )
-                await self._clear_response_request_guard(
-                    socket, reason="before_create_failed"
+            if not still_reserved:
+                logger.info(
+                    "response.create skipped reason=%s lesson=%s detail=reservation_lost",
+                    reason, socket.lesson_id,
                 )
+                await self._clear_response_request_guard(socket, reason="reservation_lost")
                 return False
-        # Do not hold the lock across the transport round trip: other callers
-        # must be able to see the pending guard and skip immediately.
-        try:
+            # Do not hold the lock across the transport round trip: other
+            # callers must be able to see the pending guard and skip immediately.
             await asyncio.wait_for(
                 socket.qwen.create_response(),
                 timeout=CREATE_RESPONSE_CALL_TIMEOUT_SECONDS,
             )
             logger.warning("continuation executed response.create reason=%s lesson=%s", reason, socket.lesson_id)
+            logger.info(
+                "response.create.sent tutor_turn=%s response=%s reason=%s caller=%s "
+                "active_response=%s lifecycle=%s",
+                socket.tutor_turn_id, "-", reason, _response_create_caller(),
+                socket.active_response_id, _active_lifecycle_state(socket),
+            )
             return True
         except asyncio.TimeoutError:
             logger.warning(
@@ -2840,6 +2940,7 @@ class LessonRealtimeHub:
             await self._abandon_tool_task(socket, key, reason=reason)
         socket.tool_tasks.clear()
         await self._clear_response_request_guard(socket, reason=reason)
+        socket.response_create_awaiting_created = False
         for gate in socket.response_gates.values():
             watchdog = gate.watchdog_task
             gate.watchdog_task = None
@@ -3029,6 +3130,11 @@ class LessonRealtimeHub:
         state.settled = True
         state.ok = ok
         state.replay = state.replay or replay
+        logger.info(
+            "tool-call tutor_turn=%s response=%s call_id=%s name=%s state=settled ok=%s replay=%s active_response=%s",
+            socket.tutor_turn_id, response_id, call_id, state.name, ok, replay,
+            socket.active_response_id,
+        )
         if not ok:
             # Never speak a confirmation for a tool that did not persist.
             await self._cancel_buffered_audio(
@@ -3109,6 +3215,13 @@ class LessonRealtimeHub:
         socket.active_response_id = None if socket.active_response_id == response_id else socket.active_response_id
         has_board_call_in_response = bool(gate.has_board_call) if gate is not None else False
         board_satisfied = self._startup_board_ready(socket)
+        logger.info(
+            "response.lifecycle tutor_turn=%s response=%s state=finalized status=%s "
+            "active_response=%s allow_continuation=%s has_function_call=%s calls=%s",
+            socket.tutor_turn_id, response_id, status, socket.active_response_id,
+            allow_continuation, bool(lifecycle.has_function_call) if lifecycle else None,
+            sorted(gate.calls.keys()) if gate is not None else [],
+        )
         logger.warning(
             "qwen response.done lesson=%s response_id=%s status=%s has_audio=%s has_text=%s has_function_call=%s board_tool_call=%s board_satisfied=%s",
             lesson_id, response_id, status,
@@ -3391,6 +3504,14 @@ class LessonRealtimeHub:
             socket.last_board_director_finished_at = 0.0
 
             is_fresh = last_seq <= 0 and cursor_val <= 0
+            if not is_fresh:
+                # Returning to a previous session: board already has persisted
+                # content; mark startup satisfied so no re-write/re-title and no
+                # startup-watchdog re-nudge occurs.
+                socket.startup_has_board_event = True
+                socket.startup_phase = LessonStartupPhase.READY
+                async with self._lock:
+                    self._startup_completed_lessons.add(lesson.id)
             topic = str(detail.get("topic") or getattr(lesson, "topic", None) or "this lesson")
             subject = str(detail.get("subject") or getattr(lesson, "subject", None) or "General")
             level = str(detail.get("learning_level") or getattr(lesson, "learning_level", None) or "beginner")
@@ -3448,9 +3569,11 @@ class LessonRealtimeHub:
                     + name_hint + " "
                     "Briefly reorient the student in your own words and continue from the current progress; "
                     "acknowledge what you've done together so far without repeating it. "
-                    "After writing the first keywords, draw a concept diagram or illustration to visually demonstrate the explanation; "
-                    "call create_board_visual or request_svg_illustration and keep teaching while it draws asynchronously; "
-                    "say each returned cue phrase aloud as its stage is explained. "
+                    "The board ALREADY contains your previously written title, key terms and diagrams; "
+                    "DO NOT re-write the lesson title, key terms, headings or content already on the board, "
+                    "and DO NOT re-draw a diagram already present. Continue adding only NEW content. "
+                    "Only call create_board_visual or request_svg_illustration for a genuinely NEW visual; "
+                    "keep teaching while it draws asynchronously; say each returned cue phrase aloud as its stage is explained. "
                     "Do not repeat already completed content or any line already on the board; use board_intent only for new or resumed visuals. "
                     "Write each new heading, definition or equation with board_write_on_board as ONE short line per call "
                     "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
@@ -3591,6 +3714,13 @@ class LessonRealtimeHub:
             return
         socket.auto_continue_count += 1
         socket.last_auto_continue_at = now
+        logger.info(
+            "auto-continue tutor_turn=%s response=%s trigger=auto_continue status=%s "
+            "active_response=%s lifecycle=%s auto_continue_count=%s continuations_this_turn=%s cap=%s",
+            socket.tutor_turn_id, response_id, status, socket.active_response_id,
+            _active_lifecycle_state(socket), socket.auto_continue_count,
+            socket.continuations_this_turn, MAX_AUTO_CONTINUES_PER_TURN,
+        )
         # This path has its own 1s cooldown above; the response has already
         # completed, so the creation-time cooldown must not stall the step.
         requested = await self._request_teaching_continuation(
@@ -3747,7 +3877,7 @@ class LessonRealtimeHub:
                 lesson = await graph_service.finish_lesson(fresh_db, lesson_id, reason)
                 detail = _detail_dict(await lessons_service.build_lesson_detail(fresh_db, lesson))
                 board_envelope = await get_board_snapshot(
-                    fresh_db, lesson, include_events=False
+                    fresh_db, lesson, include_events=True
                 )
             async with self._lock:
                 self._startup_completed_lessons.discard(lesson_id)
@@ -3817,6 +3947,41 @@ class LessonRealtimeHub:
                 )
         except Exception:  # pragma: no cover - transcript must not block audio
             logger.warning("transcript persist failed lesson=%s", lesson_id, exc_info=True)
+
+
+def _response_create_caller() -> str:
+    """Best-effort name of the caller of `_request_response` (diagnostic)."""
+    import sys
+
+    try:
+        frame = sys._getframe(2)
+        return frame.f_code.co_name or "unknown"
+    except Exception:  # pragma: no cover - diagnostic only
+        return "unknown"
+
+
+def _active_lifecycle_state(socket: "LessonSocket") -> str:
+    """Lifecycle state of the active response (diagnostic)."""
+    rid = socket.active_response_id
+    if not rid:
+        return "idle"
+    lifecycle = socket.response_lifecycles.get(rid)
+    if lifecycle is None:
+        return "unknown"
+    if lifecycle.completed_at is not None:
+        return f"completed:{lifecycle.status or 'done'}"
+    gate = socket.response_gates.get(rid)
+    if gate is not None:
+        if gate.finalized:
+            return "finalized"
+        if gate.discarded:
+            return "discarded"
+        if gate.has_pending_calls():
+            return "tools_pending"
+        if not gate.manifest_received:
+            return "awaiting_manifest"
+        return "releasing"
+    return lifecycle.status or "created"
 
 
 def _MSG_TYPE() -> str:
@@ -3904,6 +4069,23 @@ def _learning_context_hint(raw: object | None, limit: int = 2000) -> str:
     )
 
 
+_TUTOR_PACE_AND_FORMAT = (
+    "\n\nNO EMOJIS. Teach one small piece at a time, bit by bit, like a real "
+    "one-to-one conversation, NOT by dropping a full essay/text chunk: say a "
+    "little, check understanding, then continue; keep spoken turns short. Keep "
+    "clear text hierarchy; structure output with short lines/bullets; never "
+    "cram everything into one compact paragraph.\n\n"
+    "NEVER say you are going to write on the board without actually calling the "
+    "tool: do NOT say 'let me write on the board', 'I will add this', or 'let me "
+    "note that' unless you call board_write_on_board in the SAME response, and do "
+    "not repeat it. Writing on the board happens ONLY by calling board_write_on_board "
+    "(or a drawing tool); never claim a board write without the tool call. Keep "
+    "spoken narration separate from the actual tool call.\n\n"
+    "Do not re-write content already on the board; never repeat the lesson title or "
+    "key terms already written."
+)
+
+
 def _teacher_instructions(
     detail: Mapping[str, Any] | Any,
     *,
@@ -3935,7 +4117,7 @@ def _teacher_instructions(
     plan = detail.get("plan")
     concepts = plan.get("concepts", []) if isinstance(plan, Mapping) else []
     concept_list = ", ".join(str(c.get("title", "")) for c in concepts) if concepts else "the lesson concepts"
-    persona = LECTURER_PERSONA + student_name_line(student_display_name)
+    persona = LECTURER_PERSONA + student_name_line(student_display_name) + _TUTOR_PACE_AND_FORMAT
     # One shared pedagogy renderer for every instruction entry point. It reads
     # only the existing plan/teaching state; no second engine or state keys.
     pedagogy = (

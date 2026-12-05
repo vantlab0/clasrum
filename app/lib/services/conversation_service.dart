@@ -35,11 +35,17 @@ class Conversation {
     this.progress = 0.0,
     this.createdAt,
     this.lastActivityAt,
+    this.pinned = false,
+    this.public = false,
+    this.shareToken,
   });
 
   final String id;
   final ConversationMode conversationMode;
   final String title;
+  final bool pinned;
+  final bool public;
+  final String? shareToken;
   final String? courseId;
   final String? courseTitle;
   final String? topicId;
@@ -63,6 +69,9 @@ class Conversation {
         progress: (json['progress'] as num?)?.toDouble() ?? 0.0,
         createdAt: DateTime.tryParse(json['created_at']?.toString() ?? ''),
         lastActivityAt: DateTime.tryParse(json['last_activity_at']?.toString() ?? ''),
+        pinned: json['pinned'] == true,
+        public: json['public'] == true,
+        shareToken: json['share_token']?.toString(),
       );
 }
 
@@ -161,6 +170,47 @@ class ConversationService {
   Future<Map<String, dynamic>> getConversationState(String id) async =>
       _decode(await _get(config.apiUri('/conversations/$id/state')));
 
+  /// Rename title and/or pin a conversation.
+  Future<Conversation> updateConversation(
+    String id, {
+    String? title,
+    bool? pinned,
+    bool? public,
+  }) async {
+    final response = await _patch(
+      config.apiUri('/conversations/$id'),
+      <String, dynamic>{
+        if (title != null) 'title': title,
+        if (pinned != null) 'pinned': pinned,
+        if (public != null) 'public': public,
+      },
+    );
+    return Conversation.fromJson(_decode(response));
+  }
+
+  /// Fetch a publicly-shared, read-only chat (no authentication).
+  Future<Map<String, dynamic>> getSharedChat(String token) async {
+    final uri = config.apiUri('/conversations/shared/\$token');
+    final response = await _http.get(uri);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw ApiException.fromEnvelope(statusCode: response.statusCode, body: const {});
+    }
+    final d = jsonDecode(response.body);
+    return d is Map ? Map<String, dynamic>.from(d) : <String, dynamic>{};
+  }
+
+  /// Delete a conversation.
+  Future<void> deleteConversation(String id) async {
+    final uri = config.apiUri('/conversations/$id');
+    try {
+      final response = await _http.delete(uri, headers: _headers);
+      if (response.statusCode >= 200 && response.statusCode < 300) return;
+      Map<String, dynamic> body = const <String, dynamic>{};
+      try { final d = jsonDecode(response.body); if (d is Map) body = Map<String, dynamic>.from(d); } catch (_) {}
+      throw ApiException.fromEnvelope(statusCode: response.statusCode, body: body);
+    } on ApiException { rethrow; } catch (e) { throw ApiException.network(e); }
+  }
+
   Future<List<ChatMessage>> getMessages(String id) async {
     final body = _decode(await _get(config.apiUri('/conversations/$id/messages')));
     final messages = (body['messages'] as List?) ?? const [];
@@ -243,6 +293,14 @@ class ConversationService {
   Future<http.Response> _get(Uri uri) async {
     try {
       return await _http.get(uri, headers: _headers);
+    } catch (e) {
+      throw ApiException.network(e);
+    }
+  }
+
+  Future<http.Response> _patch(Uri uri, Map<String, dynamic> body) async {
+    try {
+      return await _http.patch(uri, headers: _headers, body: jsonEncode(body));
     } catch (e) {
       throw ApiException.network(e);
     }

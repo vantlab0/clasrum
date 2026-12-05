@@ -16,7 +16,7 @@ class AiContentSanitizer {
   static const Set<String> _allowedHtmlTags = <String>{
     'a', 'abbr', 'b', 'blockquote', 'br', 'code', 'del', 'div', 'em', 'figure',
     'figcaption', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'img', 'li',
-    'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'sup', 'table', 'tbody',
+    'ol', 'p', 'pre', 's', 'span', 'strong', 'sub', 'sup', 'table', 'tbody', 'font',
     'td', 'tfoot', 'th', 'thead', 'tr', 'u', 'ul', 'section', 'article',
   };
 
@@ -30,7 +30,7 @@ class AiContentSanitizer {
 
   /// Attributes allowed on rendered elements. No `on*`, no `style` injection.
   static const Set<String> _allowedHtmlAttrs = <String>{
-    'href', 'title', 'alt', 'src', 'colspan', 'rowspan', 'align', 'width', 'height',
+    'href', 'title', 'alt', 'src', 'colspan', 'rowspan', 'align', 'width', 'height', 'color', 'size',
   };
 
   static String sanitizeHtml(String input) {

@@ -42,6 +42,13 @@ def _strip_markdown_and_extract(raw: str) -> str:
     return _BARE_AMP_RE.sub("&amp;", text)
 
 
+def _svg_number(value: str | None) -> float | None:
+    if not value:
+        return None
+    m = re.match(r"\s*([0-9]+(?:\.[0-9]+)?)", value)
+    return float(m.group(1)) if m else None
+
+
 def _local_name(tag: str) -> str:
     return tag.rsplit("}", 1)[-1] if "}" in tag else tag
 
@@ -77,9 +84,14 @@ def sanitize_svg(candidate: str, *, max_bytes: int = MAX_SVG_BYTES) -> str:
             raise ValueError(f"svg contains forbidden element {name!r}")
         if name not in _ALLOWED_TAGS:
             raise ValueError(f"unsupported svg element {name!r}")
+        # Drop any literal namespace declarations: ElementTree re-emits the
+        # namespace itself, and a duplicate `xmlns` produces invalid XML that
+        # no SVG renderer can parse.
+        element.attrib.pop("xmlns", None)
         for key in list(element.attrib):
             local_key = _local_name(key)
             if local_key == "xmlns":
+                del element.attrib[key]
                 continue
             if local_key.startswith("on") or local_key in {"href", "src"}:
                 del element.attrib[key]
@@ -88,9 +100,25 @@ def sanitize_svg(candidate: str, *, max_bytes: int = MAX_SVG_BYTES) -> str:
             if ("url(" in value and "url(#" not in value) or "//" in value:
                 del element.attrib[key]
 
-    if "viewBox" not in root.attrib and "width" not in root.attrib:
-        root.attrib["viewBox"] = DEFAULT_VIEWBOX
-    root.attrib.setdefault("xmlns", SVG_NS)
+    if "viewBox" not in root.attrib:
+        # derive a viewBox from explicit width/height; else default. Then let the
+        # renderer scale it to fit its (full-screen-or-larger) box without cropping.
+        w = _svg_number(root.attrib.get("width"))
+        h = _svg_number(root.attrib.get("height"))
+        if w and h:
+            root.attrib["viewBox"] = f"0 0 {w} {h}"
+        else:
+            root.attrib["viewBox"] = DEFAULT_VIEWBOX
+    # scale to contain fully (no crop); let board size it big.
+    root.attrib["preserveAspectRatio"] = "xMidYMid meet"
+    root.attrib["width"] = "100%"
+    root.attrib["height"] = "100%"
+
+    # Ensure exactly one default SVG namespace on the root. ElementTree adds
+    # `xmlns` itself for namespaced roots; for a bare `<svg>` we namespaced it
+    # above. Never add a second literal `xmlns` attribute.
+    if _local_name(root.tag) == "svg" and not root.tag.startswith("{"):
+        root.tag = f"{{{SVG_NS}}}svg"
 
     serialized = ET.tostring(root, encoding="unicode", short_empty_elements=True).strip()
     # A large number of elements is a sign of a runaway generation; cap it.

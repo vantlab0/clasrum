@@ -90,15 +90,15 @@ class QwenRealtimeSession:
 
         self._reader_task = asyncio.create_task(self._read_loop())
 
-        # Official Alibaba Realtime manual mode: turn_detection must be null.
-        # The client commits audio and creates the response explicitly; no VAD
-        # may start a student turn. See omni-realtime-interaction-process docs.
+        # Turn detection: translate the configured value. Manual mode sends
+        # null; a VAD value (server_vad / semantic_vad / ...) enables server
+        # voice-activity detection + server turn detection.
         configured = str(getattr(settings, "qwen_turn_detection", "manual") or "manual")
-        turn_detection: dict[str, Any] | None = None  # manual mode, always
+        silence_ms = int(getattr(settings, "qwen_vad_silence_ms", 500) or 500)
+        turn_detection: dict[str, Any] | None = build_turn_detection(configured, silence_ms)
         logger.warning(
-            "manual turn detection configured (configured=%s, wire=null); "
-            "student turns require commit + response.create",
-            configured,
+            "turn detection configured (configured=%s, wire=%s)",
+            configured, turn_detection,
         )
         try:
             await self._send(
@@ -218,6 +218,10 @@ class QwenRealtimeSession:
     async def _send(self, payload: dict[str, Any]) -> None:
         if self._ws is None:
             raise RuntimeError("Qwen session not connected")
+        # Verbose, structured: log EVERY message sent to the realtime model.
+        # Raw audio bytes are replaced with their length; all other fields
+        # (incl. conversation items, tool outputs, instructions) are logged.
+        logger.info("qwen.send type=%s %s", payload.get("type"), _scrub_for_log(payload))
         await self._ws.send(json.dumps(payload))
 
     async def _read_loop(self) -> None:
@@ -225,11 +229,58 @@ class QwenRealtimeSession:
         try:
             async for message in self._ws:
                 event = json.loads(message)
+                # Verbose, structured: log EVERY event received from the model.
+                # Raw audio `delta` for audio frames is replaced with its length;
+                # argument/transcript `delta` fields are kept intact.
+                etype = event.get("type") if isinstance(event, dict) else None
+                if etype in {"response.audio.delta", "response.output_audio.delta"} and isinstance(event, dict):
+                    safe_event = {**event, "delta": _audio_len(event.get("delta"))}
+                else:
+                    safe_event = event
+                logger.info(
+                    "qwen.recv type=%s %s",
+                    etype if isinstance(event, dict) else type(event).__name__,
+                    _scrub_for_log(safe_event),
+                )
                 await self._queue.put(event)
         except Exception as exc:  # pragma: no cover - transport errors
             logger.warning("Qwen read loop ended: %s", exc)
         finally:
+            logger.info("qwen.recv stream_ended (read loop finished)")
             await self._queue.put(None)
+
+
+
+
+def _audio_len(value: Any) -> str:
+    return f"<audio b64 len={len(value) if isinstance(value, str) else 0}>"
+
+
+def _scrub_for_log(value: Any, _depth: int = 0) -> Any:
+    """Return a JSON-safe copy with raw audio base64 replaced by length.
+
+    Everything else (action details, conversation items, tool arguments,
+    tool outputs, transcripts, board payloads, ids, statuses) is preserved.
+    """
+    if _depth > 12:
+        return "<max-depth>"
+    if isinstance(value, dict):
+        out: dict[str, Any] = {}
+        for key, val in value.items():
+            if key in _AUDIO_BLOB_KEYS and isinstance(val, str):
+                out[key] = f"<audio b64 len={len(val)}>"
+            else:
+                out[key] = _scrub_for_log(val, _depth + 1)
+        return out
+    if isinstance(value, list):
+        return [_scrub_for_log(item, _depth + 1) for item in value]
+    if isinstance(value, (str, int, float, bool)) or value is None:
+        return value
+    return repr(value)
+
+
+# Keys whose values are raw base64 audio blobs (never logged verbatim).
+_AUDIO_BLOB_KEYS = frozenset({"audio", "audio_delta", "pcm", "audio_b64", "payload_b64"})
 
 
 __all__ = ["QwenRealtimeSession"]

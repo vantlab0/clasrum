@@ -143,3 +143,56 @@ async def test_svg_generation_publishes_event(monkeypatch):
     assert board.appended[0][2]["animate"] is False
     assert board.transients[0][0] == "drawing_requested"
     assert "relax" in board.transients[0][1]["message"].lower()
+
+
+def test_sanitize_svg_output_is_valid_xml_with_single_namespace():
+    import xml.etree.ElementTree as ET
+
+    out = sanitize_svg(GOOD_SVG)
+    # Output must re-parse cleanly and carry exactly one `xmlns`.
+    root = ET.fromstring(out)
+    assert root.tag.endswith("svg")
+    assert out.count("xmlns=") == 1
+    assert out.startswith("<svg") and out.endswith("</svg>")
+
+
+def test_sanitize_svg_namespaces_bare_svg_root():
+    import xml.etree.ElementTree as ET
+
+    out = sanitize_svg('<svg viewBox="0 0 800 500"><rect x="1" y="1" width="2" height="2"/></svg>')
+    assert out.count("xmlns=") == 1
+    ET.fromstring(out)  # must re-parse
+
+
+def test_svg_source_accepts_raw_svg_and_json_wrapper():
+    from app.board.intent_handler import _svg_source_from_model
+
+    raw = GOOD_SVG
+    assert _svg_source_from_model(raw) == raw
+    assert _svg_source_from_model(f"```svg\n{raw}\n```") == f"```svg\n{raw}\n```"
+    assert _svg_source_from_model({"svg": raw, "title": "x"}) == raw
+    import json
+
+    assert _svg_source_from_model(json.dumps({"svg": raw})) == raw
+    assert _svg_source_from_model({"title": "x"}) == ""
+    assert _svg_source_from_model(None) == ""
+
+
+def test_request_svg_illustration_context_is_optional():
+    from app.board.schemas import CreateSvgIllustrationArgs
+
+    args = CreateSvgIllustrationArgs.model_validate(
+        {"visual_brief": "A labelled cross-section of a cell"}
+    )
+    assert args.visual_brief == "A labelled cross-section of a cell"
+    assert args.context is None
+
+
+def test_create_board_visual_context_is_optional():
+    from app.board.schemas import CreateBoardVisualArgs
+
+    args = CreateBoardVisualArgs.model_validate({"instruction": "Draw the water cycle"})
+    assert args.instruction == "Draw the water cycle"
+    assert args.context is None
+    assert args.complexity == "detailed"
+    assert args.visual_type == "diagram"

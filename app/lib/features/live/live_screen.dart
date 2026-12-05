@@ -192,6 +192,10 @@ class _LiveScreenState extends State<LiveScreen>
       setState(() => _error = message);
     });
     _msgSub = widget.client.messages.listen(_handleMessage);
+    // Restore any previously saved board for this lesson/topic. The server
+    // persists board events + snapshots; explicitly request the snapshot so a
+    // session.ready emitted before this listener attached is not lost.
+    unawaited(widget.client.requestSnapshot());
   }
 
   @override
@@ -1121,7 +1125,9 @@ class _LiveScreenState extends State<LiveScreen>
 
   void _logMic(String event, {String? extra}) {
     // Diagnostic only: never logs audio or conversation content.
-    debugPrint('[mic] $event${extra != null ? ' ($extra)' : ''}');
+    // Structured playback-queue state appended for response-lifecycle tracing.
+    final playback = _audioPlayback.debugQueueState();
+    debugPrint('[mic] $event${extra != null ? ' ($extra)' : ''} [$playback]');
   }
 
   void _onPlaybackChanged() {

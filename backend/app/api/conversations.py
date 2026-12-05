@@ -16,6 +16,7 @@ from pydantic import Field
 
 from app.config import Settings, get_settings
 from app.contracts.dtos import WireModel
+from app.core import errors
 from app.core.deps import CurrentStudent, DbSession, require_lesson_owner
 from app.db.models import Lesson
 from app.db.constants import LessonStatus
@@ -72,7 +73,17 @@ class ConversationSummary(WireModel):
     progress: float = 0.0
     created_at: str | None = None
     last_activity_at: str | None = None
+    pinned: bool = False
+    public: bool = False
+    share_token: str | None = None
     # Fields are additive; no system prompt is ever exposed.
+
+
+class UpdateConversationRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+    title: str | None = Field(default=None, max_length=500)
+    pinned: bool | None = None
+    public: bool | None = None
 
 
 class ConversationListResponse(WireModel):
@@ -95,6 +106,9 @@ def _summary(lesson: Lesson) -> ConversationSummary:
         progress=float(lesson.progress or 0.0),
         created_at=lesson.created_at.isoformat() if lesson.created_at else None,
         last_activity_at=lesson.last_activity_at.isoformat() if lesson.last_activity_at else None,
+        pinned=bool((lesson.session_metadata or {}).get("pinned", False)),
+        public=bool((lesson.session_metadata or {}).get("shared_public", False)),
+        share_token=(lesson.session_metadata or {}).get("share_token"),
     )
 
 
@@ -136,6 +150,32 @@ async def list_conversations(
     return ConversationListResponse(
         items=[_summary(l) for l in items], total=total, limit=limit, offset=offset,
     )
+
+
+@router.get("/shared/{token}")
+async def get_shared_conversation(
+    token: str,
+    db: DbSession,
+) -> dict:
+    """Public read-only view of a shared chat (no authentication required)."""
+    from sqlalchemy import select
+    if not token or len(token) > 64:
+        raise errors.not_found("shared chat not found")
+    rows = (await db.execute(select(Lesson))).scalars().all()
+    match = None
+    for l in rows:
+        meta = l.session_metadata or {}
+        if meta.get("shared_public") and meta.get("share_token") == token:
+            match = l
+            break
+    if match is None:
+        raise errors.not_found("shared chat not found")
+    messages = await conversations_service.get_messages(db, match.id)
+    return {
+        "conversation": _summary(match).model_dump(),
+        "messages": messages,
+        "read_only": True,
+    }
 
 
 @router.get("/{conversation_id}", response_model=ConversationSummary)
@@ -259,3 +299,40 @@ def _ensure_active(lesson: Lesson) -> None:
             "conversation is closed; create a new conversation",
             details={"status": lesson.status},
         )
+
+
+@router.patch("/{conversation_id}", response_model=ConversationSummary)
+async def update_conversation(
+    conversation_id: str,
+    payload: UpdateConversationRequest,
+    student: CurrentStudent,
+    db: DbSession,
+) -> ConversationSummary:
+    """Rename title and/or pin a conversation (owned conversations only)."""
+    lesson = await require_lesson_owner(conversation_id, student, db)
+    if payload.title is not None:
+        clean = payload.title.strip()[:500]
+        lesson.topic_title = clean or lesson.topic_title or lesson.topic
+    meta = dict(lesson.session_metadata or {})
+    if payload.pinned is not None:
+        meta["pinned"] = bool(payload.pinned)
+    if payload.public is not None:
+        meta["shared_public"] = bool(payload.public)
+        if payload.public and not meta.get("share_token"):
+            import uuid
+            meta["share_token"] = uuid.uuid4().hex
+    lesson.session_metadata = meta
+    await db.flush()
+    return _summary(lesson)
+
+
+@router.delete("/{conversation_id}", status_code=204)
+async def delete_conversation(
+    conversation_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+) -> None:
+    """Delete a conversation (owned conversations only)."""
+    lesson = await require_lesson_owner(conversation_id, student, db)
+    await db.delete(lesson)
+    await db.flush()

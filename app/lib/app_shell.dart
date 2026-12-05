@@ -9,6 +9,7 @@ import 'core/storage.dart';
 import 'core/theme.dart';
 import 'core/widgets/premium_bottom_sheet.dart';
 import 'core/widgets/pwony_icons.dart';
+import 'core/widgets/translucent_popup.dart';
 import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
@@ -148,11 +149,19 @@ class _AppShellState extends State<AppShell> {
     ).then((_) { if (mounted) setState(() {}); });
   }
 
-  Future<void> _showFeatureMenu() {
-    return _showSheet(
+  Future<void> _showFeatureMenu() async {
+    // translucent popup modal menu (rounded, soft animation)
+    final value = await showTranslucentMenu<String>(
+      context: context,
       title: 'Explore',
-      builder: (_) => FeatureMenuSheet(onActionSelected: _onMenuActionSelected),
+      items: const <TranslucentMenuItem>[
+        TranslucentMenuItem(label: 'Flashcards', icon: Icons.style_outlined, value: 'Flashcards'),
+        TranslucentMenuItem(label: 'Discover Videos', icon: Icons.play_circle_outline, value: 'Discover Videos'),
+        TranslucentMenuItem(label: 'Test Yourself', icon: Icons.school_outlined, value: 'Test Yourself'),
+      ],
     );
+    if (value != null) _onMenuActionSelected(value);
+    if (mounted) setState(() {});
   }
 
   /// The menu sheet reports its selected action as a label; map it back to the
@@ -336,7 +345,7 @@ class _MonochromeLiquidGlassNavBarState
                                 color: isSelected
                                     ? AppColors.primary
                                     : AppColors.mediumGraphite,
-                                fontSize: isSelected ? 14 : 13,
+                                fontSize: isSelected ? 15 : 14,
                                 fontWeight: isSelected
                                     ? FontWeight.w600
                                 : FontWeight.w500,

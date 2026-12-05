@@ -159,6 +159,10 @@ class AiHtmlRenderer extends StatelessWidget {
           style: base.copyWith(color: AppColors.primary, decoration: safe ? TextDecoration.underline : null),
           recognizer: safe ? _LinkRecognizer(href) : null,
         );
+      case 'font':
+        final c = _parseColor(node.attributes['color']);
+        final sz = double.tryParse(node.attributes['size'] ?? '');
+        return TextSpan(children: children, style: base.copyWith(color: c ?? base.color, fontSize: sz ?? base.fontSize));
       case 'br': return const TextSpan(text: '\n');
       default: return TextSpan(children: children, style: base);
     }
@@ -175,4 +179,27 @@ class _LinkRecognizer extends TapGestureRecognizer {
       try { await launchUrl(uri, mode: LaunchMode.externalApplication); } catch (_) {}
     };
   }
+}
+
+
+Color? _parseColor(String? raw) {
+  if (raw == null) return null;
+  var v = raw.trim().toLowerCase();
+  if (v.isEmpty) return null;
+  const named = <String, int>{
+    'white': 0xFFFFFFFF, 'black': 0xFF000000, 'red': 0xFFFF0000, 'green': 0xFF008000,
+    'blue': 0xFF0000FF, 'yellow': 0xFFFFFF00, 'orange': 0xFFFFA500, 'purple': 0xFF800080,
+    'gray': 0xFF808080, 'grey': 0xFF808080, 'primary': 0xFF2B3E5C,
+  };
+  if (named.containsKey(v)) return Color(named[v]!);
+  if (v.startsWith('#')) {
+    var hex = v.substring(1);
+    if (hex.length == 3) { hex = hex.split('').map((c) => c + c).join(); }
+    if (hex.length == 6) { hex = 'ff' + hex; }
+    if (hex.length == 8) {
+      final n = int.tryParse(hex, radix: 16);
+      if (n != null) return Color(n);
+    }
+  }
+  return null;
 }

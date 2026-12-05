@@ -25,6 +25,7 @@ abstract final class AppColors {
   static const Color surface = Color(0xFF0B0B0B); // solid black glass base
   static const Color surfaceHigh = Color(0xFF151515); // raised black glass
   static const Color white = Color(0xFFFFFFFF); // primary text/icons
+  static const Color steel = Color(0xFF72849E); // steel blue-grey accent (= primaryMid)
   static const Color muted = Color(0xFFB8B8B8); // neutral secondary text
   static const Color border = Color(0xFF333333); // subtle glass edge
 

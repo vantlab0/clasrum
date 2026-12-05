@@ -1,6 +1,7 @@
 import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
+import '../../core/widgets/translucent_popup.dart';
 import 'package:http/http.dart' as http;
 
 import '../../core/config.dart';
@@ -341,24 +342,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Text(label,
                 style: const TextStyle(color: AppColors.muted, fontSize: 14)),
           ),
-          DropdownButtonHideUnderline(
-            child: DropdownButton<T>(
-              value: value,
-              dropdownColor: AppColors.surface,
-              icon: const PwonyIcon(PwonyIconKind.chevronDown,
-                  size: 16, color: AppColors.muted),
-              style: const TextStyle(
-                color: AppColors.white,
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
+          // translucent popup modal menu
+          GestureDetector(
+            onTap: () async {
+              final picked = await showTranslucentMenu<T>(
+                context: context,
+                maxWidth: 320,
+                items: items
+                    .map((e) => TranslucentMenuItem(
+                          label: labelOf(e),
+                          value: e,
+                          selected: e == value,
+                        ))
+                    .toList(),
+              );
+              if (picked != null) onChanged?.call(picked);
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.9),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: AppColors.primary.withValues(alpha: 0.08)),
               ),
-              items: items
-                  .map((e) => DropdownMenuItem<T>(
-                        value: e,
-                        child: Text(labelOf(e)),
-                      ))
-                  .toList(),
-              onChanged: onChanged,
+              child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
+                Text(labelOf(value), style: const TextStyle(color: AppColors.primary, fontSize: 14, fontWeight: FontWeight.w500)),
+                const SizedBox(width: 6),
+                const PwonyIcon(PwonyIconKind.chevronDown, size: 16, color: AppColors.muted),
+              ]),
             ),
           ),
         ],

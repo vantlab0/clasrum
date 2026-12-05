@@ -2,19 +2,37 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-const _bg = Color(0xFF000000);
-const _surface = Color(0xF22D2D2D);
-const _border = Color(0xFF3E3E3E);
-const _blue = Color(0xFF3366FF);
-const _white = Color(0xFFF3F4F6);
+import '../../../core/theme.dart';
+import '../../../core/widgets/translucent_popup.dart';
+
+// MiniGPT theme: Ice White canvas + Deep Slate Navy + steel blue-grey.
+const _iceWhite = Color(0xFFF4F6F9); // #F4F6F9
+const _navy = Color(0xFF2B3E5C); // #2B3E5C Deep Slate Navy
+const _kNavy = _navy;
+const _steel = Color(0xFF72849E); // #72849E steel blue-grey
+
+const _bg = _iceWhite;
+const _surface = Color(0xCCFFFFFF); // frosted white
+const _border = Color(0x142B3E5C); // rgba(43,62,92,0.08)
+const _blue = _navy; // navy accent
+const _white = Colors.white;
+
+// bottom floating input capsule
+const _kComposer = Color(0xF0F4F6F9); // rgba(244,246,249,0.94)
+
+// empty-state vertical gradient stops
+const _kGradientColors = <Color>[_iceWhite, _iceWhite, _steel, _navy];
+const _kGradientStops = <double>[0.0, 0.58, 0.82, 1.0];
 
 class MiniGptChatItem {
   final String id;
   final String title;
+  final bool pinned;
 
   const MiniGptChatItem({
     required this.id,
     required this.title,
+    this.pinned = false,
   });
 }
 
@@ -31,10 +49,26 @@ class MiniGptChrome extends StatefulWidget {
   final ValueChanged<String> onAttachment;
   final ValueChanged<String> onMenuAction;
 
+  /// called when realtime voice is successfully connected
+  final VoidCallback? onVoiceConnected;
+
+  /// reports live voice amplitude (0..1) so the waveform follows voice audio
+  final void Function(double)? onVoiceAmplitude;
+
+  // per-chat actions (three-dot menu)
+  final ValueChanged<String>? onRenameChat;
+  final ValueChanged<String>? onPinChat;
+  final ValueChanged<String>? onShareChat;
+  final ValueChanged<String>? onDeleteChat;
+
+  /// Whether any chat/message exists; switches conditional background.
+  final bool hasMessages;
+
   const MiniGptChrome({
     super.key,
     required this.child,
     required this.recentChats,
+    this.hasMessages = false,
     this.activeChatId,
     required this.onNewChat,
     required this.onSelectChat,
@@ -43,17 +77,27 @@ class MiniGptChrome extends StatefulWidget {
     required this.onDictation,
     required this.onAttachment,
     required this.onMenuAction,
+    this.onVoiceConnected,
+    this.onVoiceAmplitude,
+    this.onRenameChat,
+    this.onPinChat,
+    this.onShareChat,
+    this.onDeleteChat,
   });
 
   @override
-  State<MiniGptChrome> createState() => _MiniGptChromeState();
+  State<MiniGptChrome> createState() => MiniGptChromeState();
 }
 
-class _MiniGptChromeState extends State<MiniGptChrome> {
+class MiniGptChromeState extends State<MiniGptChrome> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
 
   bool _sidebarOpen = false;
+  bool _voiceActive = false;
+  // voice mode transitions through a 'connecting' phase then live wave
+  bool _voiceConnecting = false;
+  double _voiceAmplitude = 0.0;
 
   /// Anchors the attachment popup to the `+` (plus) composer button.
   final GlobalKey _attachKey = GlobalKey();
@@ -89,10 +133,34 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: _bg,
+      backgroundColor: _iceWhite,
       resizeToAvoidBottomInset: true,
       body: Stack(
         children: [
+          // conditional background: empty-state gradient -> solid Ice White
+          Positioned.fill(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 320),
+              switchInCurve: Curves.easeInOut,
+              switchOutCurve: Curves.easeInOut,
+              child: AnimatedContainer(
+                key: ValueKey<bool>(widget.hasMessages),
+                duration: const Duration(milliseconds: 320),
+                curve: Curves.easeInOut,
+                decoration: BoxDecoration(
+                  color: widget.hasMessages ? _iceWhite : null,
+                  gradient: widget.hasMessages
+                      ? null
+                      : const LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: _kGradientColors,
+                          stops: _kGradientStops,
+                        ),
+                ),
+              ),
+            ),
+          ),
           Positioned.fill(child: widget.child),
 
           // Floating header
@@ -157,24 +225,22 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
             setState(() => _sidebarOpen = true);
           },
         ),
-
         ClipRRect(
           borderRadius: BorderRadius.circular(40),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
             child: Container(
               height: 46,
               padding: const EdgeInsets.symmetric(horizontal: 6),
               decoration: BoxDecoration(
                 color: _surface,
-                border: Border.all(color: _border),
+                border: Border.all(color: _border, width: 1),
                 borderRadius: BorderRadius.circular(40),
-                boxShadow: const [
+                boxShadow: <BoxShadow>[
                   BoxShadow(
-                    color: Colors.black87,
-                    blurRadius: 24,
-                    offset: Offset(0, 6),
-                  ),
+                      color: _navy.withValues(alpha: 0.06),
+                      blurRadius: 12,
+                      offset: const Offset(0, 4)),
                 ],
               ),
               child: Row(
@@ -187,29 +253,38 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                     onTap: _newChat,
                   ),
 
-                  PopupMenuButton<String>(
-                    tooltip: 'More options',
-                    color: const Color(0xFF222222),
-                    icon: const Icon(
-                      Icons.more_vert,
-                      color: Colors.white,
-                      size: 21,
+                  // translucent popup modal menu (rounded, soft animation)
+                  Tooltip(
+                    message: 'More options',
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () async {
+                        final value = await showTranslucentMenu<String>(
+                          context: context,
+                          title: 'More options',
+                          items: const [
+                            TranslucentMenuItem(
+                                label: 'Profile',
+                                icon: Icons.person_outline,
+                                value: 'profile'),
+                            TranslucentMenuItem(
+                                label: 'Settings',
+                                icon: Icons.settings_outlined,
+                                value: 'settings'),
+                            TranslucentMenuItem(
+                                label: 'Logout',
+                                icon: Icons.logout,
+                                value: 'logout',
+                                destructive: true),
+                          ],
+                        );
+                        if (value != null) widget.onMenuAction(value);
+                      },
+                      child: const Padding(
+                        padding: EdgeInsets.all(7),
+                        child: Icon(Icons.more_vert, color: _navy, size: 21),
+                      ),
                     ),
-                    onSelected: widget.onMenuAction,
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(
-                        value: 'profile',
-                        child: Text('Profile'),
-                      ),
-                      PopupMenuItem(
-                        value: 'settings',
-                        child: Text('Settings'),
-                      ),
-                      PopupMenuItem(
-                        value: 'logout',
-                        child: Text('Logout'),
-                      ),
-                    ],
                   ),
                 ],
               ),
@@ -225,111 +300,111 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 300),
         curve: Curves.easeOut,
-        width: _focusNode.hasFocus ? 540 : 440,
+        // static (unfocused) width reduced ~15px; expands on click to original size
+        width: _focusNode.hasFocus ? 540 : 425,
         constraints: const BoxConstraints(maxWidth: 540),
         height: 50,
         child: ClipRRect(
           borderRadius: BorderRadius.circular(40),
           child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 180),
               decoration: BoxDecoration(
-                color: _surface,
+                // bright frosted Ice White pill
+                color: _kComposer,
                 borderRadius: BorderRadius.circular(40),
-                border: Border.all(
-                  color: _focusNode.hasFocus
-                      ? const Color(0xFF525252)
-                      : _border,
-                ),
-                boxShadow: const [
+                // inner highlight border
+                border: Border.all(color: const Color(0xD9FFFFFF), width: 1),
+                // elevated shadow
+                boxShadow: <BoxShadow>[
                   BoxShadow(
-                    color: Colors.black87,
-                    blurRadius: 30,
-                    offset: Offset(0, 8),
-                  ),
+                      color: _navy.withValues(alpha: 0.16),
+                      blurRadius: 24,
+                      offset: const Offset(0, 8)),
                 ],
               ),
-              child: Row(
-                children: [
-                  const SizedBox(width: 4),
-
-                  _composerButton(
-                    key: _attachKey,
-                    child: const Icon(
-                      Icons.add,
-                      color: _white,
-                      size: 23,
-                    ),
-                    onTap: _showAttachments,
-                  ),
-
-                  Expanded(
-                    child: TextField(
-                      controller: _controller,
-                      focusNode: _focusNode,
-                      style: const TextStyle(
-                        color: _white,
-                        fontSize: 15.5,
-                        fontWeight: FontWeight.w400,
-                        letterSpacing: -0.15,
-                      ),
-                      cursorColor: _blue,
-                      textInputAction: TextInputAction.send,
-                      onChanged: (_) => setState(() {}),
-                      onSubmitted: (_) => _send(),
-                      decoration: const InputDecoration(
-                        hintText: 'Reply to MiniGpt',
-                        hintStyle: TextStyle(
-                          color: Color(0xFF9E9E9E),
-                          fontSize: 15.5,
+              // live-wave transition (voice-only) keeps same capsule size
+              child: _voiceActive
+                  ? _LiveWaveform(
+                      connecting: _voiceConnecting,
+                      amplitude: _voiceAmplitude,
+                      onTap: _exitVoice)
+                  : Row(
+                      children: [
+                        const SizedBox(width: 4),
+                        _composerButton(
+                          key: _attachKey,
+                          child: const Icon(
+                            Icons.add,
+                            color: _navy,
+                            size: 23,
+                          ),
+                          onTap: _showAttachments,
                         ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        disabledBorder: InputBorder.none,
-                        // No secondary background / highlight inside typing area
-                        filled: false,
-                        fillColor: Colors.transparent,
-                        contentPadding: EdgeInsets.symmetric(horizontal: 8),
-                        isCollapsed: true,
-                      ),
+                        Expanded(
+                          child: TextField(
+                            controller: _controller,
+                            focusNode: _focusNode,
+                            style: const TextStyle(
+                              color: _navy,
+                              fontSize: 15.5,
+                              fontWeight: FontWeight.w400,
+                              letterSpacing: -0.15,
+                            ),
+                            cursorColor: _blue,
+                            textInputAction: TextInputAction.send,
+                            onChanged: (_) => setState(() {}),
+                            onSubmitted: (_) => _send(),
+                            decoration: const InputDecoration(
+                              hintText: 'Reply to MiniGpt',
+                              hintStyle: TextStyle(
+                                color: Color(0xFF72849E),
+                                fontSize: 15.5,
+                              ),
+                              border: InputBorder.none,
+                              enabledBorder: InputBorder.none,
+                              focusedBorder: InputBorder.none,
+                              disabledBorder: InputBorder.none,
+                              // No secondary background / highlight inside typing area
+                              filled: false,
+                              fillColor: Colors.transparent,
+                              contentPadding:
+                                  EdgeInsets.symmetric(horizontal: 8),
+                              isCollapsed: true,
+                            ),
+                          ),
+                        ),
+                        _composerButton(
+                          child: const Icon(
+                            Icons.mic_none,
+                            color: _navy,
+                            size: 21,
+                          ),
+                          onTap: _enterVoice,
+                        ),
+                        const SizedBox(width: 2),
+                        GestureDetector(
+                          onTap: _send,
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            decoration: BoxDecoration(
+                              color: _blue,
+                              borderRadius: BorderRadius.circular(40),
+                            ),
+                            alignment: Alignment.center,
+                            child: CustomPaint(
+                              size: const Size(20, 20),
+                              painter: _hasText
+                                  ? _SendPainter()
+                                  : _WaveformPainter(),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                      ],
                     ),
-                  ),
-
-                  _composerButton(
-                    child: const Icon(
-                      Icons.mic_none,
-                      color: _white,
-                      size: 21,
-                    ),
-                    onTap: widget.onDictation,
-                  ),
-
-                  const SizedBox(width: 2),
-
-                  GestureDetector(
-                    onTap: _send,
-                    child: Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: _blue,
-                        borderRadius: BorderRadius.circular(40),
-                      ),
-                      alignment: Alignment.center,
-                      child: CustomPaint(
-                        size: const Size(20, 20),
-                        painter: _hasText
-                            ? _SendPainter()
-                            : _WaveformPainter(),
-                      ),
-                    ),
-                  ),
-
-                  const SizedBox(width: 5),
-                ],
-              ),
             ),
           ),
         ),
@@ -337,9 +412,115 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
     );
   }
 
+  void _enterVoice() {
+    setState(() {
+      _voiceActive = true;
+      _voiceConnecting = true;
+    });
+    widget.onVoiceMode();
+  }
+
+  void _exitVoice() {
+    setState(() {
+      _voiceActive = false;
+      _voiceConnecting = false;
+    });
+  }
+
+  /// Called by parent when realtime voice successfully connects.
+  void onVoiceConnected() {
+    if (mounted) setState(() => _voiceConnecting = false);
+  }
+
+  /// Called by parent with live voice amplitude (0..1).
+  void onVoiceAmplitude(double value) {
+    if (mounted) setState(() => _voiceAmplitude = value.clamp(0.0, 1.0));
+  }
+
+  Future<void> _showChatActions(
+      BuildContext context, MiniGptChatItem chat) async {
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => _ChatActionsSheet(
+        chat: chat,
+        onRename: () {
+          Navigator.of(ctx).pop();
+          _showRenameDialog(context, chat);
+        },
+        onPin: () {
+          Navigator.of(ctx).pop();
+          widget.onPinChat?.call(chat.id);
+        },
+        onShare: () {
+          Navigator.of(ctx).pop();
+          widget.onShareChat?.call(chat.id);
+        },
+        onDelete: () {
+          Navigator.of(ctx).pop();
+          widget.onDeleteChat?.call(chat.id);
+        },
+      ),
+    );
+  }
+
+  Future<void> _showRenameDialog(
+      BuildContext context, MiniGptChatItem chat) async {
+    final controller = TextEditingController(text: chat.title);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: AppColors.primary,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text('Rename chat',
+            style: TextStyle(
+                color: Colors.white,
+                fontSize: 16,
+                fontWeight: FontWeight.w600)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          cursorColor: Colors.white,
+          decoration: InputDecoration(
+            hintText: 'Chat title',
+            hintStyle: const TextStyle(color: Color(0xFF9E9E9E)),
+            enabledBorder: const UnderlineInputBorder(
+                borderSide: BorderSide(color: Color(0x4DFFFFFF))),
+            focusedBorder: const UnderlineInputBorder(
+                borderSide: BorderSide(color: Colors.white)),
+          ),
+          onSubmitted: (_) {
+            final v = controller.text.trim();
+            if (v.isNotEmpty) widget.onRenameChat?.call(chat.id + '\u0000' + v);
+            Navigator.of(ctx).pop();
+          },
+        ),
+        actions: <Widget>[
+          TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel',
+                  style: TextStyle(color: Color(0xFFA3A3A3)))),
+          TextButton(
+            onPressed: () {
+              final v = controller.text.trim();
+              if (v.isNotEmpty)
+                widget.onRenameChat?.call(chat.id + '\u0000' + v);
+              Navigator.of(ctx).pop();
+            },
+            child: const Text('Save',
+                style: TextStyle(
+                    color: Colors.white, fontWeight: FontWeight.w600)),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+  }
+
   Widget _sidebar() {
     return Material(
-      color: const Color(0xFF171717),
+      // match app UI: Ice White canvas + navy, hairline border
+      color: _bg,
       child: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -359,7 +540,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                     },
                     icon: const Icon(
                       Icons.arrow_back,
-                      color: _white,
+                      color: _navy,
                     ),
                   ),
                   const SizedBox(width: 2),
@@ -374,7 +555,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                     child: const Text(
                       'M',
                       style: TextStyle(
-                        color: Colors.white,
+                        color: _navy,
                         fontWeight: FontWeight.w600,
                         fontSize: 14,
                       ),
@@ -384,15 +565,14 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   const Text(
                     'MiniGpt',
                     style: TextStyle(
-                      color: Colors.white,
+                      color: _navy,
                       fontSize: 16,
                       fontWeight: FontWeight.w500,
                     ),
                   ),
                   const Spacer(),
                   IconButton(
-                    onPressed: () =>
-                        setState(() => _sidebarOpen = false),
+                    onPressed: () => setState(() => _sidebarOpen = false),
                     icon: const Icon(
                       Icons.close,
                       color: Color(0xFFA1A1AA),
@@ -400,9 +580,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   ),
                 ],
               ),
-
               const SizedBox(height: 16),
-
               SizedBox(
                 width: double.infinity,
                 child: OutlinedButton.icon(
@@ -410,9 +588,9 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   icon: const Icon(Icons.edit_outlined, size: 18),
                   label: const Text('New chat'),
                   style: OutlinedButton.styleFrom(
-                    foregroundColor: Colors.white,
-                    backgroundColor: const Color(0xFF262626),
-                    side: const BorderSide(color: Color(0xFF363636)),
+                    foregroundColor: _navy,
+                    backgroundColor: Colors.white,
+                    side: const BorderSide(color: Color(0x142B3E5C)),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 13,
@@ -424,9 +602,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   ),
                 ),
               ),
-
               const SizedBox(height: 24),
-
               const Align(
                 alignment: Alignment.centerLeft,
                 child: Padding(
@@ -442,7 +618,6 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   ),
                 ),
               ),
-
               Expanded(
                 child: ListView.builder(
                   itemCount: widget.recentChats.length,
@@ -459,9 +634,11 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                           widget.onSelectChat(chat.id);
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 12,
+                          padding: const EdgeInsets.only(
+                            left: 12,
+                            top: 8,
+                            bottom: 8,
+                            right: 4,
                           ),
                           decoration: BoxDecoration(
                             color: active
@@ -469,16 +646,41 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                                 : Colors.transparent,
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Text(
-                            chat.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: active
-                                  ? const Color(0xFFE5E5E5)
-                                  : const Color(0xFFA3A3A3),
-                              fontSize: 13,
-                            ),
+                          child: Row(
+                            children: <Widget>[
+                              if (chat.pinned) ...[
+                                const Icon(Icons.push_pin,
+                                    size: 12, color: _navy),
+                                const SizedBox(width: 4),
+                              ],
+                              Expanded(
+                                child: Text(
+                                  chat.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: active
+                                        ? const Color(0xFFE5E5E5)
+                                        : const Color(0xFFA3A3A3),
+                                    fontSize: 13,
+                                  ),
+                                ),
+                              ),
+                              // three-dot menu
+                              SizedBox(
+                                width: 32,
+                                height: 32,
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () => _showChatActions(context, chat),
+                                  child: const Icon(
+                                    Icons.more_vert,
+                                    size: 18,
+                                    color: Color(0xFFA3A3A3),
+                                  ),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -486,9 +688,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                   },
                 ),
               ),
-
-              const Divider(color: Color(0xFF2A2A2A)),
-
+              const Divider(color: Color(0x142B3E5C)),
               Row(
                 children: [
                   Container(
@@ -496,13 +696,13 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
                     height: 32,
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
-                      color: const Color(0xFF2D2D2D),
+                      color: Colors.white,
                       border: Border.all(color: _border),
                       shape: BoxShape.circle,
                     ),
                     child: const Text(
                       'U',
-                      style: TextStyle(color: Colors.white, fontSize: 12),
+                      style: TextStyle(color: _navy, fontSize: 12),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -541,7 +741,7 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
       onTap: onTap,
       child: ClipOval(
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+          filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
           child: Container(
             width: size,
             height: size,
@@ -549,13 +749,12 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
             decoration: BoxDecoration(
               color: _surface,
               shape: BoxShape.circle,
-              border: Border.all(color: _border),
-              boxShadow: const [
+              border: Border.all(color: _border, width: 1),
+              boxShadow: <BoxShadow>[
                 BoxShadow(
-                  color: Colors.black87,
-                  blurRadius: 24,
-                  offset: Offset(0, 6),
-                ),
+                    color: _navy.withValues(alpha: 0.06),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4)),
               ],
             ),
             child: child,
@@ -604,7 +803,8 @@ class _MiniGptChromeState extends State<MiniGptChrome> {
         box != null ? box.localToGlobal(Offset.zero) : const Offset(16, 600);
 
     final double left = topLeft.dx.clamp(8.0, double.infinity);
-    final double bottom = (screenHeight - topLeft.dy + 10).clamp(8.0, double.infinity);
+    final double bottom =
+        (screenHeight - topLeft.dy + 10).clamp(8.0, double.infinity);
 
     showGeneralDialog<String>(
       context: context,
@@ -754,7 +954,7 @@ class _MenuPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final p = Paint()
-      ..color = Colors.white
+      ..color = _kNavy
       ..strokeWidth = 2.3
       ..strokeCap = StrokeCap.round;
 
@@ -780,7 +980,7 @@ class _NewChatPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final p = Paint()
-      ..color = Colors.white
+      ..color = _kNavy
       ..style = PaintingStyle.stroke
       ..strokeWidth = 1.8
       ..strokeCap = StrokeCap.round
@@ -865,4 +1065,196 @@ class _SendPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class _ChatActionsSheet extends StatelessWidget {
+  const _ChatActionsSheet({
+    required this.chat,
+    required this.onRename,
+    required this.onPin,
+    required this.onShare,
+    required this.onDelete,
+  });
+
+  final MiniGptChatItem chat;
+  final VoidCallback onRename;
+  final VoidCallback onPin;
+  final VoidCallback onShare;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 48, vertical: 24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 320),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(
+                  color: Colors.white.withValues(alpha: 0.85), width: 1),
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                    color: const Color(0xFF2B3E5C).withValues(alpha: 0.16),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8))
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 10),
+                  child: Text(
+                    chat.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Color(0xFF2B3E5C),
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const Divider(color: Color(0x142B3E5C), height: 1),
+                _action(
+                    icon: Icons.edit_outlined,
+                    label: 'Rename',
+                    onTap: onRename),
+                _action(
+                    icon:
+                        chat.pinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    label: chat.pinned ? 'Unpin chat' : 'Pin chat',
+                    onTap: onPin),
+                _action(
+                    icon: Icons.share_outlined,
+                    label: 'Share chat',
+                    onTap: onShare),
+                _action(
+                    icon: Icons.delete_outline,
+                    label: 'Delete chat',
+                    onTap: onDelete,
+                    destructive: true),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _action(
+      {required IconData icon,
+      required String label,
+      required VoidCallback onTap,
+      bool destructive = false}) {
+    final color = destructive ? Colors.redAccent : const Color(0xFF2B3E5C);
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+          child: Row(
+            children: <Widget>[
+              Icon(icon, size: 19, color: color),
+              const SizedBox(width: 12),
+              Text(label,
+                  style: TextStyle(
+                      color: color, fontSize: 15, fontWeight: FontWeight.w500)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Full-size live waveform shown when voice mode is active (voice-only).
+class _LiveWaveform extends StatefulWidget {
+  const _LiveWaveform(
+      {this.onTap, this.connecting = false, this.amplitude = 0.0});
+  final VoidCallback? onTap;
+  final bool connecting;
+  final double amplitude;
+
+  @override
+  State<_LiveWaveform> createState() => _LiveWaveformState();
+}
+
+class _LiveWaveformState extends State<_LiveWaveform>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 900))
+    ..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: widget.onTap,
+      child: widget.connecting
+          ? const Center(
+              child:
+                  Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              SizedBox(
+                  width: 14,
+                  height: 14,
+                  child:
+                      CircularProgressIndicator(strokeWidth: 2, color: _navy)),
+              SizedBox(width: 10),
+              Text('Connecting to Mingbai',
+                  style: TextStyle(
+                      color: _navy, fontSize: 14, fontWeight: FontWeight.w500))
+            ]))
+          : Center(
+              child: AnimatedBuilder(
+                animation: _c,
+                builder: (_, __) => SizedBox(
+                  height: 32,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: List.generate(28, (i) {
+                      final phase = (_c.value * 6.283185307179586 + i * 0.5);
+                      final h = (8 + 14 * (0.5 + 0.5 * _sinApprox(phase)))
+                          .clamp(4.0, 28.0);
+                      return Container(
+                        width: 3,
+                        height: h,
+                        margin: const EdgeInsets.symmetric(horizontal: 1.5),
+                        decoration: BoxDecoration(
+                            color: _navy,
+                            borderRadius: BorderRadius.circular(2)),
+                      );
+                    }),
+                  ),
+                ),
+              ),
+            ),
+    );
+  }
+
+  double _sinApprox(double x) {
+    const twoPi = 6.283185307179586;
+    x = x % twoPi;
+    if (x < 0) x += twoPi;
+    if (x > 3.141592653589793) return -_sinApprox(x - 3.141592653589793);
+    final x3 = x * x * x;
+    final x5 = x3 * x * x;
+    final x7 = x5 * x * x;
+    return x - x3 / 6 + x5 / 120 - x7 / 5040;
+  }
 }

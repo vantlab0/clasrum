@@ -6,6 +6,7 @@ import 'core/supabase_bootstrap.dart';
 import 'core/theme.dart';
 import 'core/widgets/pwony_icons.dart';
 import 'features/auth/auth_gate.dart';
+import 'features/mingpt/shared_chat_screen.dart';
 import 'services/auth_service.dart';
 import 'services/profile_service.dart';
 
@@ -59,6 +60,20 @@ class PwonyApp extends StatelessWidget {
         home: initError != null
             ? _ConfigurationErrorScreen(message: initError)
             : AuthGate(config: config, storage: storage),
+        // Public shared-chat route: read-only, no authentication.
+        onGenerateRoute: (settings) {
+          final uri = Uri.parse(settings.name ?? '');
+          final segs = uri.pathSegments;
+          // /shared/<token> (also matches under /clasrum/ base href)
+          final sharedIdx = segs.indexOf('shared');
+          if (sharedIdx != -1 && sharedIdx + 1 < segs.length && segs[sharedIdx + 1].isNotEmpty) {
+            return MaterialPageRoute<void>(
+              builder: (_) => SharedChatScreen(config: config, token: segs[sharedIdx + 1]),
+              settings: settings,
+            );
+          }
+          return null;
+        },
       ),
     );
   }

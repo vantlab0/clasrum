@@ -58,7 +58,7 @@ void main() {
 
     await tester.tap(find.byIcon(Icons.mic_none));
     await tester.pump();
-    expect(dictation, 1);
+    expect(voice, 1); // voice button triggers realtime voice mode
   });
 
   testWidgets('sidebar lists recent chats + new chat + menu', (tester) async {

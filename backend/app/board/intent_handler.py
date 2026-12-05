@@ -380,6 +380,38 @@ def _extract_json(text: str) -> dict[str, Any]:
     return payload
 
 
+_SVG_SOURCE_KEYS = ("svg", "svg_tags", "svg_document", "diagram", "content")
+
+
+def _svg_source_from_model(raw: Any) -> str:
+    """Pull the SVG document out of a text-model response.
+
+    Accepts a raw ``<svg>...</svg>`` document, a markdown-fenced document, or
+    (for robustness) a JSON wrapper such as ``{"svg": "..."}``. The actual
+    validity check happens in :func:`sanitize_svg`.
+    """
+    if raw is None:
+        return ""
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("{"):
+            try:
+                obj = json.loads(text)
+            except ValueError:
+                return text
+            if isinstance(obj, Mapping):
+                return _svg_source_from_model(obj)
+            return text
+        return text
+    if isinstance(raw, Mapping):
+        for key in _SVG_SOURCE_KEYS:
+            value = raw.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        return ""
+    return str(raw)
+
+
 async def call_board_director(context: IntentContext) -> dict[str, Any]:
     """Call Qwen3.7-Flash (OpenAI-compatible) and return the raw plan dict.
 
@@ -543,10 +575,11 @@ _SVG_SYSTEM_PROMPT = (
     "perspective and relationships described in the brief. Make it feel like a "
     "realistic educational plate: organic curves, cross-section detail, "
     "shading, texture hints and accurate anatomy where relevant.\n"
-    "Output STRICT JSON only (no markdown fences, no commentary) with exactly "
-    "one key: \"svg\" (a string containing one COMPLETE SVG document). Do not "
-    "write board text, keywords or explanations: the realtime teacher writes "
-    "key terms itself while speaking.\n"
+    "Output ONLY ONE complete SVG document and NOTHING else: no markdown "
+    "fences, no commentary, no JSON wrapper, no extra keys. The response must "
+    "begin with <svg and end with </svg>. Do not write board text, keywords "
+    "or explanations: the realtime teacher writes key terms itself while "
+    "speaking.\n"
     "SVG rules: the document must begin with <svg and end with </svg>; use "
     "xmlns=\"http://www.w3.org/2000/svg\" and viewBox=\"0 0 800 500\"; all "
     "attributes use double quotes; escape bare ampersands as &amp;. Allowed "
@@ -569,14 +602,19 @@ _SVG_SYSTEM_PROMPT = (
     "truncation while staying detailed and readable on a phone.\n"
     "If you are given validation_feedback, it means your previous SVG was "
     "rejected. Correct exactly those errors and return a new, complete, valid "
-    "SVG document; do not explain the correction."
+    "SVG document; do not explain the correction. Return only the SVG tags."
 )
 
 
 async def call_svg_director(
     context: IntentContext, brief: str, *, feedback: str = ""
-) -> dict[str, Any]:
-    """Ask the text model for one sanitized-ready SVG document."""
+) -> str:
+    """Straight, direct request to the text model for one SVG document.
+
+    No extra gating, no JSON wrapper requirement, no teaching flow control:
+    a single chat-completions call whose answer is the raw model output. The
+    caller validates/sanitizes the returned SVG and puts it on the board.
+    """
     settings = get_settings()
     api_key = settings.effective_board_director_api_key
     if not api_key:
@@ -615,9 +653,6 @@ async def call_svg_director(
             {"role": "system", "content": _SVG_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ],
-        "response_format": {"type": "json_object"},
-        "enable_thinking": False,
-        "max_tokens": 4000,
     }
     timeout = min(float(settings.board_director_timeout_seconds), MODEL_TIMEOUT_SECONDS)
     url = settings.board_director_base_url.rstrip("/") + "/chat/completions"
@@ -638,16 +673,15 @@ async def call_svg_director(
         response.raise_for_status()
         data = response.json()
         content = data["choices"][0]["message"]["content"]
-        payload = _extract_json(content if isinstance(content, str) else json.dumps(content))
     except IntentHandlingError:
         raise
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
         raise IntentHandlingError(
             f"Illustration model request failed: {exc}", code="qwen_unavailable", retryable=True
         ) from exc
-    if not isinstance(payload, dict):
-        raise IntentHandlingError("Illustration model returned invalid JSON", retryable=True)
-    return payload
+    if not isinstance(content, str):
+        content = json.dumps(content, ensure_ascii=False)
+    return content
 
 
 
@@ -1596,8 +1630,8 @@ class BoardIntentHandler:
         for attempt in range(MAX_VALIDATION_RETRIES + 1):
             try:
                 raw = await call_svg_director(context, context.intent, feedback=feedback)
-                svg = sanitize_svg(raw.get("svg") if isinstance(raw, dict) else "")
-                if isinstance(raw, dict) and isinstance(raw.get("title"), str):
+                svg = sanitize_svg(_svg_source_from_model(raw))
+                if isinstance(raw, Mapping) and isinstance(raw.get("title"), str):
                     title = raw["title"].strip()[:200] or title
                 break
             except (IntentHandlingError, ValueError) as exc:

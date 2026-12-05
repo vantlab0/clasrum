@@ -533,6 +533,8 @@ class RealtimeClient extends ChangeNotifier {
             return false;
           }
         }
+        _debug('audio.done response_id=$rid -> clear active_response '
+            '(was=$_activeResponseId)');
         _activeResponseId = null;
         return true;
       case RealtimeMessageType.audioTruncated:

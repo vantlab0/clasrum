@@ -90,4 +90,34 @@ void main() {
       reason: 'gap between chunks must not start/drain the tutor again',
     );
   });
+
+test('consecutive responses are appended, not dropped or replaced', () async {
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    await c.pause(); // keep frames queued for assertion
+    final pcm = base64Encode(Uint8List(4));
+    // response 1
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r1', sequence: 0);
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r1', sequence: 1);
+    c.markDone(responseId: 'r1');
+    // response 2 arrives consecutively on the same shared queue
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r2', sequence: 0);
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r2', sequence: 1);
+    c.markDone(responseId: 'r2');
+    // no audio discarded or replaced; per-response sequence spaces preserved
+    expect(c.debugBufferedCount, 4);
+    expect(c.activeResponseId, 'r2');
+    expect(c.debugQueueState(), contains('queue=4'));
+  });
+
+  test('stale audio.done for an older response does not clear active response', () async {
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    await c.pause();
+    final pcm = base64Encode(Uint8List(4));
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r2', sequence: 0);
+    // stale done for older response r1 must be ignored
+    c.markDone(responseId: 'r1');
+    expect(c.activeResponseId, 'r2');
+  });
 }

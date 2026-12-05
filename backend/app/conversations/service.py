@@ -9,6 +9,8 @@ here starts a second graph engine.
 """
 from __future__ import annotations
 
+import asyncio
+
 import logging
 from typing import Any
 
@@ -184,6 +186,8 @@ async def list_conversations(
     # MiniGPT conversation listing only shows MiniGPT-owned conversations;
     # live-tutor lessons (separate architecture) are not mixed in.
     mini = [l for l in rows if (l.session_metadata or {}).get("conversation_kind") == "mini_gpt"]
+    # pinned chats first, then by recent activity
+    mini.sort(key=lambda l: bool((l.session_metadata or {}).get("pinned", False)), reverse=True)
     total = len(mini)
     return mini[offset:offset + limit], total
 
@@ -300,6 +304,55 @@ async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[s
         logger.warning("failed to apply assessment to graph", exc_info=True)
 
 
+
+
+_DEFAULT_TITLES = {"", "General chat", "Topic learning", "Conversation", "New chat"}
+
+
+def _auto_title(content: str, max_len: int = 60) -> str:
+    text = " ".join((content or "").split())
+    if len(text) <= max_len:
+        return text
+    return text[:max_len].rsplit(" ", 1)[0].rstrip() + "…"
+
+
+async def _maybe_auto_title(db: AsyncSession, lesson: Lesson, content: str, reply: str, settings: Settings) -> None:
+    """AI-generate a chat title in the background after the first AI response."""
+    current = (lesson.topic_title or lesson.topic or "").strip()
+    if current not in _DEFAULT_TITLES:
+        return  # already has a real/custom title
+    history = await _history_for_model(db, lesson.id)
+    tutor_turns = sum(1 for m in history if m.get("role") == "assistant" and m.get("content").strip())
+    if tutor_turns > 1:
+        return  # only after the first AI response
+    title = await _generate_ai_title(settings, content, reply)
+    if title:
+        lesson.topic_title = title
+        await db.flush()
+
+
+async def _generate_ai_title(settings: Settings, content: str, reply: str) -> str:
+    """Ask the model for a concise title; fall back to a truncated snippet."""
+    snippet = _auto_title(reply or content)
+    try:
+        raw = await generate_reply(
+            settings=settings,
+            system_prompt=(
+                "Generate a very short chat title (max 6 words, no quotes, no emojis, "
+                "no trailing punctuation). Output ONLY the title."
+            ),
+            history=[],
+            user_message=(("User: " + content + "\nAI: " + reply)[:2000] or snippet),
+            attachments=None,
+        )
+        title = " ".join((raw or "").split()).strip().strip('"\'').rstrip(".!?:;")[:60]
+        if title:
+            return title
+    except Exception:  # noqa: BLE001 - title is best-effort
+        pass
+    return snippet
+
+
 async def send_message(
     db: AsyncSession,
     student: User,
@@ -331,6 +384,8 @@ async def send_message(
 
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
+    # background auto-title after first AI response
+    asyncio.create_task(_maybe_auto_title(db, lesson, content, clean_reply, settings))
 
     lesson.last_activity_at = _utcnow()
     await db.flush()
@@ -404,6 +459,8 @@ async def stream_message(
     clean_reply, assessment = strip_assessment_block(full)
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
+    # background auto-title after first AI response
+    asyncio.create_task(_maybe_auto_title(db, lesson, content, clean_reply, settings))
     lesson.last_activity_at = _utcnow()
     await db.flush()
 

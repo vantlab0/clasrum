@@ -33,6 +33,15 @@ from app.realtime.router import configure_hub, router as realtime_router
 
 logger = logging.getLogger(__name__)
 
+# Verbose logging: ensure detailed INFO-level events (incl. the complete
+# realtime model send/receive stream + tool actions) are emitted.
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
+logging.getLogger("app").setLevel(logging.INFO)
+logging.getLogger("app.realtime").setLevel(logging.INFO)
+
 _STATUS_TO_CODE: dict[int, str] = {
     400: ErrorCode.INVALID_ARGUMENTS,
     401: ErrorCode.UNAUTHORIZED,
