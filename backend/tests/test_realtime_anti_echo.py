@@ -1,8 +1,8 @@
 """Requirement 4: tutor self-listening / self-interruption hardening.
 
-Verifies existing protections are preserved + strengthened: no tutor audio is
-transmitted as student speech, mic stays gated while tutor speaks, and a new
-tutor response clears any open answer-turn transmission.
+Verifies Avelut-equivalent protections: no tutor audio is transmitted as student
+speech, mic stays gated while tutor speaks, a new tutor response clears any open
+answer-turn transmission, and append is refused while tutor_response_active.
 """
 from __future__ import annotations
 
@@ -35,7 +35,6 @@ async def test_audio_frames_dropped_when_not_unlocked() -> None:
     socket.mic_unlocked = False
     socket.audio_turn_active = False
     hub = LessonRealtimeHub()
-    # Feed a binary frame then end stream; hub must not forward to Qwen.
     class _Ws(FakeWs):
         def __init__(self):
             super().__init__()
@@ -58,6 +57,55 @@ async def test_audio_frames_dropped_when_not_unlocked() -> None:
 
 
 @pytest.mark.asyncio
+async def test_audio_frames_dropped_while_tutor_response_active() -> None:
+    """Avelut policy: even an unlocked answer turn must not append during tutor speech."""
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.mic_unlocked = True
+    socket.audio_turn_active = True
+    socket.tutor_response_active = True
+    socket.active_response_id = "tutor-resp-1"
+    hub = LessonRealtimeHub()
+    assert hub._student_audio_forward_allowed(socket) is False
+
+    class _Ws(FakeWs):
+        def __init__(self):
+            super().__init__()
+            self._msgs = [{"type": "websocket.receive", "bytes": b"\x00\x01" * 100}]
+        async def receive(self):
+            if self._msgs:
+                return self._msgs.pop(0)
+            raise asyncio.CancelledError()
+    socket.websocket = _Ws()  # type: ignore[assignment]
+    forwarded: list[str] = []
+    async def capture(b64): forwarded.append(b64)
+    qwen.append_audio = capture  # type: ignore[assignment]
+    try:
+        await hub._client_loop(socket, "lesson-1")
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        pass
+    assert forwarded == [], "no audio forwarded while tutor_response_active"
+
+
+def test_student_audio_forward_allowed_only_for_open_answer_without_tutor() -> None:
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    hub = LessonRealtimeHub()
+    socket.mic_unlocked = True
+    socket.audio_turn_active = True
+    socket.tutor_response_active = False
+    socket.active_response_id = None
+    assert hub._student_audio_forward_allowed(socket) is True
+    socket.tutor_response_active = True
+    assert hub._student_audio_forward_allowed(socket) is False
+    socket.tutor_response_active = False
+    socket.active_response_id = "r1"
+    assert hub._student_audio_forward_allowed(socket) is False
+
+
+@pytest.mark.asyncio
 async def test_new_tutor_response_clears_answer_transmission() -> None:
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -67,10 +115,11 @@ async def test_new_tutor_response_clears_answer_transmission() -> None:
     task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
     qwen.queue.put_nowait(_created("tutor1"))
     for _ in range(50):
-        if socket.audio_turn_active is False:
+        if socket.audio_turn_active is False and socket.tutor_response_active is True:
             break
         await asyncio.sleep(0.01)
     assert socket.audio_turn_active is False, "tutor response stops forwarding mic frames"
+    assert socket.tutor_response_active is True, "tutor response marked active"
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
@@ -95,3 +144,5 @@ def test_user_speech_started_is_telemetry_only() -> None:
     import inspect
     src = inspect.getsource(hub_module)
     assert "MSG_USER_SPEECH_STARTED" in src
+    assert "_student_audio_forward_allowed" in src
+    assert "tutor_response_active" in src

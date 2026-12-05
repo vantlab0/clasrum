@@ -341,6 +341,9 @@ class LessonSocket:
     mic_unlocked: bool = False
     mic_request_id: str | None = None
     audio_turn_active: bool = False
+    # Avelut-style: while a tutor response is active, never append mic audio to
+    # Qwen. Echo from speaker playback must not become a student turn.
+    tutor_response_active: bool = False
     # Manual-turn lifecycle: one Qwen commit acknowledgement authorises exactly
     # one response.create for that student turn.
     student_turn_counter: int = 0
@@ -1112,6 +1115,7 @@ class LessonRealtimeHub:
 
                 if etype in {"response.cancelled", "response.cancel"}:
                     socket.active_response_id = None
+                    socket.tutor_response_active = False
                     continue
 
                 if etype in {
@@ -1232,6 +1236,45 @@ class LessonRealtimeHub:
                     )
         except Exception:  # pragma: no cover - note capture must not kill the session
             logger.warning("voice note capture failed conversation=%s", conversation_id, exc_info=True)
+
+    @staticmethod
+    def _student_audio_forward_allowed(socket: LessonSocket) -> bool:
+        """Avelut-equivalent hard gate: mic audio reaches Qwen only for an open
+        student answer turn while the tutor is *not* producing a response.
+
+        Manual mode still requires ``mic_unlocked`` + ``audio_turn_active``.
+        ``tutor_response_active`` blocks speaker-echo from being appended while
+        the model is speaking or tooling mid-response.
+        """
+        if socket.voice_mode:
+            # MinGPT continuous voice is handled by a separate loop.
+            return True
+        if not socket.mic_unlocked or not socket.audio_turn_active:
+            return False
+        if socket.tutor_response_active:
+            return False
+        if socket.active_response_id:
+            return False
+        return True
+
+    async def _drop_uncommitted_student_audio(
+        self, socket: LessonSocket, *, reason: str
+    ) -> None:
+        """Stop forwarding and clear any Qwen input buffer from a half-open turn."""
+        socket.audio_turn_active = False
+        socket.audio_appended_chunks = 0
+        try:
+            if socket.qwen is not None:
+                clear_audio = getattr(socket.qwen, "clear_audio", None)
+                if clear_audio is not None:
+                    await clear_audio()
+        except Exception:  # pragma: no cover - transport best effort
+            logger.debug(
+                "qwen clear_audio failed lesson=%s reason=%s",
+                socket.lesson_id,
+                reason,
+                exc_info=True,
+            )
 
     async def _lock_answer_mic(self, socket: LessonSocket, *, reason: str) -> None:
         """End an answer window and tell the client to close its microphone."""
@@ -1399,9 +1442,10 @@ class LessonRealtimeHub:
                 text = message.get("text")
                 bytes_data = message.get("bytes")
                 if bytes_data is not None:
-                    # Manual turns only: never forward mic audio before the
-                    # tutor has explicitly unlocked it for an answer.
-                    if not socket.mic_unlocked or not socket.audio_turn_active:
+                    # Manual turns only + Avelut-style tutor-active block:
+                    # never forward mic audio while locked, idle, or while the
+                    # tutor response is still running (prevents self-echo turns).
+                    if not self._student_audio_forward_allowed(socket):
                         continue
                     # Raw PCM16 mono 16 kHz -> Qwen input_audio_buffer.append.
                     import base64
@@ -1459,6 +1503,14 @@ class LessonRealtimeHub:
             request_id = str(envelope.get("request_id") or "")
             if reason != "answer" or not socket.mic_unlocked:
                 logger.debug("ignored locked audio.start lesson=%s", lesson_id)
+                return
+            if socket.tutor_response_active or socket.active_response_id:
+                # Avelut: do not open a student mic path over an active tutor turn.
+                logger.debug(
+                    "ignored audio.start during tutor response lesson=%s active=%s",
+                    lesson_id,
+                    socket.active_response_id,
+                )
                 return
             if (
                 socket.mic_request_id
@@ -1706,10 +1758,13 @@ class LessonRealtimeHub:
                         socket, reason="response_created", response_id=response_id
                     )
                     socket.active_response_id = response_id or socket.active_response_id
-                    # New tutor response starts: stop forwarding mic frames
-                    # (capture suspended) so tutor audio can't be transmitted
-                    # back to Qwen; pending answer-turn audio is dropped.
-                    socket.audio_turn_active = False
+                    # New tutor response starts (Avelut policy): mark tutor active,
+                    # stop forwarding mic frames, and clear any uncommitted student
+                    # buffer so speaker echo cannot be committed as a student turn.
+                    socket.tutor_response_active = True
+                    await self._drop_uncommitted_student_audio(
+                        socket, reason="tutor_response_started"
+                    )
                     if response_id:
                         socket.response_lifecycles[response_id] = ResponseLifecycle(response_id=response_id, created_at=time.monotonic(), status="created")
                         gate = self._response_gate(socket, response_id)
@@ -1793,6 +1848,9 @@ class LessonRealtimeHub:
                     await self._cancel_buffered_audio(
                         socket, response_id=cancel_id or None, reason="response_cancelled"
                     )
+                    if not cancel_id or cancel_id == socket.active_response_id:
+                        socket.active_response_id = None
+                        socket.tutor_response_active = False
                     continue
 
                 if etype in {
@@ -1885,6 +1943,10 @@ class LessonRealtimeHub:
                     response = event.get("response") if isinstance(event.get("response"), dict) else {}
                     response_id = str(response.get("id") or event.get("response_id") or socket.active_response_id or "")
                     status = str(response.get("status") or "")
+                    # Tutor turn finished (or cancelled): mic may open again only
+                    # via an explicit unlock; forwarding stays gated by PTT flags.
+                    if not response_id or response_id == socket.active_response_id:
+                        socket.tutor_response_active = False
                     gate = self._response_gate(socket, response_id)
                     logger.warning(
                         "qwen response.done received lesson=%s response_id=%s status=%s manifest_calls=%s",

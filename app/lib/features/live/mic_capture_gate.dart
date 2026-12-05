@@ -1,18 +1,31 @@
-/// Pure anti-self-listening gate for microphone capture (requirement 4).
+/// Pure anti-self-listening gate for microphone capture (Avelut policy port).
 ///
-/// Encapsulates the rules that keep tutor speech out of the student mic path:
-/// while the tutor is speaking, capture is suspended, or the post-playback
-/// echo-decay transition is in progress, no frames are forwarded to Qwen.
-/// Genuine student speech requires sustained duration + confidence, never a
-/// single loud amplitude spike.
+/// Keeps tutor speech out of the student mic path:
+/// - while the tutor is speaking / capture suspended / echo-decay: no frames
+/// - near-noise-floor peaks during tutor output are treated as speaker echo
+/// - genuine student speech needs sustained windows + confidence, never a
+///   single loud amplitude spike
 class MicCaptureGate {
   MicCaptureGate({
     this.minSpeechWindows = 3,
     this.echoDecay = const Duration(milliseconds: 300),
+    /// Avelut: ignore as speaker echo when peak is near the noise floor.
+    this.echoIgnorePeak = 0.08,
+    /// Avelut: peak at/above this is always accepted as real student speech.
+    this.realSpeechPeak = 0.12,
+    this.peakWindow = const Duration(milliseconds: 300),
   });
 
   final int minSpeechWindows;
   Duration echoDecay;
+
+  /// Peak level (0..1) below which energy during tutor playback is echo.
+  final double echoIgnorePeak;
+
+  /// Peak level (0..1) at/above which barge-in is treated as real speech.
+  final double realSpeechPeak;
+
+  final Duration peakWindow;
 
   bool micUnlocked = false;
   bool captureSuspended = false;
@@ -22,6 +35,35 @@ class MicCaptureGate {
   int consecutiveSpeechWindows = 0;
   bool speechDetected = false;
 
+  final List<({double peak, DateTime t})> _peakWindow =
+      <({double peak, DateTime t})>[];
+
+  /// Rolling peak mic level over [peakWindow] (0..1).
+  double get peakLevel {
+    if (_peakWindow.isEmpty) return 0.0;
+    var max = 0.0;
+    for (final e in _peakWindow) {
+      if (e.peak > max) max = e.peak;
+    }
+    return max;
+  }
+
+  /// Record one normalised peak sample (0..1) for the echo window.
+  void registerPeakLevel(double peak, DateTime now) {
+    final p = peak.clamp(0.0, 1.0);
+    _peakWindow.add((peak: p, t: now));
+    final cutoff = now.subtract(peakWindow);
+    _peakWindow.removeWhere((e) => e.t.isBefore(cutoff));
+  }
+
+  /// Avelut echo classification: soft energy while tutor is active is echo.
+  bool isLikelySpeakerEcho(DateTime now) {
+    if (!tutorPlaying && !captureSuspended) return false;
+    final peak = peakLevel;
+    if (peak >= realSpeechPeak) return false;
+    return peak < echoIgnorePeak;
+  }
+
   /// Whether a raw mic frame may be transmitted right now.
   bool shouldForwardFrame(DateTime now) {
     if (!micUnlocked) return false;
@@ -29,6 +71,8 @@ class MicCaptureGate {
     if (tutorPlaying) return false;
     final resume = resumeAt;
     if (resume != null && now.isBefore(resume)) return false;
+    // Near-floor residual after tutor audio still counts as echo.
+    if (isLikelySpeakerEcho(now)) return false;
     return true;
   }
 
@@ -37,8 +81,19 @@ class MicCaptureGate {
       micUnlocked && !captureSuspended && !tutorPlaying;
 
   /// Records one amplitude window; returns true once genuine speech confirmed.
-  bool registerSpeechWindow(bool speaking) {
+  ///
+  /// When [peak01] is provided, applies the Avelut rolling-peak echo filter so
+  /// soft speaker bleed never confirms speech.
+  bool registerSpeechWindow(bool speaking, {double? peak01, DateTime? now}) {
+    final t = now ?? DateTime.now();
+    if (peak01 != null) {
+      registerPeakLevel(peak01, t);
+    }
     if (!canDetectStudentSpeech) {
+      consecutiveSpeechWindows = 0;
+      return speechDetected;
+    }
+    if (peak01 != null && isLikelySpeakerEcho(t)) {
       consecutiveSpeechWindows = 0;
       return speechDetected;
     }
@@ -56,7 +111,31 @@ class MicCaptureGate {
   /// Called when tutor playback starts / new response / lock.
   void suspend({String? reason}) {
     captureSuspended = true;
+    tutorPlaying = true;
     resetVad();
+  }
+
+  /// Tutor output fully drained; start echo-decay before capture may resume.
+  void onTutorDrained(DateTime now) {
+    tutorPlaying = false;
+    resumeAt = now.add(echoDecay);
+  }
+
+  void resumeCapture() {
+    captureSuspended = false;
+  }
+
+  void unlock() {
+    micUnlocked = true;
+  }
+
+  void lock() {
+    micUnlocked = false;
+    captureSuspended = false;
+    tutorPlaying = false;
+    resumeAt = null;
+    resetVad();
+    _peakWindow.clear();
   }
 
   void resetVad() {

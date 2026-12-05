@@ -20,6 +20,7 @@ import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
 import 'ai_audio_playback.dart';
+import 'mic_capture_gate.dart';
 import 'push_to_talk.dart';
 
 /// Live classroom screen: immersive full-screen blackboard experience.
@@ -73,6 +74,9 @@ class _LiveScreenState extends State<LiveScreen>
   bool _tutorPlayingLogged = false;
   /// Portable push-to-talk guards: one commit per press, no stale audio.
   final PushToTalkController _ptt = PushToTalkController();
+
+  /// Avelut-style anti-echo / anti-self-listen gate (shared pure logic).
+  final MicCaptureGate _micGate = MicCaptureGate();
   final List<double> _waveLevels = List<double>.filled(18, 0.08);
 
   bool _paused = false;
@@ -935,6 +939,8 @@ class _LiveScreenState extends State<LiveScreen>
     _activeMicRequestId = requestId;
     // Push-to-talk: unlock grants permission only; capture starts on tap.
     _ptt.unlock(requestId);
+    _micGate.unlock();
+    _micGate.echoDecay = echoDecay;
     _logMic('Microphone unlocked', extra: reason);
     if (mounted) {
       setState(() {
@@ -949,6 +955,7 @@ class _LiveScreenState extends State<LiveScreen>
 
   Future<void> _lockMicLocally() async {
     _ptt.lock();
+    _micGate.lock();
     _micUnlockedForQuestion = false;
     _activeMicRequestId = null;
     _micContinuous = false;
@@ -1041,14 +1048,15 @@ class _LiveScreenState extends State<LiveScreen>
       _audioStreamSub = stream.listen(
         (chunk) {
           if (!mounted || _micPhase != _MicPhase.listening) return;
-          // Never transmit while tutor speaks / suspended / in transition.
-          if (!_micUnlockedForQuestion || _micCaptureSuspended || _isAiPlaybackActive) {
+          // Avelut policy: single gate decides whether frames reach Qwen.
+          final now = DateTime.now();
+          _micGate.micUnlocked = _micUnlockedForQuestion;
+          _micGate.captureSuspended = _micCaptureSuspended;
+          _micGate.tutorPlaying = _isAiPlaybackActive;
+          _micGate.resumeAt = _micResumeAt;
+          if (!_micGate.shouldForwardFrame(now)) {
             _logMic('Rejected suspected echo');
             return;
-          }
-          final resumeAt = _micResumeAt;
-          if (resumeAt != null && DateTime.now().isBefore(resumeAt)) {
-            return; // discard frames captured during transition
           }
           _ptt.registerBytes(chunk.length);
           widget.client.sendAudioFrame(Uint8List.fromList(chunk));
@@ -1073,10 +1081,11 @@ class _LiveScreenState extends State<LiveScreen>
           .onAmplitudeChanged(const Duration(milliseconds: 120))
           .listen((amp) {
         if (!mounted || _micPhase != _MicPhase.listening) return;
-        if (_micCaptureSuspended || _isAiPlaybackActive) return; // tutor speaking
         final now = DateTime.now();
-        final resumeAt = _micResumeAt;
-        if (resumeAt != null && now.isBefore(resumeAt)) return; // transition
+        _micGate.micUnlocked = _micUnlockedForQuestion;
+        _micGate.captureSuspended = _micCaptureSuspended;
+        _micGate.tutorPlaying = _isAiPlaybackActive;
+        _micGate.resumeAt = _micResumeAt;
         // Manual mode has no server VAD: local amplitude + duration decides.
         final db = amp.current;
         if (db < _noiseFloorDb) {
@@ -1087,6 +1096,17 @@ class _LiveScreenState extends State<LiveScreen>
         }
         final speaking =
             db > math.max(_speechDbThreshold, _noiseFloorDb + _speechConfidenceMarginDb);
+        // Map dBFS roughly into 0..1 peak for Avelut echo classification.
+        final peak01 = ((db + 60) / 60).clamp(0.0, 1.0);
+        _micGate.registerPeakLevel(peak01, now);
+        if (_micGate.isLikelySpeakerEcho(now) ||
+            _micCaptureSuspended ||
+            _isAiPlaybackActive) {
+          _consecutiveSpeechWindows = 0;
+          return;
+        }
+        final resumeAt = _micResumeAt;
+        if (resumeAt != null && now.isBefore(resumeAt)) return;
         if (speaking) {
           _consecutiveSpeechWindows++;
           _lastVoiceAt = now;
@@ -1095,7 +1115,12 @@ class _LiveScreenState extends State<LiveScreen>
         }
         // Genuine student speech requires sustained duration + confidence,
         // never a single loud amplitude spike.
-        if (!_speechDetected && _consecutiveSpeechWindows >= _minSpeechWindows) {
+        final confirmed = _micGate.registerSpeechWindow(
+          speaking,
+          peak01: peak01,
+          now: now,
+        );
+        if (!_speechDetected && confirmed) {
           _speechDetected = true;
           _logMic('Student speech confirmed');
         }
@@ -1139,6 +1164,7 @@ class _LiveScreenState extends State<LiveScreen>
     } else if (!active && _tutorPlayingLogged) {
       _tutorPlayingLogged = false;
       _logMic('Tutor playback fully drained');
+      _micGate.onTutorDrained(DateTime.now());
       unawaited(_resumeMicAfterTutor());
     }
   }
@@ -1156,6 +1182,7 @@ class _LiveScreenState extends State<LiveScreen>
     _suspendingMic = true;
     try {
       _micCaptureSuspended = true;
+      _micGate.suspend(reason: reason);
       _vadTimer?.cancel();
       _vadTimer = null;
       _resetVadState();

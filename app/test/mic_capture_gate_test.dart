@@ -54,4 +54,35 @@ void main() {
     expect(g.shouldForwardFrame(DateTime.now()), isFalse);
     expect(g.speechDetected, isFalse);
   });
+
+  test('Avelut: near-floor peaks during tutor output are speaker echo', () {
+    final g = MicCaptureGate()..micUnlocked = true;
+    final now = DateTime.fromMillisecondsSinceEpoch(200000);
+    g.tutorPlaying = true;
+    g.registerPeakLevel(0.04, now); // below echoIgnorePeak 0.08
+    expect(g.isLikelySpeakerEcho(now), isTrue);
+    expect(g.shouldForwardFrame(now), isFalse);
+  });
+
+  test('Avelut: loud peak is real speech even mid tutor playback classification', () {
+    final g = MicCaptureGate()..micUnlocked = true;
+    final now = DateTime.fromMillisecondsSinceEpoch(300000);
+    g.tutorPlaying = true;
+    g.registerPeakLevel(0.25, now); // above realSpeechPeak 0.12
+    expect(g.isLikelySpeakerEcho(now), isFalse);
+    // Frames still blocked while tutorPlaying; classification alone is not enough.
+    expect(g.shouldForwardFrame(now), isFalse);
+  });
+
+  test('onTutorDrained starts echo-decay window', () {
+    final g = MicCaptureGate()..micUnlocked = true;
+    final now = DateTime.fromMillisecondsSinceEpoch(400000);
+    g.suspend(reason: 'play');
+    g.onTutorDrained(now);
+    expect(g.tutorPlaying, isFalse);
+    expect(g.shouldForwardFrame(now), isFalse); // still suspended / decay
+    g.resumeCapture();
+    expect(g.shouldForwardFrame(now), isFalse); // decay not elapsed
+    expect(g.shouldForwardFrame(now.add(g.echoDecay)), isTrue);
+  });
 }
