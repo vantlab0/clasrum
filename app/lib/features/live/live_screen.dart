@@ -36,7 +36,7 @@ class LiveScreen extends StatefulWidget {
   State<LiveScreen> createState() => _LiveScreenState();
 }
 
-enum _MicPhase { idle, listening, submitting }
+enum _MicPhase { idle, starting, listening, submitting }
 
 class _LiveScreenState extends State<LiveScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
@@ -82,7 +82,6 @@ class _LiveScreenState extends State<LiveScreen>
   final MicCaptureGate _micGate = MicCaptureGate();
   final List<double> _waveLevels = List<double>.filled(18, 0.08);
   double _tutorAudioLevel = 0.0;
-  Timer? _tutorLevelDecayTimer;
 
   _MicPhase _micPhase = _MicPhase.idle;
 
@@ -187,7 +186,7 @@ class _LiveScreenState extends State<LiveScreen>
       if (isStartupDelay && !_receivedBoardContent) {
         setState(() {
           _startupStatusMessage = _tutorAudioStarted
-              ? 'Creating the first board illustration...'
+              ? 'Writing the first board text...'
               : 'Preparing your first lesson...';
           _waitingForTutor = true;
           // Do not show a scary centered error for startup delays.
@@ -210,7 +209,6 @@ class _LiveScreenState extends State<LiveScreen>
     _vadTimer?.cancel();
     _connectProgressTimer?.cancel();
     _tutorStartTimer?.cancel();
-    _tutorLevelDecayTimer?.cancel();
     unawaited(_connSub?.cancel());
     unawaited(_errSub?.cancel());
     unawaited(_msgSub?.cancel());
@@ -270,7 +268,7 @@ class _LiveScreenState extends State<LiveScreen>
       setState(() {
         _waitingForTutor = true;
         if (_tutorAudioStarted) {
-          _startupStatusMessage = 'Creating the first board illustration...';
+          _startupStatusMessage = 'Writing the first board text...';
         } else if (_receivedTeachingContent) {
           _startupStatusMessage = 'Preparing your first lesson...';
         } else {
@@ -291,7 +289,7 @@ class _LiveScreenState extends State<LiveScreen>
     } else {
       _waitingForTutor = true;
       if (_tutorAudioStarted) {
-        _startupStatusMessage = 'Creating the first board illustration...';
+        _startupStatusMessage = 'Writing the first board text...';
       } else {
         _startupStatusMessage = 'Preparing your first lesson...';
       }
@@ -782,7 +780,8 @@ class _LiveScreenState extends State<LiveScreen>
         '[LiveScreen] audio.delta response=$responseId sequence=${message.audioSequence} bytes=${data.length}',
       );
     }
-    _updateTutorAudioLevel(data);
+    // Avatar lip-sync level comes from AiAudioPlaybackController at feed
+    // time (audio actually being played), not from incoming chunks here.
     try {
       await _audioPlayback.enqueueDelta(
         base64Pcm16: data,
@@ -795,29 +794,14 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
-  void _updateTutorAudioLevel(String base64Pcm16) {
-    try {
-      final bytes = base64Decode(base64Pcm16);
-      if (bytes.lengthInBytes < 2) return;
-      final bd = bytes.buffer.asByteData(bytes.offsetInBytes, bytes.lengthInBytes);
-      final sampleCount = bytes.lengthInBytes ~/ 2;
-      var sumSquares = 0.0;
-      for (var i = 0; i < sampleCount; i++) {
-        final v = bd.getInt16(i * 2, Endian.little) / 32768.0;
-        sumSquares += v * v;
-      }
-      final rms = math.sqrt(sumSquares / sampleCount);
-      final level = (rms * 3.2).clamp(0.0, 1.0);
-      _tutorLevelDecayTimer?.cancel();
-      if (!mounted) return;
-      setState(() => _tutorAudioLevel = level);
-      _tutorLevelDecayTimer = Timer(const Duration(milliseconds: 180), () {
-        if (!mounted) return;
-        setState(() => _tutorAudioLevel = 0.0);
-      });
-    } catch (_) {
-      // ignore malformed audio frame
-    }
+  /// Sync avatar level from the playback controller (feed-time RMS of audio
+  /// actually handed to the player). No timers: level is 0 whenever playback
+  /// is idle/paused/interrupted/completed, so the avatar returns to idle.
+  void _syncTutorAudioLevelFromPlayback() {
+    if (!mounted) return;
+    final level = _audioPlayback.playbackLevel;
+    if ((level - _tutorAudioLevel).abs() < 0.02) return;
+    setState(() => _tutorAudioLevel = level);
   }
 
   String? _responseIdFromPayload(Map<String, dynamic> payload) {
@@ -931,7 +915,9 @@ class _LiveScreenState extends State<LiveScreen>
   }) async {
     if (!mounted || requestId.isEmpty) return;
     if (_connecting || _submittingTurn || _lessonId == null) return;
-    if (_micPhase == _MicPhase.listening || _micPhase == _MicPhase.submitting) {
+    if (_micPhase == _MicPhase.listening ||
+        _micPhase == _MicPhase.submitting ||
+        _micPhase == _MicPhase.starting) {
       return;
     }
     _micUnlockedForQuestion = true;
@@ -982,11 +968,20 @@ class _LiveScreenState extends State<LiveScreen>
     }
     if (_cameraActive || _cameraOpening) return;
 
+    // Reflect the tap immediately: capture is starting (permission, playback
+    // drain and echo decay pending). This is not "listening" yet; the UI
+    // switches to listening only when _startListening commits below, and
+    // falls back to idle if startup aborts.
+    if (mounted) setState(() => _micPhase = _MicPhase.starting);
+
     try {
       final hasPermission = await _recorder.hasPermission();
       if (!hasPermission) {
         if (!mounted) return;
-        setState(() => _error = 'Microphone permission is required to answer.');
+        setState(() {
+          _micPhase = _MicPhase.idle;
+          _error = 'Microphone permission is required to answer.';
+        });
         return;
       }
 
@@ -1000,11 +995,14 @@ class _LiveScreenState extends State<LiveScreen>
       if (!mounted ||
           !_micUnlockedForQuestion ||
           _activeMicRequestId != requestId ||
-          _micPhase != _MicPhase.idle ||
+          _micPhase != _MicPhase.starting ||
           _submittingTurn ||
           !_ptt.isActive ||
           !_ptt.isCurrent(generation) ||
           _isAiPlaybackActive) {
+        if (mounted && _micPhase == _MicPhase.starting) {
+          setState(() => _micPhase = _MicPhase.idle);
+        }
         return;
       }
 
@@ -1159,6 +1157,7 @@ class _LiveScreenState extends State<LiveScreen>
   }
 
   void _onPlaybackChanged() {
+    _syncTutorAudioLevelFromPlayback();
     final active = _isAiPlaybackActive;
     if (active && !_tutorPlayingLogged) {
       _tutorPlayingLogged = true;
@@ -1604,7 +1603,7 @@ class _LiveScreenState extends State<LiveScreen>
 
           Positioned(
             left: 4,
-            bottom: MediaQuery.of(context).padding.bottom + 8,
+            bottom: MediaQuery.of(context).padding.bottom + 28,
             child: IgnorePointer(
               ignoring: true,
               child: TutorAvatarOverlay(
@@ -1886,33 +1885,45 @@ class _MicControl extends StatelessWidget {
   Widget build(BuildContext context) {
     final listening = phase == _MicPhase.listening;
     final submitting = phase == _MicPhase.submitting;
+    final starting = phase == _MicPhase.starting;
+    final locked = !enabled && !listening && !submitting && !starting;
     // Show animated wave bars as soon as the tutor asks a question (mic
     // unlock) or the student taps the button and starts listening.
-    final showingWave = listening || (enabled && !submitting);
+    final showingWave = listening || (enabled && !submitting && !starting);
     final idleWaveLevels = <double>[
       0.18, 0.32, 0.22, 0.42, 0.28, 0.5, 0.34, 0.24,
       0.46, 0.3, 0.2, 0.4, 0.26, 0.36, 0.18, 0.28,
       0.22, 0.16,
     ];
-    final bg = listening
-        ? AppColors.accent
-        : submitting
-            ? AppColors.accent.withValues(alpha: 0.72)
-            : AppColors.accent.withValues(alpha: 0.9);
+    final bg = locked
+        ? AppColors.surface.withValues(alpha: 0.55)
+        : listening
+            ? AppColors.accent
+            : submitting || starting
+                ? AppColors.accent.withValues(alpha: 0.72)
+                : AppColors.accent.withValues(alpha: 0.9);
 
     return Semantics(
       button: true,
       label: listening
           ? 'Answering, tap to send'
-          : enabled
-              ? 'Tap to answer'
-              : 'Waiting for a question',
+          : starting
+              ? 'Starting microphone'
+              : submitting
+                  ? 'Sending answer'
+                  : enabled
+                      ? 'Tap to answer'
+                      : 'Microphone locked',
       child: Tooltip(
         message: listening
             ? 'Listening for your answer… tap to send, long press to cancel'
-            : enabled
-                ? 'Your answer is requested — tap to speak'
-                : 'The microphone unlocks only when the tutor asks for an answer',
+            : starting
+                ? 'Opening the microphone…'
+                : submitting
+                    ? 'Sending your answer…'
+                    : enabled
+                        ? 'Your answer is requested — tap to speak'
+                        : 'The microphone unlocks only when the tutor asks for an answer',
         child: ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: BackdropFilter(
@@ -1947,9 +1958,10 @@ class _MicControl extends StatelessWidget {
                               levels: listening ? waveLevels : idleWaveLevels,
                               pulse: pulse,
                             )
-                          : submitting
+                          : submitting || starting
                               ? SizedBox(
-                                  key: const ValueKey<String>('submitting'),
+                                  key: ValueKey<String>(
+                                      starting ? 'starting' : 'submitting'),
                                   width: 18,
                                   height: 18,
                                   child: CircularProgressIndicator(
@@ -1958,11 +1970,13 @@ class _MicControl extends StatelessWidget {
                                         AppColors.white.withValues(alpha: 0.95),
                                   ),
                                 )
-                              : const PwonyIcon(
-                                  key: ValueKey<String>('mic'),
+                              : PwonyIcon(
+                                  key: const ValueKey<String>('mic'),
                                   PwonyIconKind.microphone,
                                   size: 22,
-                                  color: AppColors.white,
+                                  color: locked
+                                      ? AppColors.white.withValues(alpha: 0.45)
+                                      : AppColors.white,
                                 ),
                     ),
                   ),

@@ -51,6 +51,16 @@ def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | N
             "threshold": 0.5,
             "silence_duration_ms": int(silence_ms),
         }
+    if value == "semantic_vad":
+        # Verified against Alibaba Cloud Model Studio Qwen-Omni-Realtime docs:
+        # semantic_vad is supported (recommended for qwen3.8-omni-flash-realtime)
+        # and accepts threshold/prefix_padding_ms/silence_duration_ms.
+        return {
+            "type": "semantic_vad",
+            "threshold": 0.1,
+            "prefix_padding_ms": 500,
+            "silence_duration_ms": int(silence_ms) if int(silence_ms) > 500 else 900,
+        }
     if value in VAD_TURN_DETECTION_VALUES:
         return {"type": value}
     # Unknown values must fail closed: do not silently enable semantic VAD.

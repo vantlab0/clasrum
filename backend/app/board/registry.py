@@ -48,8 +48,8 @@ from app.board.service import (
     BoardError,
     BoardService,
     BoardValidationError,
-    EVENT_CLEAR,
     EVENT_CREATE_COORDINATE_SYSTEM,
+    EVENT_ERASE_ELEMENT,
     EVENT_PLOT_FUNCTION,
 )
 from app.db.constants import BoardEventSource
@@ -137,6 +137,36 @@ def _duplicate_text_result(document: Mapping[str, Any], payload: Mapping[str, An
             "sequence": element.get("created_sequence"),
             "element_id": element.get("element_id"),
         }
+    return None
+
+
+#: Styles whose content is teaching-critical and must survive smart erasing.
+_IMPORTANT_TEXT_STYLES = frozenset({
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "heading", "subheading", "definition", "equation",
+})
+
+
+def _smart_erase_candidate(document: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Oldest board element that smart erasing may remove, or None.
+
+    Importance is content-derived, never chronological alone: headings,
+    definitions, equations, highlighted and bold text are preserved; only
+    plain body/small/label/note text written earlier in the lesson is
+    eligible, oldest first.
+    """
+    for element in document.get("elements", []) or []:
+        if not isinstance(element, Mapping) or element.get("removed_at_sequence") is not None:
+            continue
+        if element.get("type") != "write_text":
+            continue
+        payload = element.get("payload") if isinstance(element.get("payload"), Mapping) else {}
+        style = str(payload.get("style") or element.get("style") or "body").strip().lower()
+        if style in _IMPORTANT_TEXT_STYLES or style.startswith("h"):
+            continue
+        if payload.get("highlight") is True or payload.get("bold") is True or payload.get("latex"):
+            continue
+        return element
     return None
 
 
@@ -299,8 +329,6 @@ class ToolRegistry:
     ) -> dict[str, Any]:
         alias = {
             "board_write_on_board": "write_on_board",
-            "request_svg_illustration": "illustrate_on_board",
-            "create_board_visual": "illustrate_on_board",
         }
         name = alias.get(name, name)
 
@@ -354,10 +382,6 @@ class ToolRegistry:
             )
             return _invalid_arguments(message)
 
-        if spec.name in {"illustrate_on_board", "create_board_visual", "request_svg_illustration"}:
-            return await self._execute_svg_illustration(
-                db, lesson_id, spec, args, source=source, animate=animate
-            )
         if spec.kind == "board":
             return await self._execute_board(
                 db, lesson_id, spec, args, source=source, animate=animate
@@ -866,29 +890,58 @@ class ToolRegistry:
                 except LayoutNoSpaceError as exc:
                     if spec.name != "write_on_board":
                         raise BoardValidationError(exc.code, str(exc), retryable=True) from None
-                    # The text column is full: clean the board once, then place
-                    # the new line at the top of the cleared column. The clear is
-                    # a server-owned event so replay, snapshots and the live
-                    # client all agree on the reset.
-                    await self._board.append_event(
-                        db,
-                        lesson_id,
-                        EVENT_CLEAR,
-                        {},
-                        source=BoardEventSource.SYSTEM,
-                        animate=False,
+                    # Smart erasing: the text column is full, so remove the
+                    # oldest non-important elements one at a time (never a
+                    # whole-board clear). Headings, definitions, equations,
+                    # highlighted and bold text are preserved. Each erase is a
+                    # server-owned event so replay, snapshots and the live
+                    # client all agree.
+                    import copy as _copy
+
+                    original_payload = _copy.deepcopy(payload)
+                    placed = False
+                    erased = 0
+                    while erased < 64:
+                        try:
+                            document = await self._board.reconstruct_document(db, lesson_id)
+                        except Exception:
+                            document = {"elements": []}
+                        candidate = _smart_erase_candidate(document)
+                        if candidate is None:
+                            break
+                        await self._board.append_event(
+                            db,
+                            lesson_id,
+                            EVENT_ERASE_ELEMENT,
+                            {},
+                            element_id=str(candidate.get("element_id") or ""),
+                            source=BoardEventSource.SYSTEM,
+                            animate=False,
+                        )
+                        erased += 1
+                        try:
+                            document = await self._board.reconstruct_document(db, lesson_id)
+                        except Exception:
+                            document = {"elements": []}
+                        manager = BlackboardLayoutManager(document)
+                        try:
+                            payload = manager.place_text(_copy.deepcopy(original_payload))
+                            placed = True
+                            break
+                        except LayoutNoSpaceError:
+                            continue
+                    logger.info(
+                        "smart erasing lesson=%s erased=%d placed=%s",
+                        lesson_id, erased, placed,
                     )
-                    logger.info("auto-cleared full board lesson=%s", lesson_id)
-                    try:
-                        document = await self._board.reconstruct_document(db, lesson_id)
-                    except Exception:
-                        document = {"elements": []}
-                    manager = BlackboardLayoutManager(document)
-                    try:
-                        payload = manager.place_text(payload)
-                    except LayoutNoSpaceError as retry_exc:
+                    if not placed:
+                        # Only important content remains: never wipe the whole
+                        # board just because it is full.
                         raise BoardValidationError(
-                            retry_exc.code, str(retry_exc), retryable=True
+                            exc.code,
+                            "board full of definitions, formulas and headings; "
+                            "continue teaching without writing new text",
+                            retryable=True,
                         ) from None
 
             if event_type == EVENT_PLOT_FUNCTION:

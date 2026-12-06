@@ -110,6 +110,33 @@ test('consecutive responses are appended, not dropped or replaced', () async {
     expect(c.debugQueueState(), contains('queue=4'));
   });
 
+  test('playbackLevel follows fed audio, not enqueued audio, and resets on interrupt', () async {
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+
+    // Loud PCM: every sample at half scale.
+    final bytes = Uint8List(4 * 2);
+    final bd = bytes.buffer.asByteData();
+    for (var i = 0; i < 4; i++) {
+      bd.setInt16(i * 2, 16000, Endian.little);
+    }
+    final loudPcm = base64Encode(bytes);
+
+    await c.enqueueDelta(base64Pcm16: loudPcm, responseId: 'r_loud', sequence: 0);
+    // Enqueued but not yet fed (prebuffer): lip-sync must stay idle.
+    expect(c.playbackLevel, 0.0);
+
+    c.markDone(responseId: 'r_loud');
+    // Feed is async; let it run.
+    for (var i = 0; i < 20 && c.playbackLevel == 0.0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    expect(c.playbackLevel, greaterThan(0.5));
+
+    await c.interrupt(keepNewer: false);
+    expect(c.playbackLevel, 0.0);
+  });
+
   test('stale audio.done for an older response does not clear active response', () async {
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);

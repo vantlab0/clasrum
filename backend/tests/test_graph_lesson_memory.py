@@ -137,7 +137,7 @@ def test_teacher_prompt_does_not_surface_prior_topic_memory():
     assert "Fractions" not in prompt
 
 
-def test_realtime_instructions_require_title_then_diagram():
+def test_realtime_instructions_require_title_then_text():
     instructions = _teacher_instructions(
         {"topic": "Photosynthesis", "subject": "Biology", "learning_level": "high_school", "plan": {}}
     )
@@ -145,10 +145,9 @@ def test_realtime_instructions_require_title_then_diagram():
     lowered = instructions.lower()
     # Only the title is written on the board; teaching starts immediately.
     assert "lesson title first" in lowered
-    # Drawing a diagram is NOT compulsory; it's optional and async.
-    assert "not compulsory" in lowered
+    # Text-only board: no illustration tool is advertised any more.
+    assert "illustrate_on_board" not in lowered
     assert "start teaching immediately" in lowered
-    # If the draw tool is called later, teaching continues without waiting.
-    assert "continue teaching" in lowered
-    assert lowered.index("illustrate_on_board") > lowered.index("lesson title first")
-    assert "explicitly name" in lowered
+    assert "natural turns" in lowered
+    assert "highlight=true" in lowered
+    assert "bold=true" in lowered

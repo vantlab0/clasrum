@@ -95,7 +95,7 @@
     let targetMouthWidth = 1.0;
     if (level > 0.01) {
       const voiceAmplitude = Math.pow(clamp(level, 0, 1), 0.85);
-      targetMouthOpen = 0.24 + voiceAmplitude * 1.02;
+      targetMouthOpen = 0.24 + voiceAmplitude * 1.4;
       targetMouthWidth = 0.96 + voiceAmplitude * 0.16;
     } else {
       // decay stale level
@@ -107,15 +107,16 @@
     state.mouthWidth += (targetMouthWidth - state.mouthWidth) * 0.28;
 
     const open = clamp((state.mouthOpen - 0.24) / 0.76, 0, 1); // 0..1
-    const jawScaleY = 1 + open * 0.55;
-    const jawDrop = open * 2;
+    const jawScaleY = 1 + open * 0.7;
+    const jawDrop = open * 6;
     frontJaw.style.transform = `translate(0px, ${jawDrop}px) scale(${state.mouthWidth}, ${jawScaleY})`;
     const upperLift = Math.max(0, state.mouthOpen - 0.32) * -4.5;
     frontUpperBeak.style.transform = `translateY(${upperLift}px)`;
 
     const speechEnergy = Math.max(0, state.mouthOpen - 0.28);
-    const headY = Math.sin(t * 2.0) * 3.0 - speechEnergy * 5.0;
-    const headRot = Math.sin(t * 1.2) * 1.1 + Math.sin(t * 5.5) * (speechEnergy * 2.4);
+    // Anchored: only subtle natural sway/tilt, never positional jumps.
+    const headY = Math.sin(t * 2.0) * 1.2 - speechEnergy * 1.5;
+    const headRot = Math.sin(t * 1.2) * 0.7 + Math.sin(t * 5.5) * (speechEnergy * 1.2);
     headRig.style.transform = `translateY(${headY}px) rotate(${headRot}deg)`;
 
     requestAnimationFrame(animate);

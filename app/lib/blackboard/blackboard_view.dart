@@ -35,6 +35,9 @@ bool boardDiagramUsesLegacySteps(Map<String, dynamic> payload) =>
 /// Small breathing room around painted chalk text, in logical pixels.
 const double _textPaddingPx = 4.0;
 
+/// Nudge all painted board text slightly right so it does not hug the edge.
+const double _textInkOffsetPx = 10.0;
+
 /// On narrow screens never let an explicit (often tiny backend column) wrap
 /// width squeeze prose into a tall stack. The board is reflowed vertically, so
 /// a generous width is safe and keeps every line readable.
@@ -855,9 +858,10 @@ class _BoardPainter extends CustomPainter {
     final text = _textForTextElement(element);
     if (text == null || text.isEmpty) return;
 
-    final px = transform.sx(position.x);
+    final px = transform.sx(position.x) + _textInkOffsetPx;
     final py = transform.sy(position.y);
 
+    final bold = payload['bold'] == true || rawStyle == 'definition';
     final headingLevel = _headingLevel(element);
     final styleSpec = ChalkTextStyleSpec.forName(
       rawStyle,
@@ -894,6 +898,7 @@ class _BoardPainter extends CustomPainter {
         fontSizePx: fontSizePx,
         maxWidthPx: maxWidthPx,
         textAlign: textAlign,
+        bold: bold,
       );
       final highlightColor = ChalkPalette.resolveIllustration(
         payload['highlight_color'] ?? 'yellow',
@@ -925,6 +930,7 @@ class _BoardPainter extends CustomPainter {
       progress: progress,
       textAlign: textAlign,
       underline: underline,
+      bold: bold,
     );
 
     // Convert the TextPainter-painted rect through the viewport-aware inverse

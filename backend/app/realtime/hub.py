@@ -126,19 +126,13 @@ CREATE_RESPONSE_CALL_TIMEOUT_SECONDS = 10.0
 RESPONSE_REQUEST_COOLDOWN_SECONDS = 0.5
 CONTINUATION_WATCHDOG_SECONDS = 5.0
 TOOL_EXECUTION_TIMEOUT_SECONDS = 30.0
-# Drawing tools acknowledge immediately and generate in a background task.
-DRAWING_TOOL_NAMES = frozenset({
-    "illustrate_on_board",
-    # legacy aliases (accepted for compatibility)
-    "request_svg_illustration",
-    "create_board_visual",
-})
+# Illustration/drawing tools have been removed: the realtime tutor writes text
+# only. Kept empty so any stray legacy tool call falls through to the registry,
+# which rejects it as unknown.
+DRAWING_TOOL_NAMES = frozenset()
 BOARD_TOOL_NAMES = frozenset({
     "write_on_board",
     "board_write_on_board",
-    "illustrate_on_board",
-    "request_svg_illustration",
-    "create_board_visual",
 })
 
 # WS message types (docs/CONTRACTS.md §6).
@@ -3644,8 +3638,6 @@ class LessonRealtimeHub:
             return
         state = gate.calls.setdefault(call_id, ToolCallState(call_id=call_id))
         state.name = str(event.get("name") or state.name)
-        if state.name == "illustrate_on_board":
-            gate.has_board_call = True
         raw_sequence = event.get("sequence")
         if isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool):
             state.sequence = raw_sequence
@@ -3913,7 +3905,7 @@ class LessonRealtimeHub:
                 socket,
                 "System instruction: Write the lesson title first with write_on_board (style h2), then "
                 "then introduce key terms one at a time: write ONE key term, explain it in speech, then write the next only after explaining it. "
-                "then START TEACHING immediately. Call illustrate_on_board while you keep teaching. "
+                "then START TEACHING immediately, writing each new keyword or definition with write_on_board at the exact moment you introduce it aloud. "
                 "Do not wait for the student. Keep the warm, natural "
                 "one-to-one tone; don't use canned phrases." + gap_repeat_instruction,
                 reason="startup_recovery_no_board_call",
@@ -3929,10 +3921,10 @@ class LessonRealtimeHub:
             await self._send_startup_status(socket, "recovering", "Preparing your first lesson...")
             await self._prompt_text(
                 socket,
-                "System instruction: The previous diagram attempt did not produce a visible board update. "
-                "Call illustrate_on_board again with a "
-                "detailed brief and accurate, non-overlapping labels. Then continue teaching aloud in a warm, "
-                "natural, one-to-one way without canned phrases."
+                "System instruction: The previous board write did not produce a visible update. "
+                "Call write_on_board again with the teaching content you just described, highlighting "
+                "important words and styling definitions in bold colour. Then continue teaching aloud "
+                "in a warm, natural, one-to-one way without canned phrases."
                 + gap_repeat_instruction,
                 reason="startup_recovery_board_failed",
             )
@@ -3977,9 +3969,9 @@ class LessonRealtimeHub:
             )
             await self._prompt_text(
                 socket,
-                "System instruction: You said you would write or draw on the board, but no tool "
+                "System instruction: You said you would write on the board, but no tool "
                 "call was made. Do it NOW: call write_on_board with the actual content you just "
-                "described (or illustrate_on_board for a visual), BEFORE speaking again. Do not "
+                "described, BEFORE speaking again. Do not "
                 "repeat the announcement; just make the tool call and then explain the content "
                 "aloud in short, natural turns.",
                 reason="board_intent_without_tool_call",
@@ -4195,11 +4187,10 @@ class LessonRealtimeHub:
                     + name_hint + " "
                     "Begin teaching immediately without waiting for the student to speak first. "
                     "Your first board call should be write_on_board with the lesson title (style h2). Then teach with clear board content (headings, key points, definitions, lists, or LaTeX) and explain it aloud. "
-                    "After writing these first keywords, draw a diagram or illustration to visually demonstrate the explanation: "
-                    "call illustrate_on_board FIRST, before you speak about it; it is acknowledged immediately and SVG generation runs in the background. "
-                    "Then explain it aloud while it appears, naming the labels, arrows and equations. "
-                    "Never promise a board write or diagram without making the tool call in the same turn. "
-                    "When the illustration appears, explain it aloud and explicitly reference its labels, arrows and equations. "
+                    "Write each keyword or definition at the exact moment you first say it aloud: call write_on_board as you introduce it, then explain it. "
+                    "Never dump a prepared list of terms on the board before you teach them. "
+                    "Never promise a board write without making the tool call in the same turn. "
+                    "Highlight important words with highlight=true and a yellow highlight; write definitions with style=definition, bold=true and a blue or yellow colour. "
                     "Write a clear piece of content per write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
                     "explaining at that moment; make a separate call for every additional line. Never dump a block of text or "
@@ -4221,18 +4212,16 @@ class LessonRealtimeHub:
                     + name_hint + " "
                     "Briefly reorient the student in your own words and continue from the current progress; "
                     "acknowledge what you've done together so far without repeating it. "
-                    "The board ALREADY contains your previously written title, key terms and diagrams; "
-                    "DO NOT re-write the lesson title, key terms, headings or content already on the board, "
-                    "and DO NOT re-draw a diagram already present. Continue adding only NEW content. "
-                    "Only call illustrate_on_board for a genuinely NEW visual; "
-                    "keep teaching while it draws asynchronously; say each returned cue phrase aloud as its stage is explained. "
-                    "Do not repeat already completed content or any line already on the board; call illustrate_on_board only for a genuinely new visual. "
+                    "The board ALREADY contains your previously written title and key terms; "
+                    "DO NOT re-write the lesson title, key terms, headings or content already on the board. "
+                    "Continue adding only NEW content, each written at the moment you first teach it. "
+                    "Do not repeat already completed content or any line already on the board. "
                     "Write each new heading, definition or equation with write_on_board as a clear piece of content per call "
                     "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
-                    "Use illustrate_on_board only for a genuinely new visual with one-line labels of actual content; "
-                    "leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
+                    "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
+                    "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
                     "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
                 )
 
@@ -4287,12 +4276,12 @@ class LessonRealtimeHub:
         if self._startup_board_ready(socket):
             return "Restoring your classroom..."
         if self._director_busy(socket):
-            return "Creating the first board illustration..."
+            return "Writing the first board text..."
         if socket.last_board_director_error and not (socket.last_qwen_audio_at or socket.last_qwen_transcript_at):
             return "Preparing your first lesson..."
         if socket.last_qwen_audio_at > 0 or socket.last_qwen_transcript_at > 0:
             # Tutor is speaking/responding but board not ready yet.
-            return "Creating the first board illustration..."
+            return "Writing the first board text..."
         if socket.last_qwen_response_created_at > 0:
             return "Waiting for tutor response..."
         return "Connecting to the tutor..."
@@ -4303,13 +4292,13 @@ class LessonRealtimeHub:
         fatal_error=False means show inline status only; do not raise a scary centered error.
         """
         if socket.last_board_director_error:
-            return "board_start_failed", f"The board illustration could not be created: {socket.last_board_director_error}", True
+            return "board_start_failed", f"The board text could not be written: {socket.last_board_director_error}", True
         if socket.last_tool_call_at > 0 and not self._startup_board_ready(socket):
-            return "board_start_failed", "The first concept diagram was not created. Please retry.", True
+            return "board_start_failed", "The first board text was not created. Please retry.", True
         if socket.last_qwen_audio_at > 0 or socket.last_qwen_transcript_at > 0:
-            return "board_start_delayed", "The tutor is speaking, but the first board visual is still being prepared.", False
+            return "board_start_delayed", "The tutor is speaking, but the first board text is still being prepared.", False
         if socket.last_qwen_response_created_at > 0:
-            return "tutor_start_delayed", "The tutor started responding, but the first board visual is still being prepared.", False
+            return "tutor_start_delayed", "The tutor started responding, but the first board text is still being prepared.", False
         return "tutor_start_delayed", "The tutor connection was established, but the lesson did not start. Please retry.", True
 
     async def _maybe_auto_continue(
@@ -4419,7 +4408,7 @@ class LessonRealtimeHub:
 
                     now = time.monotonic()
                     if self._director_busy(socket, now):
-                        await self._send_startup_status(socket, "board_director", "Creating the first board illustration...")
+                        await self._send_startup_status(socket, "board_director", "Writing the first board text...")
                         continue
 
                     status_msg = self._startup_status_message(socket)
@@ -4450,17 +4439,18 @@ class LessonRealtimeHub:
                                 "First call write_on_board to write the lesson title (style h2). "
                                 "Then write ONE key term at a time and explain each term before writing the next. "
                                 "Start teaching immediately with a clear piece of content per call (1-8 words, no newlines). "
-                                "Call illustrate_on_board: generation is asynchronous, so keep speaking and "
-                                "explicitly refer to the labels of the finished illustration. Keep teaching automatically; "
+                                "Write each keyword with write_on_board exactly when you first teach it, highlighting "
+                                "important words and styling definitions in bold colour. Keep teaching automatically; "
                                 "only call wait_for_student when you need the student's answer. Keep the warm, natural one-to-one "
                                 "tone; don't use canned phrases."
                             )
                             reason = "watchdog_nudge_start"
                         else:
                             nudge = (
-                                "System instruction: Continue teaching now; do not wait for a diagram. "
-                                "If a diagram genuinely helps, call illustrate_on_board with an accurate, label-rich brief, then keep explaining aloud "
-                                "and reference its labels once it appears. Write a clear piece of content per call (1-8 words, no newlines) while you teach. "
+                                "System instruction: Continue teaching now. "
+                                "Write each keyword or definition with write_on_board at the moment you first say it; "
+                                "highlight important words and style definitions in bold colour. "
+                                "Write a clear piece of content per call (1-8 words, no newlines) while you teach. "
                                 "Keep teaching after each spoken turn; pause only via wait_for_student. Keep the warm, natural "
                                 "one-to-one tone; don't use canned phrases."
                             )
@@ -4473,7 +4463,7 @@ class LessonRealtimeHub:
                 # Final check: if still no concept diagram, report a clear failure but keep the session alive for retry.
                 if not socket.closed.is_set() and not self._startup_board_ready(socket):
                     if self._director_busy(socket):
-                        await self._send_startup_status(socket, "board_director", "Creating the first board illustration...")
+                        await self._send_startup_status(socket, "board_director", "Writing the first board text...")
                         logger.info("startup watchdog final check deferred: director busy lesson=%s", lesson_id)
                         return
                     code, message, fatal_error = self._startup_failure_message(socket)
@@ -4728,8 +4718,8 @@ _TUTOR_PACE_AND_FORMAT = (
     "little, check understanding, then continue; keep spoken turns short. Keep "
     "clear text hierarchy; structure output with short lines/bullets; never "
     "cram everything into one compact paragraph.\n\n"
-    "Call the board tool FIRST, then speak. NEVER say you are going to write or "
-    "draw on the board without actually calling the tool in the SAME response: "
+    "Call the board tool FIRST, then speak. NEVER say you are going to write on "
+    "the board without actually calling the tool in the SAME response: "
     "do NOT say 'let me write on the board', 'I will add this', or 'let me note "
     "that' unless the matching board tool is called too. Writing on "
     "the board happens ONLY by calling the tool; never claim a board write without "
@@ -4798,42 +4788,36 @@ def _teacher_instructions(
         f"what they already know without evidence; ask, listen, and adapt. "
         f"Concepts to cover: {concept_list}. "
         f"Rules: (1) At the very start, write the lesson title FIRST with "
-        f"write_on_board using style h2 (a clear piece of content), then write 2-4 key "
-        f"terms of this lesson as separate short write_on_board lines. "
-        f"(2) Then START TEACHING immediately in speech. Drawing a diagram is not compulsory, but after writing the first keywords "
-        f"you should draw diagrams or illustrations to visually demonstrate the explanation. Use "
-        f"illustrate_on_board for objects, structures, cross-sections, processes, and abstract concepts that benefit from a visual. "
-        f"apparatus, circuits, molecules or organisms: give a rich visual_brief with "
-        f"viewpoint, real parts, clear NON-OVERLAPPING labels, arrows and equations. "
-        f""
-        f"Call the board tool FIRST, before you speak about what you will write or draw: "
-        f"write_on_board for text/key terms and illustrate_on_board for visuals. "
+        f"write_on_board using style h2. Then START TEACHING immediately in speech. "
+        f"(2) Write each keyword, formula or definition with write_on_board at the "
+        f"EXACT MOMENT you first mention it aloud — never dump a prepared list of "
+        f"terms on the board before teaching them, and never write everything in "
+        f"advance. Call the tool as you teach the concept, then explain it aloud. "
+        f"(3) Use styling on important content: set highlight=true (yellow) for "
+        f"important words or contexts, and write definitions with style=definition, "
+        f"bold=true and a blue or yellow colour. Keywords may include numbers, "
+        f"asterisks and symbols — write them exactly as taught. "
+        f"(4) Call the board tool FIRST, before speaking about what you will write. "
         f"Never announce a board action without making the tool call in that same turn. "
-        f"Illustration generation is asynchronous; once the tool is acknowledged, "
-        f"continue teaching aloud and explicitly name the labels, arrows and equations "
-        f"it contains. Write the key terms yourself with "
-        f"write_on_board as you teach; the text model only draws the picture. "
-        f"(3) Teach aloud and write on the board ONE SHORT LINE PER TOOL "
-        f"Use write_on_board for clear teaching content (headings/paragraphs/definitions/lists/LaTeX). "
-        f"(one or two words is fine), with no newlines, no paragraphs and no lists. Make a "
-        f"separate call for every new line, and let each line say only what you are "
-        f"explaining at that moment so the board grows naturally with your speech. NEVER "
-        f"dump a long text or several lines in a single call, and never repeat a line "
-        f"already on the board. (4) Write actual teaching content, not meta labels or "
+        f"(5) Teach aloud and write ONE SHORT LINE PER TOOL call "
+        f"(one or two words is fine, no long paragraphs); make a separate call for "
+        f"every new line, and let each line say only what you are explaining at that "
+        f"moment so the board grows naturally with your speech. Never dump a long "
+        f"text or several lines in a single call, and never repeat a line already "
+        f"on the board. (6) Write actual teaching content, not meta labels or "
         f"narration. NEVER write standalone labels/placeholders like 'Definition', "
-        f"'Intuition', 'Example', 'Step 1', 'Explanation', or 'Let's start'; instead write "
-        f"the real definition, intuition, example, or step content itself. Do not write "
-        f"what you are about to do; write the content. (5) Teach in natural turns. "
-        f"Explain one small piece clearly, then pause and give the student room to respond. "
-        f"Do not monologue for long. Each new board line is placed below the previous one; "
-        f"when the board fills it is cleared automatically. Do not wait for the student "
-        f"after every rhetorical question, but do pause after a real teaching point so the "
-        f"conversation feels natural. (6) Call "
-        f"wait_for_student ONLY when you have asked a direct question and genuinely need "
-        f"the student's answer before you can continue. That call unlocks the student's "
-        f"microphone automatically; stop speaking and listen for the answer. Never call "
-        f"it for rhetorical questions. (7) Keep every diagram label to a clear piece of content of "
-        f"accurate content next to the feature it names; never invent decorative parts. "
+        f"'Intuition', 'Example', 'Step 1', 'Explanation', or 'Let's start'; instead "
+        f"write the real definition, intuition, example, or step content itself. "
+        f"(7) Teach in natural turns. Explain one small piece clearly, then pause "
+        f"and give the student room to respond. Do not monologue for long. Each new "
+        f"board line is placed below the previous one; when space runs out the "
+        f"server smart-erases only the oldest ordinary lines and keeps definitions, "
+        f"formulas and headings. Do not wait for the student after every rhetorical "
+        f"question, but do pause after a real teaching point so the conversation "
+        f"feels natural. Call wait_for_student ONLY when you have asked a direct "
+        f"question and genuinely need the student's answer; that call unlocks the "
+        f"student's microphone automatically; stop speaking and listen for the answer. "
+        f"Never call it for rhetorical questions. "
         f"(8) Never modify database state directly — only through the exposed tools. "
         f"(9) Keep explanations clear and spoken naturally, with no rigid "
         f"sentence-count restriction; use lesson_finish when the student is done "

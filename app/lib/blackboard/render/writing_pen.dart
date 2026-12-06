@@ -73,7 +73,8 @@ class WritingPenResolver {
     if (isTextKind(kind) && !element.isLatex) {
       final text = textForElement(element);
       if (text == null || text.isEmpty) return null;
-      final px = transform.sx(position.x);
+      // Match blackboard_view.dart's painted text origin (10px right nudge).
+      final px = transform.sx(position.x) + 10.0;
       final py = transform.sy(position.y);
       final rawStyle =
           (element.style ?? payload['style'] ?? styleForType(element.type))

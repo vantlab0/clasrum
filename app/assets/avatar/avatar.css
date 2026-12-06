@@ -32,10 +32,11 @@ body {
   will-change: transform;
 }
 #front-jaw {
-  transform-origin: 200px 236px;
+  /* Top-centre of the jaw bbox = SVG (200, 236) hinge, so scaleY opens down. */
+  transform-origin: 50% 0%;
   transform-box: fill-box;
 }
 #front-upper-beak {
-  transform-origin: 200px 236px;
+  transform-origin: 50% 0%;
   transform-box: fill-box;
 }

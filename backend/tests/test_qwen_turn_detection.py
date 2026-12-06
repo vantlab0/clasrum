@@ -9,6 +9,19 @@ def test_default_and_semantic_aliases_disable_server_turn_detection() -> None:
         assert build_turn_detection(configured, 500) is None, configured
 
 
+def test_semantic_vad_uses_provider_supported_payload() -> None:
+    # Alibaba Cloud Model Studio Qwen-Omni-Realtime docs: semantic_vad is
+    # supported for qwen3.8-omni-flash-realtime with threshold,
+    # prefix_padding_ms and silence_duration_ms.
+    assert build_turn_detection("semantic_vad", 500) == {
+        "type": "semantic_vad",
+        "threshold": 0.1,
+        "prefix_padding_ms": 500,
+        "silence_duration_ms": 900,
+    }
+    assert build_turn_detection("semantic_vad", 1200)["silence_duration_ms"] == 1200
+
+
 def test_semantic_vad_setting_can_be_explicitly_opted_into_but_is_not_the_default() -> None:
     assert build_turn_detection("semantic_vad_ec", 500) == {
         "type": "semantic_vad_ec"

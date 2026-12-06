@@ -943,6 +943,14 @@ class WriteOnBoardArgs(StrictModel):
         ),
     )
     color: ColorStr | None = Field(default=None, description="Text colour; chalk role or #RRGGBB.")
+    font_scale: FontScale = Field(
+        default=1.08,
+        description="Slightly enlarged default text scale (0.5-2.5).",
+    )
+    bold: bool = Field(
+        default=False,
+        description="Render the text in bold (recommended for definitions and emphasized keywords).",
+    )
     highlight: bool = Field(default=False, description="Whether to highlight the written text.")
     highlight_color: ColorStr | None = Field(
         default=None, description="Highlight colour; chalk role or #RRGGBB."
@@ -983,7 +991,11 @@ class WriteOnBoardArgs(StrictModel):
 
         payload: dict[str, Any] = {
             "text": text,
-            "color": self.color or ("blue" if heading_level > 0 else "primary"),
+            "color": self.color or (
+                "blue" if heading_level > 0 or style == "definition" else "primary"
+            ),
+            "font_scale": self.font_scale,
+            "bold": self.bold or style == "definition",
             "highlight": self.highlight,
             "highlight_color": self.highlight_color or "yellow",
             "underline": self.underline if self.underline is not None else heading_level > 0,
@@ -1274,7 +1286,7 @@ class ToolSpec(StrictModel):
 
 
 # (name, event_type, target_mode, args_model, description, allowed element types)
-# Board tools: only 2 are exposed to the realtime tutor (write_on_board, illustrate_on_board).
+# Board tools: only write_on_board is exposed to the realtime tutor.
 # The remaining low-level tools stay internal for compatibility/tests.
 _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple[str, ...]], ...] = (
     (
@@ -1458,20 +1470,6 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "Content is placed by the board layout system; do not supply pixel coordinates.",
         (),
     ),
-    # -----------------------------------------------------------------------
-    # Public board tool #2: illustrate_on_board
-    # -----------------------------------------------------------------------
-    (
-        "illustrate_on_board",
-        "svg_illustration",
-        "new",
-        IllustrateOnBoardArgs,
-        "Generate and display an educational illustration on the blackboard (diagram, "
-        "chart, scientific/technical illustration, process, structure, graph visual). "
-        "Provide a concrete visual_brief with labels/arrows/equations as needed. "
-        "This runs asynchronously: call it and continue teaching while it renders.",
-        (),
-    ),
 )
 
 _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
@@ -1556,8 +1554,9 @@ _BOARD_HIGHLIGHT_SPEC = ToolSpec(
 )
 
 # Low-level board tools remain executable internally for compatibility/tests.
-# Exactly two board tools are exposed to the realtime tutor.
-_PUBLIC_BOARD_TOOL_NAMES = {"write_on_board", "illustrate_on_board"}
+# Only write_on_board is exposed to the realtime tutor now; illustration tools
+# are removed. Saved lessons still render their stored SVG board events.
+_PUBLIC_BOARD_TOOL_NAMES = {"write_on_board"}
 
 _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
     ToolSpec(

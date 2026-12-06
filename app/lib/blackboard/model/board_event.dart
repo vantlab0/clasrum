@@ -131,6 +131,8 @@ class WriteTextPayload extends BoardPayload {
         ),
         highlight = raw['highlight'] == true,
         highlightColor = _str(raw['highlight_color']),
+        bold = raw['bold'] == true,
+        underline = raw['underline'] == true,
         writingStyle = _str(raw['writing_style']),
         sidePreference = _str(raw['side_preference']),
         positionHint = _str(raw['position_hint']),
@@ -155,6 +157,8 @@ class WriteTextPayload extends BoardPayload {
   final int headingLevel;
   final bool highlight;
   final String? highlightColor;
+  final bool bold;
+  final bool underline;
   final String? writingStyle;
   final String? sidePreference;
   final String? positionHint;

@@ -320,6 +320,7 @@ class ChalkTextEngine {
     required double fontSizePx,
     required double maxWidthPx,
     TextAlign textAlign = TextAlign.left,
+    bool bold = false,
   }) {
     final safeSize = fontSizePx.clamp(6.0, 200.0);
     final safeWidth =
@@ -330,7 +331,7 @@ class ChalkTextEngine {
     final opaqueColor = color.withValues(alpha: 1.0);
     final key = '${text.length}:${_stableHash(text)}|${spec.cacheKey}|'
         '${opaqueColor.toARGB32()}|${safeSize.toStringAsFixed(2)}|'
-        '${safeWidth.round()}|${textAlign.index}';
+        '${safeWidth.round()}|${textAlign.index}|bold=$bold';
     final cached = _cache[key];
     if (cached != null) {
       _touch(key);
@@ -343,6 +344,7 @@ class ChalkTextEngine {
           spec: spec,
           color: opaqueColor,
           fontSizePx: safeSize,
+          bold: bold,
         ),
       ),
       textDirection: TextDirection.ltr,
@@ -413,6 +415,7 @@ class ChalkTextEngine {
     double opacity = 1,
     TextAlign textAlign = TextAlign.left,
     bool underline = false,
+    bool bold = false,
   }) {
     final layout = this.layout(
       text: text,
@@ -421,6 +424,7 @@ class ChalkTextEngine {
       fontSizePx: fontSizePx,
       maxWidthPx: maxWidthPx,
       textAlign: textAlign,
+      bold: bold,
     );
     paintLayout(
       canvas,
@@ -557,12 +561,13 @@ class ChalkTextEngine {
     required ChalkTextStyleSpec spec,
     required Color color,
     required double fontSizePx,
+    bool bold = false,
   }) {
     final family = spec.monospace ? 'monospace' : ChalkFonts.script;
     return TextStyle(
       color: color,
       fontSize: fontSizePx,
-      fontWeight: spec.weight,
+      fontWeight: bold ? FontWeight.w700 : spec.weight,
       letterSpacing: fontSizePx * spec.letterSpacingEm,
       height: spec.lineHeight,
       fontFamily: family,

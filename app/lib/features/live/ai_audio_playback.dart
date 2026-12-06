@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
@@ -76,6 +77,15 @@ class AiAudioPlaybackController extends ChangeNotifier {
   final Map<String, int> _lastSequenceByResponse = <String, int>{};
   String? _lastError;
   String? get lastError => _lastError;
+
+  /// RMS level (0..1) of the most recently fed-to-player audio.
+  ///
+  /// Updated at feed time in [_pumpFeed] (when samples are handed to the
+  /// native player for playback), not at enqueue time, so consumers such as
+  /// avatar lip-sync follow audio that is actually being played rather than
+  /// chunks still buffered in the jitter/prebuffer queue.
+  double _playbackLevel = 0.0;
+  double get playbackLevel => _playbackLevel;
 
   bool get isPlaying => _state == AiPlaybackState.playing;
   bool get isPaused => _state == AiPlaybackState.paused;
@@ -232,6 +242,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   Future<void> pause() async {
     if (_disposed) return;
     _playbackEnabled = false;
+    _playbackLevel = 0.0;
     if (_queue.isNotEmpty ||
         _state == AiPlaybackState.playing ||
         _state == AiPlaybackState.buffering) {
@@ -278,6 +289,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
 
     _activeResponseId = _queue.isNotEmpty ? _queue.last.responseId : null;
+    _playbackLevel = 0.0;
     try {
       await _player.stop();
     } catch (_) {}
@@ -297,6 +309,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _lastSequenceByResponse.clear();
     _queue.clear();
     _activeResponseId = null;
+    _playbackLevel = 0.0;
     try {
       await _player.stop();
     } catch (_) {}
@@ -353,9 +366,14 @@ class AiAudioPlaybackController extends ChangeNotifier {
       _feedingStartedForResponse = true;
       await _player.feed(merged);
       if (_disposed) return;
+      // Lip-sync source: level of audio just handed to the player.
+      _playbackLevel = _rmsLevel(merged);
       _chunksPlayed++;
       if (_state != AiPlaybackState.playing && _playbackEnabled) {
         _setState(AiPlaybackState.playing);
+      } else if (_state == AiPlaybackState.playing) {
+        // State unchanged: still publish the new playback level (lip-sync).
+        notifyListeners();
       }
       // Continue feeding while there is buffered audio and we're playing.
       if (_playbackEnabled && _queue.isNotEmpty) {
@@ -411,6 +429,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
       _responseDone = false;
       _chunksPlayed = 0;
       _feedingStartedForResponse = false;
+      _playbackLevel = 0.0;
       _setState(AiPlaybackState.completed);
     }
   }
@@ -425,6 +444,18 @@ class AiAudioPlaybackController extends ChangeNotifier {
     if (_disposed || _state == next) return;
     _state = next;
     notifyListeners();
+  }
+
+  /// Normalized RMS level (0..1) of PCM16 samples being played.
+  static double _rmsLevel(Int16List samples) {
+    if (samples.isEmpty) return 0.0;
+    var sumSquares = 0.0;
+    for (final v in samples) {
+      final n = v / 32768.0;
+      sumSquares += n * n;
+    }
+    final rms = math.sqrt(sumSquares / samples.length);
+    return (rms * 3.2).clamp(0.0, 1.0);
   }
 
   static Int16List _bytesToInt16Le(Uint8List bytes) {

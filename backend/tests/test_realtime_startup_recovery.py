@@ -179,20 +179,18 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
 
     assert len(qwen.prompt_texts) >= 2, f"expected recovery nudge, got {qwen.prompt_texts}"
     recovery_prompt = qwen.prompt_texts[-1].lower()
-    assert "illustrate_on_board" in recovery_prompt
+    assert "write_on_board" in recovery_prompt
 
-    # 2) model emits the concept-diagram tool call
+    # 2) model emits the board text tool call
     qwen.push({"type": "response.created", "response": {"id": "r2", "status": "in_progress"}})
     qwen.push({
         "type": "response.function_call_arguments.done",
         "response_id": "r2",
         "call_id": "call_1",
-        "name": "illustrate_on_board",
+        "name": "write_on_board",
         "arguments": json.dumps({
-            "visual_type": "diagram",
-            "instruction": "Draw a diagram explaining the core concept of fractions",
-            "complexity": "simple",
-            "context": {},
+            "text": "Fractions",
+            "style": "h2",
         }),
     })
     qwen.push({"type": "response.done", "response": {"id": "r2", "status": "completed"}})
@@ -213,14 +211,14 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
     board_msgs = [m for m in ws.sent if m.get("type") == "board.event"]
     assert board_msgs, f"no board.event: {[m.get('type') for m in ws.sent]}"
     evt = board_msgs[0]["event"]
-    assert evt["type"] == "svg_illustration"
+    assert evt["type"] == "write_text"
 
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson_id)
-        assert any(e.type == "svg_illustration" for e in events)
+        assert any(e.type == "write_text" for e in events)
 
     assert socket.startup_has_board_event is True
-    assert socket.startup_has_visual_event is True
+    assert socket.startup_has_visual_event is False  # text-only board
 
 
 @pytest.mark.asyncio

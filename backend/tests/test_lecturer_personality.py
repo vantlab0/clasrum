@@ -352,9 +352,10 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "exactly one tool at a time" in lowered
     assert "wait for its result" in lowered or "wait for its result" in text.lower()
     assert "never invent tool names" in lowered or "never invent tool names" in lowered
-    # Board-writing rules (updated: two board tools).
+    # Board-writing rules (text-only board tool).
     assert "write_on_board" in text
-    assert "illustrate_on_board" in text
+    assert "illustrate_on_board" not in text
+    assert "highlight=true" in text
     assert "never repeat a line already on the board" in lowered or "do not repeat" in lowered
     assert "actual teaching content" in lowered or "teaching content" in lowered
     # wait_for_student rules (unchanged).
@@ -386,7 +387,7 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     assert "lesson_revisit_concept" in text
     assert "lesson_finish" in text
     assert "wait_for_student" in text
-    assert "explicitly name" in text
+    assert "highlight=true" in text
     assert "ok:true" in lowered or "ok:false" in lowered
     # Never claim board changes without a successful tool.
     assert "never claim you wrote" in lowered
@@ -400,10 +401,10 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
 
 
 def test_tool_surface_unchanged() -> None:
-    """Realtime tool surface: exactly 2 board tools + lesson/control tools."""
+    """Realtime tool surface: exactly 1 board tool + lesson/control tools."""
     names = {schema["function"]["name"] for schema in public_openai_tool_schemas()}
-    # Exactly two public board tools.
-    assert names & {"write_on_board", "illustrate_on_board"} == {"write_on_board", "illustrate_on_board"}
+    # Exactly one public board tool (text only).
+    assert names & {"write_on_board", "illustrate_on_board"} == {"write_on_board"}
     for forbidden in ("board_intent", "board_highlight", "board_clear_region", "request_svg_illustration", "create_board_visual", "board_write_on_board"):
         assert forbidden not in names
     assert "wait_for_student" in names
@@ -424,8 +425,8 @@ def test_tool_surface_unchanged() -> None:
         "lesson_revisit_concept",
         "lesson_finish",
     }
-    # Public realtime surface: 2 board tools + wait_for_student + 6 lesson tools.
-    assert len(names) == 9
+    # Public realtime surface: 1 board tool + wait_for_student + 6 lesson tools.
+    assert len(names) == 8
     # OpenAI-style closed schemas.
     for schema in public_openai_tool_schemas():
         assert schema["type"] == "function"
@@ -540,7 +541,12 @@ def test_turn_detection_configuration_remains_functional() -> None:
         "threshold": 0.5,
         "silence_duration_ms": 750,
     }
-    assert build_turn_detection("semantic_vad", 500) == {"type": "semantic_vad"}
+    assert build_turn_detection("semantic_vad", 500) == {
+        "type": "semantic_vad",
+        "threshold": 0.1,
+        "prefix_padding_ms": 500,
+        "silence_duration_ms": 900,
+    }
 
 
 def test_build_realtime_instructions_wrapper_carries_personality_and_name() -> None:
