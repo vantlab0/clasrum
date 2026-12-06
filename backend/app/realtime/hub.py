@@ -370,6 +370,9 @@ class LessonSocket:
     active_student_turn_id: str | None = None
     pending_commit_turn_id: str | None = None
     pending_commit_request_id: str | None = None
+    # mic.unlock stashed when its gate's buffered audio was discarded; flushed
+    # by _finalize_response if the answer window is still open (see below).
+    deferred_mic_unlock: dict[str, Any] | None = None
     committed_turn_ids: set[str] = field(default_factory=set)
     audio_appended_chunks: int = 0
     lesson_finished: bool = False
@@ -1309,6 +1312,7 @@ class LessonRealtimeHub:
         socket.mic_unlocked = False
         socket.mic_request_id = None
         socket.audio_turn_active = False
+        socket.deferred_mic_unlock = None
         try:
             await socket.websocket.send_json(
                 {
@@ -1525,13 +1529,25 @@ class LessonRealtimeHub:
                 logger.debug("ignored locked audio.start lesson=%s", lesson_id)
                 return
             if socket.tutor_response_active or socket.active_response_id:
-                # Avelut: do not open a student mic path over an active tutor turn.
-                logger.debug(
-                    "ignored audio.start during tutor response lesson=%s active=%s",
+                # Barge-in: the student pressed the mic during an unlocked
+                # answer window while the tutor is still speaking. Cancel the
+                # tutor turn and accept the capture instead of silently
+                # ignoring audio.start — ignoring it dropped every following
+                # frame (audio_turn_active stayed False) and the tap looked
+                # dead. The window (mic_unlocked/request id) is preserved.
+                logger.warning(
+                    "audio.start barge-in during tutor response lesson=%s active=%s",
                     lesson_id,
                     socket.active_response_id,
                 )
-                return
+                try:
+                    if socket.qwen is not None:
+                        await socket.qwen.cancel_response()
+                except Exception:  # pragma: no cover
+                    logger.warning("barge-in cancel_response failed lesson=%s", lesson_id, exc_info=True)
+                await self._cancel_pending_work(socket, reason="audio_start_barge_in")
+                socket.active_response_id = None
+                socket.tutor_response_active = False
             if (
                 socket.mic_request_id
                 and request_id
@@ -2598,13 +2614,25 @@ class LessonRealtimeHub:
                 "request_id": call_id,
             }
             logger.info("wait_for_student accepted lesson=%s response_id=%s", lesson_id, response_id)
+            # Report the actually-configured turn detection (semantic_vad /
+            # server_vad when enabled) instead of always claiming "manual".
+            _td_settings = get_settings()
+            _td_value = (
+                "manual"
+                if build_turn_detection(
+                    _td_settings.qwen_turn_detection,
+                    _td_settings.qwen_vad_silence_ms,
+                )
+                is None
+                else _td_settings.qwen_turn_detection
+            )
             unlock_payload = {
                 MSG_TYPE: MSG_MIC_UNLOCK,
                 "lesson_id": lesson_id,
                 "request_id": call_id,
                 "reason": reason,
                 "requires_answer": True,
-                "turn_detection": "manual",
+                "turn_detection": _td_value,
             }
             gate = self._response_gate(socket, response_id, create=False) if response_id else None
             if gate is not None and not gate.released and not gate.discarded:
@@ -3473,7 +3501,12 @@ class LessonRealtimeHub:
                 gate.grace_task.cancel()
                 gate.grace_task = None
             gate.buffer.clear()
-            gate.pending_mic_unlock = None
+            # Preserve a deferred unlock instead of dropping it: flushed by
+            # _finalize_response while the answer window is still open; if
+            # the rollback below locks the mic, it is discarded there.
+            if gate.pending_mic_unlock is not None:
+                socket.deferred_mic_unlock = gate.pending_mic_unlock
+                gate.pending_mic_unlock = None
             gate.discarded = True
             gate.audio_done_event = None
             # If this response had asked the student to answer, that question
@@ -3787,6 +3820,32 @@ class LessonRealtimeHub:
             socket.lesson_id, gate.response_id, reason,
         )
 
+    async def _send_deferred_mic_unlock(self, socket: LessonSocket) -> None:
+        """Flush a mic.unlock stashed by a discarded gate, if still valid.
+
+        The unlock is only sent while the answer window is still open
+        (waiting + unlocked). If the discarded-question rollback locked the
+        mic, the stashed payload is dropped instead of reopening it.
+        """
+        unlock = socket.deferred_mic_unlock
+        if unlock is None:
+            return
+        socket.deferred_mic_unlock = None
+        if socket.closed.is_set() or not socket.waiting_for_student or not socket.mic_unlocked:
+            logger.info(
+                "deferred mic.unlock dropped lesson=%s waiting=%s unlocked=%s",
+                socket.lesson_id, socket.waiting_for_student, socket.mic_unlocked,
+            )
+            return
+        try:
+            await socket.websocket.send_json(unlock)
+            logger.warning(
+                "deferred mic.unlock sent lesson=%s request=%s",
+                socket.lesson_id, unlock.get("request_id"),
+            )
+        except Exception:  # pragma: no cover - transport teardown
+            logger.warning("deferred mic.unlock send failed lesson=%s", socket.lesson_id, exc_info=True)
+
     async def _finalize_response(
         self,
         socket: LessonSocket,
@@ -3815,6 +3874,7 @@ class LessonRealtimeHub:
             lifecycle.completed_at = time.monotonic()
             lifecycle.status = status or lifecycle.status or "done"
         socket.active_response_id = None if socket.active_response_id == response_id else socket.active_response_id
+        await self._send_deferred_mic_unlock(socket)
         has_board_call_in_response = bool(gate.has_board_call) if gate is not None else False
         board_satisfied = self._startup_board_ready(socket)
         logger.info(

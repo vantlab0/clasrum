@@ -67,6 +67,21 @@ void main() {
       expect(ptt.activate(), isNull);
     });
 
+    test('aborted start recovery: cancelTurn re-enables activation', () {
+      // Regression: an aborted _startListening (permission denied, playback
+      // still active, capture failure) left the controller in `active`;
+      // every later tap returned null from activate() and the button looked
+      // dead. cancelTurn (called on those abort paths) must restore idle
+      // while keeping the answer window open.
+      final ptt = PushToTalkController()..unlock('req_1');
+      expect(ptt.activate(), isNotNull);
+      expect(ptt.activate(), isNull, reason: 'stuck active: tap silently ignored');
+      ptt.cancelTurn();
+      expect(ptt.state, PttState.idle);
+      expect(ptt.unlocked, isTrue, reason: 'window/root request preserved');
+      expect(ptt.activate(), isNotNull, reason: 'tap works again after recovery');
+    });
+
     test('late result after new unlock cannot commit old bytes', () {
       final ptt = PushToTalkController(minSubmitBytes: 1600)
         ..unlock('req_1')

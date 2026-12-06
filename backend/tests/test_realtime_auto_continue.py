@@ -242,7 +242,81 @@ async def test_wait_for_student_tool_call_is_handled_locally() -> None:
     assert unlocks[0]["request_id"] == "call_1"
     assert unlocks[0]["reason"] == "Need the answer"
     assert unlocks[0]["requires_answer"] is True
-    assert unlocks[0]["turn_detection"] == "manual"
+    # Truthful turn-detection reporting: configured mode, never hard-coded.
+    from app.config import get_settings
+    from app.realtime.qwen_adapter import build_turn_detection
+
+    _s = get_settings()
+    _expected_td = (
+        "manual"
+        if build_turn_detection(_s.qwen_turn_detection, _s.qwen_vad_silence_ms) is None
+        else _s.qwen_turn_detection
+    )
+    assert unlocks[0]["turn_detection"] == _expected_td
+
+
+@pytest.mark.asyncio
+async def test_audio_start_barge_in_during_tutor_response_is_accepted() -> None:
+    """Pressing the mic while the tutor speaks must open capture, not be ignored."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    await hub._handle_qwen_tool_call(
+        socket,
+        "lesson-1",
+        {
+            "call_id": "call_1",
+            "name": "wait_for_student",
+            "arguments": "{}",
+            "response_id": "r1",
+        },
+    )
+    # Tutor is still speaking when the student presses the mic.
+    socket.tutor_response_active = True
+    socket.active_response_id = "r1"
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({
+            "type": CLIENT_AUDIO_START,
+            "reason": "answer",
+            "request_id": "call_1",
+        }),
+    )
+    assert socket.audio_turn_active is True
+    assert socket.active_response_id is None
+    assert socket.tutor_response_active is False
+    # Answer window preserved for the new capture.
+    assert socket.mic_unlocked is True
+    assert socket.waiting_for_student is True
+
+
+@pytest.mark.asyncio
+async def test_deferred_mic_unlock_flushed_only_while_window_open() -> None:
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.waiting_for_student = True
+    socket.mic_unlocked = True
+    socket.deferred_mic_unlock = {
+        "type": MSG_MIC_UNLOCK,
+        "request_id": "call_9",
+        "requires_answer": True,
+    }
+    await hub._send_deferred_mic_unlock(socket)
+    unlocks = [m for m in socket.websocket.sent if m.get("type") == MSG_MIC_UNLOCK]
+    assert len(unlocks) == 1
+    assert unlocks[0]["request_id"] == "call_9"
+    assert socket.deferred_mic_unlock is None
+
+    # Window closed (rollback): stashed unlock must be dropped, not sent.
+    socket.waiting_for_student = False
+    socket.mic_unlocked = False
+    socket.deferred_mic_unlock = {"type": MSG_MIC_UNLOCK, "request_id": "call_10"}
+    await hub._send_deferred_mic_unlock(socket)
+    unlocks = [m for m in socket.websocket.sent if m.get("type") == MSG_MIC_UNLOCK]
+    assert len(unlocks) == 1
+    assert socket.deferred_mic_unlock is None
 
 
 @pytest.mark.asyncio

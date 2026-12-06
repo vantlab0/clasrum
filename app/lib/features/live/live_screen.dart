@@ -869,22 +869,68 @@ class _LiveScreenState extends State<LiveScreen>
   }
 
 
-  Future<void> _onMicPressed() async {
+  // --- Push-to-talk press/release -------------------------------------------
+  // Press down starts capture immediately (barge-in if the tutor is speaking);
+  // releasing after a genuine hold submits. A quick tap from idle toggles
+  // listening on (hands-free answer), and the next quick tap submits — so
+  // both hold-to-talk and tap-to-talk work on the same button.
+  DateTime? _micPressDownAt;
+  bool _micPressStartedCapture = false;
+
+  void _onMicPressDown() {
+    _micPressDownAt = DateTime.now();
+    _micPressStartedCapture = false;
     if (_connecting || _submittingTurn || !_micUnlockedForQuestion) return;
-    if (_micPhase == _MicPhase.listening) {
-      // Tap ends an answer turn; long-press cancels it and keeps the window open.
-      await _finishListening(manualStop: true);
+    if (_micPhase == _MicPhase.idle) {
+      _micPressStartedCapture = true;
+      unawaited(_activateMic());
+    }
+  }
+
+  void _onMicPressUp() {
+    final downAt = _micPressDownAt;
+    final startedByPress = _micPressStartedCapture;
+    _micPressDownAt = null;
+    _micPressStartedCapture = false;
+    if (downAt == null) return;
+    if (_micPhase == _MicPhase.starting) {
+      // Quick tap: capture is still starting; let it land in listening
+      // (tap-to-talk toggle-on) instead of submitting an empty press.
       return;
     }
-    if (_micPhase == _MicPhase.idle) {
-      await _activateMic();
+    if (_micPhase != _MicPhase.listening) return;
+    final held = DateTime.now().difference(downAt);
+    if (startedByPress && held < const Duration(milliseconds: 500)) {
+      // Quick tap from idle: toggle listening on, keep capturing hands-free.
+      return;
     }
+    // Hold-to-talk release, or tap while already listening: submit now.
+    unawaited(_finishListening(manualStop: true));
+  }
+
+  void _onMicPressCancel() {
+    // Gesture cancelled (e.g. pointer left the button): never submit a
+    // partial capture; if this press started capture, keep toggle-listening.
+    _micPressDownAt = null;
+    _micPressStartedCapture = false;
   }
 
   /// Student pressed the mic: barge in immediately and open a fresh turn.
   Future<void> _activateMic() async {
-    final activation = _ptt.activate();
-    if (activation == null) return;
+    var activation = _ptt.activate();
+    if (activation == null) {
+      // Recovery: a previous _startListening attempt may have aborted after
+      // _ptt.activate() succeeded (permission denied, playback still active,
+      // camera open, ...), leaving the controller stuck in `active` while
+      // the UI is idle. Without this reset every later tap silently returns
+      // null here and the button looks dead. cancelTurn keeps the answer
+      // window (request id) open for a fresh press.
+      if (_micUnlockedForQuestion && _micPhase == _MicPhase.idle) {
+        _ptt.cancelTurn();
+        activation = _ptt.activate();
+      }
+      if (activation == null) return;
+    }
     _logMic('Push-to-talk pressed', extra: activation.requestId);
     // Barge-in: stop tutor speech locally and cancel the server response,
     // while keeping this answer window unlocked.
@@ -966,7 +1012,11 @@ class _LiveScreenState extends State<LiveScreen>
         !_ptt.isCurrent(generation)) {
       return;
     }
-    if (_cameraActive || _cameraOpening) return;
+    if (_cameraActive || _cameraOpening) {
+      // Do not leave _ptt stuck in `active` (see _activateMic recovery).
+      _ptt.cancelTurn();
+      return;
+    }
 
     // Reflect the tap immediately: capture is starting (permission, playback
     // drain and echo decay pending). This is not "listening" yet; the UI
@@ -977,6 +1027,9 @@ class _LiveScreenState extends State<LiveScreen>
     try {
       final hasPermission = await _recorder.hasPermission();
       if (!hasPermission) {
+        // Keep the answer window open for a retry once permission is granted;
+        // only reset the stuck push-to-talk activation.
+        _ptt.cancelTurn();
         if (!mounted) return;
         setState(() {
           _micPhase = _MicPhase.idle;
@@ -1000,6 +1053,7 @@ class _LiveScreenState extends State<LiveScreen>
           !_ptt.isActive ||
           !_ptt.isCurrent(generation) ||
           _isAiPlaybackActive) {
+        _ptt.cancelTurn();
         if (mounted && _micPhase == _MicPhase.starting) {
           setState(() => _micPhase = _MicPhase.idle);
         }
@@ -1065,15 +1119,17 @@ class _LiveScreenState extends State<LiveScreen>
         },
         onError: (_) {
           _micContinuous = false;
-          _micUnlockedForQuestion = false;
-          _activeMicRequestId = null;
+          // Keep the answer window open for a retry: only reset the stuck
+          // push-to-talk activation. Destroying the window here left the
+          // button permanently dead after one transient capture failure.
+          _ptt.cancelTurn();
           if (!mounted) return;
           unawaited(_stopMic(
             discard: true,
             silent: false,
             notifyServer: false,
           ));
-          setState(() => _error = 'Microphone capture failed.');
+          setState(() => _error = 'Microphone capture failed. Tap the mic to retry.');
         },
         cancelOnError: true,
       );
@@ -1137,14 +1193,15 @@ class _LiveScreenState extends State<LiveScreen>
     } catch (e, st) {
       debugPrint('[LiveScreen] Microphone start failed: $e\n$st');
       _micContinuous = false;
-      _micUnlockedForQuestion = false;
-      _activeMicRequestId = null;
+      // Keep the answer window open for a retry (see stream onError): only
+      // the push-to-talk activation is reset, never the backend window.
+      _ptt.cancelTurn();
       _micCaptureSuspended = false;
       await _stopMic(discard: true, silent: true, notifyServer: false);
       if (!mounted) return;
       setState(() {
         _micPhase = _MicPhase.idle;
-        _error = 'Microphone access failed: $e';
+        _error = 'Microphone access failed. Tap the mic to retry.';
       });
     }
   }
@@ -1603,7 +1660,7 @@ class _LiveScreenState extends State<LiveScreen>
 
           Positioned(
             left: 4,
-            bottom: MediaQuery.of(context).padding.bottom + 28,
+            bottom: MediaQuery.of(context).padding.bottom + 48,
             child: IgnorePointer(
               ignoring: true,
               child: TutorAvatarOverlay(
@@ -1625,7 +1682,9 @@ class _LiveScreenState extends State<LiveScreen>
                   micPhase: _micPhase,
                   micUnlocked: _micUnlockedForQuestion,
                   connecting: _connecting,
-                  onMicPressed: _onMicPressed,
+                  onMicPressDown: _onMicPressDown,
+                  onMicPressUp: _onMicPressUp,
+                  onMicPressCancel: _onMicPressCancel,
                   onMicCancel: _cancelListening,
                   onCameraPressed: _openCamera,
                   pulse: _pulseController,
@@ -1764,7 +1823,9 @@ class _BottomControls extends StatelessWidget {
     required this.micPhase,
     required this.micUnlocked,
     required this.connecting,
-    required this.onMicPressed,
+    required this.onMicPressDown,
+    required this.onMicPressUp,
+    required this.onMicPressCancel,
     required this.onMicCancel,
     required this.onCameraPressed,
     required this.pulse,
@@ -1774,7 +1835,9 @@ class _BottomControls extends StatelessWidget {
   final _MicPhase micPhase;
   final bool micUnlocked;
   final bool connecting;
-  final VoidCallback onMicPressed;
+  final VoidCallback onMicPressDown;
+  final VoidCallback onMicPressUp;
+  final VoidCallback onMicPressCancel;
   final VoidCallback onMicCancel;
   final VoidCallback onCameraPressed;
   final Animation<double> pulse;
@@ -1788,7 +1851,9 @@ class _BottomControls extends StatelessWidget {
         _MicControl(
           phase: micPhase,
           enabled: !connecting && micUnlocked,
-          onPressed: onMicPressed,
+          onPressDown: onMicPressDown,
+          onPressUp: onMicPressUp,
+          onPressCancel: onMicPressCancel,
           onCancel: onMicCancel,
           pulse: pulse,
           waveLevels: waveLevels,
@@ -1868,7 +1933,9 @@ class _MicControl extends StatelessWidget {
   const _MicControl({
     required this.phase,
     required this.enabled,
-    required this.onPressed,
+    required this.onPressDown,
+    required this.onPressUp,
+    required this.onPressCancel,
     required this.onCancel,
     required this.pulse,
     required this.waveLevels,
@@ -1876,7 +1943,9 @@ class _MicControl extends StatelessWidget {
 
   final _MicPhase phase;
   final bool enabled;
-  final VoidCallback onPressed;
+  final VoidCallback onPressDown;
+  final VoidCallback onPressUp;
+  final VoidCallback onPressCancel;
   final VoidCallback onCancel;
   final Animation<double> pulse;
   final List<double> waveLevels;
@@ -1943,10 +2012,14 @@ class _MicControl extends StatelessWidget {
               ),
               child: Material(
                 color: Colors.transparent,
-                child: InkWell(
-                  onTap: enabled ? onPressed : null,
+                // Real press-and-hold push-to-talk (down=start, up=submit)
+                // plus tap-to-toggle; long-press cancels the answer.
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTapDown: enabled ? (_) => onPressDown() : null,
+                  onTapUp: enabled ? (_) => onPressUp() : null,
+                  onTapCancel: enabled ? onPressCancel : null,
                   onLongPress: enabled && listening ? onCancel : null,
-                  borderRadius: BorderRadius.circular(999),
                   child: Center(
                     child: AnimatedSwitcher(
                       duration: const Duration(milliseconds: 180),
