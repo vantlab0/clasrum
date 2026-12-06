@@ -80,8 +80,9 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
-# Keep this low so the tutor teaches in natural turns instead of monologuing.
-MAX_AUTO_CONTINUES_PER_TURN = 1
+# 0 = no auto-continue after plain responses (most conversational). Tool-result
+# continuations are still handled separately.
+MAX_AUTO_CONTINUES_PER_TURN = 0
 AUTO_CONTINUE_COOLDOWN_SECONDS = 2.0
 
 # Diagnostic threshold for an unusually long audio gate. It never releases

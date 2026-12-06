@@ -924,7 +924,7 @@ class _LiveScreenState extends State<LiveScreen>
     setState(() => _micPhase = _MicPhase.idle);
   }
 
-  /// Open the microphone only for the answer window granted by `mic.unlock`.
+  /// Open the microphone for the answer window granted by `mic.unlock`.
   Future<void> _unlockMicForQuestion({
     required String requestId,
     String? reason,
@@ -936,7 +936,6 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _micUnlockedForQuestion = true;
     _activeMicRequestId = requestId;
-    // Push-to-talk: unlock grants permission only; capture starts on tap.
     _ptt.unlock(requestId);
     _micGate.unlock();
     _micGate.echoDecay = echoDecay;
@@ -950,6 +949,10 @@ class _LiveScreenState extends State<LiveScreen>
         }
       });
     }
+    // Natural turn flow: auto-start listening once the tutor finishes speaking.
+    final activation = _ptt.activate();
+    if (activation == null) return;
+    await _startListening(turnGeneration: activation.generation);
   }
 
   Future<void> _lockMicLocally() async {
