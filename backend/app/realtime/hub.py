@@ -80,11 +80,9 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
-# A long cap allowed the tutor to keep talking to itself for minutes when a
-# student went silent. Keep automatic teaching (so a lesson still progresses),
-# but bound it to a handful of steps per student turn.
-MAX_AUTO_CONTINUES_PER_TURN = 8
-AUTO_CONTINUE_COOLDOWN_SECONDS = 1.0
+# Keep this low so the tutor teaches in natural turns instead of monologuing.
+MAX_AUTO_CONTINUES_PER_TURN = 1
+AUTO_CONTINUE_COOLDOWN_SECONDS = 2.0
 
 # Diagnostic threshold for an unusually long audio gate. It never releases
 # speech: Qwen has no reliable early "this response will call a tool" metadata,
@@ -4730,13 +4728,12 @@ def _teacher_instructions(
         f"narration. NEVER write standalone labels/placeholders like 'Definition', "
         f"'Intuition', 'Example', 'Step 1', 'Explanation', or 'Let's start'; instead write "
         f"the real definition, intuition, example, or step content itself. Do not write "
-        f"what you are about to do; write the content. (5) KEEP TEACHING AUTOMATICALLY. "
-        f"The backend starts your next response as soon as yours ends, so continue with "
-        f"the next small teaching step instead of stopping or staying silent. Each new "
-        f"board line is placed below the previous one; when the board fills it is cleared "
-        f"automatically and you should simply keep teaching. Do not wait for the student "
-        f"after every question: rhetorical questions and quick understanding checks are "
-        f"part of your teaching, so carry on explaining them yourself. (6) Call "
+        f"what you are about to do; write the content. (5) Teach in natural turns. "
+        f"Explain one small piece clearly, then pause and give the student room to respond. "
+        f"Do not monologue for long. Each new board line is placed below the previous one; "
+        f"when the board fills it is cleared automatically. Do not wait for the student "
+        f"after every rhetorical question, but do pause after a real teaching point so the "
+        f"conversation feels natural. (6) Call "
         f"wait_for_student ONLY when you have asked a direct question and genuinely need "
         f"the student's answer before you can continue. That call unlocks the student's "
         f"microphone automatically; stop speaking and listen for the answer. Never call "
