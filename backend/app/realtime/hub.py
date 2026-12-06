@@ -86,6 +86,17 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 # wait_for_student continuations are handled separately.
 MAX_AUTO_CONTINUES_PER_TURN = 1
 AUTO_CONTINUE_COOLDOWN_SECONDS = 2.0
+# Sent immediately before an automatic follow-up response so the tutor picks up
+# the lesson instead of hallucinating a student answer and praising it.
+AUTO_CONTINUE_INSTRUCTION = (
+    "System instruction: Continue teaching naturally from where you left off. "
+    "No student has answered: do not say 'you are right', 'well done', 'thanks', "
+    "or repeat the student's name as if they had just spoken. Do not restart, "
+    "re-summarise, or comment on your own previous turn. Go straight to the next "
+    "small teaching step: write the content with the board tool first when needed, "
+    "then explain it aloud in short, natural speech. Pause with wait_for_student "
+    "only when you genuinely need the student's answer."
+)
 
 # Diagnostic threshold for an unusually long audio gate. It never releases
 # speech: Qwen has no reliable early "this response will call a tool" metadata,
@@ -4368,6 +4379,7 @@ class LessonRealtimeHub:
             socket,
             origin_response_id=response_id,
             reason="auto_continue",
+            prompt=AUTO_CONTINUE_INSTRUCTION,
         )
         if requested:
             logger.info(
@@ -4723,7 +4735,11 @@ _TUTOR_PACE_AND_FORMAT = (
     "the board happens ONLY by calling the tool; never claim a board write without "
     "the tool call, and never stay silent after such an announcement.\n\n"
     "Do not re-write content already on the board; never repeat the lesson title or "
-    "key terms already written."
+    "key terms already written.\n\n"
+    "Never thank, praise, or agree with the student as if they had just answered "
+    "when they have not: no 'you are right', 'well done', or their name used as a "
+    "filler acknowledgment at the start of a turn. Continue the teaching directly "
+    "from the last point instead of commenting on your own previous speech."
 )
 
 

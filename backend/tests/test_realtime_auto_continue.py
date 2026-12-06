@@ -103,6 +103,10 @@ async def test_completed_teaching_response_auto_continues_once() -> None:
     # Exactly one bounded follow-up, then the tutor stops (no monologue).
     assert qwen.create_response_count == 1
     assert socket.auto_continue_count == 1
+    # The follow-up must not hallucinate a student answer or praise them.
+    assert len(qwen.prompt_texts) == 1
+    assert "No student has answered" in qwen.prompt_texts[0]
+    assert "student-1" not in qwen.prompt_texts[0]
 
 
 @pytest.mark.asyncio

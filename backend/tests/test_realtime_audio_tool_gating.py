@@ -961,7 +961,10 @@ async def test_confirmed_missing_audio_truncates_and_repeats_once() -> None:
     truncated = socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
     assert [m["reason"] for m in truncated] == ["audio_sequence_missing"]
     assert socket.audio_gap_count == 1
-    assert len(qwen.prompt_texts) == 0  # audio gaps never create a response
+    # Only the bounded auto-continue instruction; audio gaps never prompt a repeat.
+    assert len(qwen.prompt_texts) == 1
+    assert "Continue teaching naturally" in qwen.prompt_texts[0]
+    assert "gap" not in qwen.prompt_texts[0].lower()
     assert socket.audio_gap_count == 1
     assert reasons.count("audio_gap_repeat") == 0  # no gap-created response
     assert qwen.create_response_count == 1  # one bounded auto-continue only
@@ -1111,7 +1114,9 @@ async def test_gap_repeat_is_bounded_to_one_attempt() -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert len(qwen.prompt_texts) == 0
+    # Only the bounded auto-continue instruction; no gap-repeat was prompted.
+    assert len(qwen.prompt_texts) == 1
+    assert "gap" not in qwen.prompt_texts[0].lower()
     assert socket.audio_gap_repeats == 0  # no gap repeat response in manual mode
     assert len(socket.websocket.of_type(MSG_AUDIO_TRUNCATED)) == 2
 
