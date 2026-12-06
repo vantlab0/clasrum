@@ -91,14 +91,21 @@ async def lesson_id(seeded_student, make_lesson):
 def test_realtime_tools_expose_intents_and_hide_internal_board_tools():
     schemas = public_openai_tool_schemas()
     names = {s["function"]["name"] for s in schemas}
-    assert "board_intent" not in names  # legacy vector intent is internal only
-    assert "request_svg_illustration" in names
-    assert "board_highlight" in names
-    assert "board_clear_region" in names
+    # Exactly two public board tools.
+    assert "write_on_board" in names
+    assert "illustrate_on_board" in names
+    board_tools = {"write_on_board", "illustrate_on_board"}
+    assert len([n for n in names if n in board_tools]) == 2
+    # Obsolete/duplicate intent/drawing tools are not exposed.
+    for forbidden in (
+        "board_intent", "board_highlight", "board_clear_region",
+        "board_write_text", "board_draw_diagram", "board_draw_template",
+        "create_board_visual", "request_svg_illustration",
+    ):
+        assert forbidden not in names
+    # Lesson/control tools remain available.
     assert "lesson_next_concept" in names
-    assert "board_write_text" not in names
-    assert "board_draw_diagram" not in names
-    # The predefined-template tool is gone for good.
+    assert "wait_for_student" in names
     assert "board_draw_template" not in names
     assert not any("template" in name for name in names)
 

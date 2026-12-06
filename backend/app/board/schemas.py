@@ -119,31 +119,35 @@ Text2000 = Annotated[str, Field(min_length=1, max_length=MAX_TEXT)]
 ShortText = Annotated[str, Field(min_length=1, max_length=MAX_SHORT_TEXT)]
 
 
-# The realtime tutor writes ONE short chalk line per tool call. This is a hard
-# server-side guarantee: even if the model emits a paragraph or several lines,
-# a single board_write_on_board call can only ever put one short line on the
-# board. Additional teaching content must arrive in additional tool calls.
-MAX_BOARD_LINE_WORDS = 8
-MAX_BOARD_LINE_CHARS = 80
+# Board write text: bounded but NOT silently truncated. The model may write
+# headings, paragraphs, definitions, lists, or LaTeX in one call.
+MAX_BOARD_WRITE_CHARS = 5000
+
+
+def _normalize_board_write_text(value: Any) -> str:
+    """Normalize line endings and trim outer whitespace without truncating content."""
+    text = str(value).replace("\r\n", "\n").replace("\r", "\n").strip()
+    # Collapse only excessive blank-line runs; preserve intentional structure.
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text
+
+
+BoardWriteText = Annotated[
+    str,
+    BeforeValidator(_normalize_board_write_text),
+    Field(min_length=1, max_length=MAX_BOARD_WRITE_CHARS),
+]
+
+# Backward-compat aliases (older code/tests may import these names).
+MAX_BOARD_LINE_WORDS = MAX_BOARD_WRITE_CHARS
+MAX_BOARD_LINE_CHARS = MAX_BOARD_WRITE_CHARS
 
 
 def _to_single_board_line(value: Any) -> str:
-    """Collapse model text into one short line (first N words, no newlines)."""
-    collapsed = " ".join(str(value).split())
-    if len(collapsed) > MAX_BOARD_LINE_CHARS:
-        head = collapsed[:MAX_BOARD_LINE_CHARS]
-        collapsed = head.rsplit(" ", 1)[0] or head
-    words = collapsed.split(" ")
-    if len(words) > MAX_BOARD_LINE_WORDS:
-        collapsed = " ".join(words[:MAX_BOARD_LINE_WORDS])
-    return collapsed
+    return _normalize_board_write_text(value)
 
 
-BoardLineText = Annotated[
-    str,
-    BeforeValidator(_to_single_board_line),
-    Field(min_length=1, max_length=MAX_SHORT_TEXT),
-]
+BoardLineText = BoardWriteText
 LabelText = Annotated[str, Field(min_length=1, max_length=MAX_LABEL)]
 IdText = Annotated[str, Field(min_length=1, max_length=MAX_ID)]
 
@@ -914,29 +918,29 @@ class HighlightArgs(StrictModel):
 # ---------------------------------------------------------------------------
 
 class WriteOnBoardArgs(StrictModel):
-    """``board_write_on_board`` -> ``write_text`` / ``write_heading``.
+    """``write_on_board`` -> ``write_text`` / ``write_heading``.
 
-    Small, meaningful teaching content written directly by the realtime lecturer.
-    The ``style`` field maps to the appropriate board event payload.
+    Board text written directly by the realtime tutor. Supports headings,
+    paragraphs, definitions, lists, text and LaTeX formulas.
     """
 
-    text: BoardLineText = Field(
+    text: BoardWriteText = Field(
         description=(
-            "ONE single short line of actual teaching content to write on the board "
-            "(1-8 words, max 80 chars). No newlines, no paragraphs, no lists. Write "
-            "one line per call and make a separate call for each additional line. "
-            "Even one or two words is fine. Write the real content itself, never a "
-            "meta label or narration such as 'Definition', 'Intuition', 'Example', "
-            "'Step 1', or 'Let us discuss'."
+            "Teaching content to write on the board. May be a heading, paragraph, "
+            "definition, bullet/numbered list, plain text, or a LaTeX formula. "
+            "Write real teaching content (not meta narration)."
         )
     )
     style: Literal[
-        "h1", "h2", "h3", "h4", "h5", "h6", "body", "small", "equation", "label"
+        "h1", "h2", "h3", "h4", "h5", "h6",
+        "body", "paragraph", "small", "equation", "label",
+        "definition", "list", "bullet_list", "numbered_list",
     ] = Field(
+        default="body",
         description=(
-            "Text style: h1..h6, body, small, equation, label. "
-            "h1 is accepted for compatibility but renders at the H2 size."
-        )
+            "Content style: h1..h6, body/paragraph, definition, list/bullet_list/numbered_list, "
+            "equation (LaTeX), label, small. h1 renders at H2 size for readability."
+        ),
     )
     color: ColorStr | None = Field(default=None, description="Text colour; chalk role or #RRGGBB.")
     highlight: bool = Field(default=False, description="Whether to highlight the written text.")
@@ -947,20 +951,21 @@ class WriteOnBoardArgs(StrictModel):
         default=None, description="Whether to underline the written text."
     )
     position: Literal["next_line", "left", "center", "right"] = Field(
+        default="next_line",
         description=(
-            "Semantic hint only; the server always appends the new line below the "
-            "previous one in a single down-the-page column."
-        )
+            "Semantic placement hint; the server places content on the board and keeps layout safe."
+        ),
     )
     writing_style: Literal["progressive", "instant"] = Field(
-        description=" progressive = animate as if writing; instant = appear without animation."
+        default="progressive",
+        description="progressive = animate as if writing; instant = appear immediately.",
     )
     related_concept: IdText | None = Field(
         default=None, description="Optional lesson concept identifier."
     )
     side_preference: Literal["auto", "left", "right"] = Field(
         default="auto",
-        description="Preferred horizontal side for layout when space allows. 'auto' lets the layout manager decide.",
+        description="Preferred horizontal side when space allows. 'auto' lets layout decide.",
     )
 
     def _heading_level(self) -> int:
@@ -971,21 +976,17 @@ class WriteOnBoardArgs(StrictModel):
         return 0
 
     def build_payload(self) -> dict[str, Any]:
-        """Build a write_text-compatible payload with semantic layout hints.
-
-        Physical coordinates are assigned by BlackboardLayoutManager in the
-        registry execution path; this payload carries semantic hints only.
-        """
+        """Build a write_text-compatible payload with semantic layout hints."""
         style = self.style.strip().lower()
         text = self.text
         heading_level = self._heading_level()
 
         payload: dict[str, Any] = {
             "text": text,
-            "color": self.color or ("blue" if self._heading_level() > 0 else "primary"),
+            "color": self.color or ("blue" if heading_level > 0 else "primary"),
             "highlight": self.highlight,
             "highlight_color": self.highlight_color or "yellow",
-            "underline": self.underline if self.underline is not None else self._heading_level() > 0,
+            "underline": self.underline if self.underline is not None else heading_level > 0,
             "writing_style": self.writing_style,
             "related_concept": self.related_concept,
             # Semantic layout hints consumed by BlackboardLayoutManager.
@@ -994,12 +995,15 @@ class WriteOnBoardArgs(StrictModel):
         }
 
         if heading_level > 0:
-            # Render at H2 or smaller; H1 typography is intentionally unused.
             payload["style"] = "subheading"
             payload["heading_level"] = heading_level
         elif style == "equation":
             payload["style"] = "equation"
             payload["latex"] = text
+        elif style in {"definition"}:
+            payload["style"] = "definition"
+        elif style in {"list", "bullet_list", "numbered_list"}:
+            payload["style"] = style
         elif style == "label":
             payload["style"] = "label"
         elif style == "small":
@@ -1013,71 +1017,43 @@ class WriteOnBoardArgs(StrictModel):
 
 
 # ---------------------------------------------------------------------------
-# new: complex visual generation via Qwen3.7-Flash (Phase 2 / §2B)
+# illustration tool (single public board illustration tool)
 # ---------------------------------------------------------------------------
 
-class CreateBoardVisualArgs(StrictModel):
-    """``create_board_visual`` → delegates to Qwen3.7-Flash board director.
+class IllustrateOnBoardArgs(StrictModel):
+    """``illustrate_on_board`` -> generate and display an SVG illustration."""
 
-    Generates a structured drawing plan for complex educational visuals:
-    diagrams, illustrations, tables, graphs, flowcharts, etc. The plan is
-    validated, repaired if needed, and persisted as a ``draw_plan`` board event.
-    """
-
-    visual_type: Literal[
-        "diagram",
-        "illustration",
-        "comparison_table",
-        "data_table",
-        "flowchart",
-        "graph",
-        "mathematical_diagram",
-        "physics_diagram",
-        "electrical_circuit",
-        "engineering_illustration",
-        "process_diagram",
-        "structured_explanation",
-    ] = Field(default="diagram", description="Type of complex visual to generate.")
-    instruction: ShortText = Field(description="Instruction describing what the visual should teach.")
-    complexity: Literal["simple", "medium", "detailed"] = Field(
-        default="detailed",
-        description="Complexity level: simple (few elements), medium (moderate detail), detailed (rich diagram).",
-    )
-    context: Any = Field(
-        default=None,
-        description="Lesson context passed to the board director (topic, concepts, recent transcript, current board content).",
-    )
-    related_concept: IdText | None = Field(
-        default=None, description="Optional lesson concept identifier to focus the visual."
-    )
-
-    def build_payload(self) -> dict[str, Any]:
-        # Delegate to the board director by returning instructions;
-        # the actual execution happens in the registry _execute_intent path.
-        return {
-            "visual_type": self.visual_type,
-            "instruction": self.instruction,
-            "complexity": self.complexity,
-            "context": self.context,
-            "related_concept": self.related_concept,
-        }
-
-
-class CreateSvgIllustrationArgs(StrictModel):
-    """``request_svg_illustration`` -> text model generates a detailed SVG."""
-
-    visual_brief: Annotated[str, Field(min_length=8, max_length=1200)] = Field(
+    visual_brief: Annotated[str, Field(min_length=4, max_length=1600)] = Field(
         description=(
-            "A rich, concrete brief for the illustration: viewpoint/cross-section, "
-            "the real structures to show, the exact labels, arrows and equations "
-            "needed, and the level of realism/detail expected."
+            "Concrete visual brief: what to draw (diagram/chart/structure/process), "
+            "key labels, arrows, equations, viewpoint/cross-section, and important details. "
+            "Be specific and accurate."
         )
     )
     context: Any = Field(
         default=None,
-        description="Optional extra lesson context (region_hint, recent focus).",
+        description="Optional extra context (region_hint, focus).",
     )
     related_concept: IdText | None = Field(default=None)
+    # Legacy fields accepted for backward compatibility (ignored by SVG pipeline).
+    visual_type: str | None = Field(default=None, exclude=True)
+    instruction: str | None = Field(default=None, exclude=True)
+    complexity: str | None = Field(default=None, exclude=True)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_legacy_instruction(cls, value: Any) -> Any:
+        """Accept legacy instruction/intent fields used by older callers."""
+        if isinstance(value, dict):
+            data = dict(value)
+            if not str(data.get("visual_brief") or "").strip():
+                for key in ("instruction", "intent", "prompt", "description"):
+                    v = data.get(key)
+                    if isinstance(v, str) and v.strip():
+                        data["visual_brief"] = v.strip()
+                        break
+            return data
+        return value
 
     def build_payload(self) -> dict[str, Any]:
         return {
@@ -1085,6 +1061,18 @@ class CreateSvgIllustrationArgs(StrictModel):
             "context": self.context,
             "related_concept": self.related_concept,
         }
+
+
+# Backward-compat aliases for internal/legacy code paths.
+CreateSvgIllustrationArgs = IllustrateOnBoardArgs
+
+
+class CreateBoardVisualArgs(IllustrateOnBoardArgs):
+    """Legacy alias; consolidated into illustrate_on_board SVG pipeline."""
+
+    visual_type: str | None = Field(default="diagram")
+    instruction: str | None = Field(default=None)
+    complexity: str | None = Field(default="detailed")
 
 
 class ClearArgs(StrictModel):
@@ -1286,15 +1274,15 @@ class ToolSpec(StrictModel):
 
 
 # (name, event_type, target_mode, args_model, description, allowed element types)
+# Board tools: only 2 are exposed to the realtime tutor (write_on_board, illustrate_on_board).
+# The remaining low-level tools stay internal for compatibility/tests.
 _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple[str, ...]], ...] = (
     (
         "board_write_text",
         "write_text",
         "new",
         WriteTextArgs,
-        "Write a block of chalk text (body/heading/subheading/label/caption/note/code). "
-        "Positions and sizes are normalized to [0,1] of the board, origin top-left. "
-        "Use for explanations, steps, code snippets (style='code') and short notes.",
+        "Write a block of chalk text (body/heading/subheading/label/caption/note/code).",
         (),
     ),
     (
@@ -1302,8 +1290,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "write_heading",
         "new",
         WriteHeadingArgs,
-        "Write a heading at H2 size. level=1 is accepted for old callers but renders "
-        "as level=2. Keep headings short and place them near the top of the board.",
+        "Write a heading at H2 size.",
         (),
     ),
     (
@@ -1311,8 +1298,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "write_definition",
         "new",
         WriteDefinitionArgs,
-        "Write a formal definition with a highlighted term. Use once per key concept "
-        "after building intuition.",
+        "Write a formal definition with a highlighted term.",
         (),
     ),
     (
@@ -1320,8 +1306,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "write_bullet_list",
         "new",
         WriteBulletListArgs,
-        "Write 1-20 bullet or numbered points. Great for steps, properties, or a "
-        "worked-example breakdown.",
+        "Write 1-20 bullet or numbered points.",
         (),
     ),
     (
@@ -1329,22 +1314,15 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "update_text",
         "existing",
         UpdateTextArgs,
-        "Replace text/style/color/position of an existing text element (e.g. correct a "
-        "mistake). Requires the element_id returned by the original write tool.",
-        (
-            "write_text",
-            "write_heading",
-            "write_definition",
-            "write_bullet_list",
-        ),
+        "Replace text/style/color/position of an existing text element.",
+        ("write_text", "write_heading", "write_definition", "write_bullet_list"),
     ),
     (
         "board_write_equation",
         "write_equation",
         "new",
         WriteEquationArgs,
-        "Write a LaTeX equation. Use standard LaTeX math syntax without $ delimiters. "
-        "Place equations after the intuition that motivates them.",
+        "Write a LaTeX equation. Use standard LaTeX math syntax without $ delimiters.",
         (),
     ),
     (
@@ -1352,7 +1330,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "update_equation",
         "existing",
         UpdateEquationArgs,
-        "Replace the LaTeX of an existing equation element. Requires its element_id.",
+        "Replace the LaTeX of an existing equation element.",
         ("write_equation",),
     ),
     (
@@ -1360,7 +1338,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "highlight_equation",
         "existing",
         HighlightEquationArgs,
-        "Draw attention to an existing equation (box or underline) with a chalk color.",
+        "Draw attention to an existing equation.",
         ("write_equation",),
     ),
     (
@@ -1368,8 +1346,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_line",
         "new",
         DrawLineArgs,
-        "Draw a straight line between two normalized points. Use for axes, separators "
-        "and simple sketches.",
+        "Draw a straight line between two normalized points.",
         (),
     ),
     (
@@ -1377,8 +1354,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_shape",
         "new",
         DrawShapeArgs,
-        "Draw a shape primitive (rect, circle, ellipse, triangle, polygon, rhombus, "
-        "cylinder). For polygon provide 3+ normalized points.",
+        "Draw a shape primitive.",
         (),
     ),
     (
@@ -1386,8 +1362,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_path",
         "new",
         DrawPathArgs,
-        "Draw a freehand smooth path from 2+ normalized points. Use for curves, "
-        "underline strokes and quick sketches.",
+        "Draw a freehand smooth path from 2+ normalized points.",
         (),
     ),
     (
@@ -1395,8 +1370,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_arrow",
         "new",
         DrawArrowArgs,
-        "Draw an arrow between two normalized points, optionally curved and labelled. "
-        "Use for flow, force directions and cause-effect.",
+        "Draw an arrow between two normalized points.",
         (),
     ),
     (
@@ -1404,8 +1378,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "draw_diagram",
         "new",
         DrawDiagramArgs,
-        "Draw a labelled node/edge diagram (flowchart, circuit, force, biology, "
-        "concept_map, geometry, generic). Node ids are referenced by edges.",
+        "Draw a labelled node/edge diagram.",
         (),
     ),
     (
@@ -1413,9 +1386,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "create_coordinate_system",
         "new",
         CreateCoordinateSystemArgs,
-        "Create a 2D coordinate system / plot area. Returns element_id; pass it as "
-        "coordinate_system_id to the plot tools. Choose ranges that show the feature "
-        "you are teaching.",
+        "Create a 2D coordinate system / plot area.",
         (),
     ),
     (
@@ -1423,8 +1394,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "plot_function",
         "new",
         PlotFunctionArgs,
-        "Plot y = f(x) on an existing coordinate system. The backend samples the "
-        "expression safely; you only supply the expression and optional x domain.",
+        "Plot y = f(x) on an existing coordinate system.",
         (),
     ),
     (
@@ -1432,8 +1402,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "plot_points",
         "new",
         PlotPointsArgs,
-        "Plot labelled data points on an existing coordinate system. Points are data "
-        "coordinates, not normalized board positions.",
+        "Plot labelled data points on an existing coordinate system.",
         (),
     ),
     (
@@ -1449,7 +1418,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "erase",
         "new",
         EraseArgs,
-        "Erase the whole board (scope='all') or a rectangular region (scope='region').",
+        "Erase the whole board or a rectangular region.",
         (),
     ),
     (
@@ -1457,19 +1426,15 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "erase_element",
         "existing",
         EraseElementArgs,
-        "Remove one existing element by id (soft delete, replay-safe).",
+        "Remove one existing element by id.",
         (),
     ),
-    # `board_highlight` is handled specially: exposed to the realtime model as a
-    # lightweight intent tool (target + style) while remaining executable with the
-    # internal low-level arguments (target_ids, ...). See _SPECIAL_TOOL_SPECS.
     (
         "board_clear",
         "clear",
         "none",
         ClearArgs,
-        "Wipe the entire board document. Use sparingly, when starting a clean slate "
-        "for a new phase of the lesson.",
+        "Wipe the entire board document.",
         (),
     ),
     (
@@ -1477,68 +1442,34 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "move_element",
         "existing",
         MoveElementArgs,
-        "Move an existing element to an absolute normalized position or by a delta.",
+        "Move an existing element.",
         (),
     ),
     # -----------------------------------------------------------------------
-    # new: direct realtime board writing (Phase 2 / §7.A)
+    # Public board tool #1: write_on_board
     # -----------------------------------------------------------------------
     (
-        "board_write_on_board",
+        "write_on_board",
         "write_text",  # maps to write_text event; heading styles map inside build_payload
         "new",
         WriteOnBoardArgs,
-        "Write ONE single short line of actual teaching content onto the blackboard per call "
-        "(1-8 words, max 80 chars; one or two words is fine). Never write a paragraph, "
-        "several lines, or a list in one call - make separate calls for each line instead. "
-        "Write the lesson title first with style h2, then START TEACHING immediately; "
-        "drawing a diagram is NOT compulsory, then add one short line at a time as you teach, each line matching what you "
-        "are saying aloud. Write the real content, "
-        "not meta labels or narration like 'Definition', 'Intuition', 'Example', or "
-        "'Let's start'. Use for headings, key points, short definitions, and single-line "
-        "equations. Prefer this over board_intent for simple text; it appears progressively on the board. "
-        "The server places every new line below the previous one and clears the board automatically when full.",
+        "Write teaching content on the blackboard: headings, paragraphs, definitions, "
+        "lists, plain text, or LaTeX formulas. Use this for all board text/equations. "
+        "Content is placed by the board layout system; do not supply pixel coordinates.",
         (),
     ),
     # -----------------------------------------------------------------------
-    # new: complex visual generation using Qwen3.7-Flash (Phase 2 / §2B)
+    # Public board tool #2: illustrate_on_board
     # -----------------------------------------------------------------------
     (
-        "create_board_visual",
-        "draw_plan",  # maps to draw_plan event via the board director
-        "new",
-        CreateBoardVisualArgs,
-        "Generate ONE complete, detailed educational SVG diagram using the text model. "
-        "Use this for abstract diagrams (flowcharts, graphs, processes, mathematical "
-        "layouts); use request_svg_illustration for physical objects and structures. "
-        "Call the drawing tool FIRST whenever a diagram genuinely helps, then keep "
-        "teaching immediately: generation is asynchronous, the text model returns SVG, "
-        "and the sanitized picture is broadcast to the board automatically. If the SVG "
-        "is invalid or incomplete the backend sends it back to the text model to correct "
-        "it before rendering. Write key terms yourself with board_write_on_board while "
-        "you teach, and verbally explain the labels, arrows and equations.",
-        (),
-    ),
-    # -----------------------------------------------------------------------
-    # SVG illustration path (Avelut-style: realtime tool -> text model -> SVG)
-    # -----------------------------------------------------------------------
-    (
-        "request_svg_illustration",
+        "illustrate_on_board",
         "svg_illustration",
         "new",
-        CreateSvgIllustrationArgs,
-        "Generate ONE complete, realistic, highly detailed SVG illustration with "
-        "clear, NON-OVERLAPPING labels. Call this FIRST whenever the concept is a "
-        "physical object, structure, cross-section, apparatus, circuit, molecule, "
-        "organism or any topic that benefits from a concrete picture; describe the "
-        "viewpoint, real parts, arrows, equations and exact labels in visual_brief. "
-        "Before calling it, tell the student briefly that you are preparing a sketch "
-        "and that they can relax while it appears. Generation is asynchronous: "
-        "this tool is acknowledged immediately and does NOT pause or wait; "
-        "keep teaching immediately, refer to the labels once the illustration lands, "
-        "and write the key terms yourself with board_write_on_board while you teach. "
-        "Only visual_brief is required; context is optional. There is no extra "
-        "confirmation to wait for.",
+        IllustrateOnBoardArgs,
+        "Generate and display an educational illustration on the blackboard (diagram, "
+        "chart, scientific/technical illustration, process, structure, graph visual). "
+        "Provide a concrete visual_brief with labels/arrows/equations as needed. "
+        "This runs asynchronously: call it and continue teaching while it renders.",
         (),
     ),
 )
@@ -1589,20 +1520,18 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     ),
 )
 
-# (name, args_model, description) — lightweight realtime-facing intent tools.
+# (name, args_model, description) — internal intent/control tools.
+# Only wait_for_student is exposed to realtime (control tool, not a board tool).
 _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     (
         "board_intent",
         BoardIntentArgs,
-        "Request a visual update to the blackboard. Describe what should appear or "
-        "change in plain language; a board director will decide the exact elements, "
-        "layout and styling. Prefer this over low-level drawing commands.",
+        "Legacy internal visual intent (not exposed to realtime).",
     ),
     (
         "board_clear_region",
         BoardClearRegionArgs,
-        "Clear existing board content from the whole board or a specific region when "
-        "starting fresh or making space for new material.",
+        "Internal/legacy clear-region tool (not exposed to realtime).",
     ),
     (
         "wait_for_student",
@@ -1615,22 +1544,21 @@ _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     ),
 )
 
-# Special: realtime intent schema + internal low-level execution under same name.
+# Special: internal low-level highlight execution/legacy schema.
 _BOARD_HIGHLIGHT_SPEC = ToolSpec(
     name="board_highlight",
-    kind="board",  # keeps board tool/event mapping; args handled specially in registry
+    kind="board",
     event_type="highlight",
     target_mode="new",
-    args_model=BoardHighlightIntentArgs,  # public schema for realtime
-    description=(
-        "Highlight an existing board element to draw the student's attention to it. "
-        "Provide the element's id or label and an optional style."
-    ),
-    exposed_to_realtime=True,
+    args_model=BoardHighlightIntentArgs,
+    description="Internal/legacy highlight tool (not exposed to realtime).",
+    exposed_to_realtime=False,
 )
 
-# Low-level board tools remain fully executable for internal use (Board Director,
-# tests, legacy flows) but are not exposed to the realtime conversational model.
+# Low-level board tools remain executable internally for compatibility/tests.
+# Exactly two board tools are exposed to the realtime tutor.
+_PUBLIC_BOARD_TOOL_NAMES = {"write_on_board", "illustrate_on_board"}
+
 _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
     ToolSpec(
         name=name,
@@ -1640,10 +1568,7 @@ _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
         args_model=args_model,
         description=description,
         allowed_element_types=allowed,
-        exposed_to_realtime=name in {
-            "board_write_on_board",
-            "request_svg_illustration",
-        },
+        exposed_to_realtime=name in _PUBLIC_BOARD_TOOL_NAMES,
     )
     for name, event_type, target_mode, args_model, description, allowed in _BOARD_SPECS
 )
@@ -1656,9 +1581,7 @@ _INTENT_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         target_mode="none",
         args_model=args_model,
         description=description,
-        # Legacy vector intent stays available to internal/tests only: every
-        # realtime drawing request now goes through sanitized SVG generation.
-        exposed_to_realtime=name != "board_intent",
+        exposed_to_realtime=(name == "wait_for_student"),
     )
     for name, args_model, description in _INTENT_SPECS
 ) + (_BOARD_HIGHLIGHT_SPEC,)

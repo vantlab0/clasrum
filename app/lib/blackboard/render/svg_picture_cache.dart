@@ -23,11 +23,15 @@ class SvgPictureCache {
 
   static final SvgPictureCache instance = SvgPictureCache._();
 
+  static const int _maxRetries = 2;
+  static const Duration _decodeTimeout = Duration(seconds: 8);
+
   final Map<String, _SvgPictureEntry> _entries = <String, _SvgPictureEntry>{};
   final Set<String> _pending = <String>{};
   final Set<String> _failed = <String>{};
+  final Map<String, int> _attempts = <String, int>{};
 
-  /// Fired when a picture finishes decoding so the board can repaint.
+  /// Fired when a picture finishes decoding (or fails terminally) so the board can repaint.
   VoidCallback? onChanged;
 
   _SvgPictureEntry? get(String svg) => _entries[svg];
@@ -35,21 +39,26 @@ class SvgPictureCache {
 
   /// Schedule decoding of [svg] if it is not cached yet.
   void request(String svg) {
-    if (svg.isEmpty ||
-        _entries.containsKey(svg) ||
-        _pending.contains(svg) ||
-        _failed.contains(svg)) {
+    if (svg.isEmpty || _entries.containsKey(svg) || _pending.contains(svg)) {
       return;
     }
+    final attempts = _attempts[svg] ?? 0;
+    if (_failed.contains(svg) && attempts >= _maxRetries) {
+      return;
+    }
+    _failed.remove(svg);
     _pending.add(svg);
-    unawaited(_decode(svg));
+    final nextAttempt = attempts + 1;
+    _attempts[svg] = nextAttempt;
+    unawaited(_decode(svg, nextAttempt));
   }
 
-  Future<void> _decode(String svg) async {
+  Future<void> _decode(String svg, int attempt) async {
+    final sw = Stopwatch()..start();
     try {
       final loader = SvgStringLoader(svg);
       final ByteData bytes = await loader.loadBytes(null).timeout(
-        const Duration(seconds: 5),
+        _decodeTimeout,
         onTimeout: () => throw TimeoutException('SVG loadBytes timeout'),
       );
       final PictureInfo info = await decodeVectorGraphics(
@@ -59,21 +68,33 @@ class SvgPictureCache {
         clipViewbox: true,
         loader: loader,
       ).timeout(
-        const Duration(seconds: 5),
+        _decodeTimeout,
         onTimeout: () => throw TimeoutException('SVG decode timeout'),
       );
       _entries[svg] = _SvgPictureEntry(info.picture, info.size);
+      _failed.remove(svg);
       if (_entries.length > 32) {
         final oldestKey = _entries.keys.first;
         _entries.remove(oldestKey)?.picture.dispose();
       }
+      debugPrint('[SvgPictureCache] decode ok attempt=$attempt ms=${sw.elapsedMilliseconds} bytes=${svg.length}');
       onChanged?.call();
     } catch (e) {
-      debugPrint('[SvgPictureCache] decode failed: $e');
+      final canRetry = attempt < _maxRetries;
+      debugPrint('[SvgPictureCache] decode failed attempt=$attempt/$_maxRetries ms=${sw.elapsedMilliseconds} retry=$canRetry error=$e');
+      if (canRetry) {
+        // Allow next paint/request to retry.
+        _pending.remove(svg);
+        Future<void>.delayed(const Duration(milliseconds: 150), () {
+          request(svg);
+        });
+        return;
+      }
       _failed.add(svg);
       if (_failed.length > 64) {
         _failed.remove(_failed.first);
       }
+      onChanged?.call();
     } finally {
       _pending.remove(svg);
     }
@@ -84,5 +105,8 @@ class SvgPictureCache {
       entry.picture.dispose();
     }
     _entries.clear();
+    _failed.clear();
+    _attempts.clear();
+    _pending.clear();
   }
 }

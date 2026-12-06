@@ -19,7 +19,7 @@ async def test_board_write_auto_clears_and_continues_below(seeded_student, make_
             result = await registry.execute_structured(
                 db,
                 lesson["id"],
-                "board_write_on_board",
+                "write_on_board",
                 {
                     "text": f"Teaching line {index}",
                     "style": "body",

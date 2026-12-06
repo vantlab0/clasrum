@@ -178,7 +178,7 @@ def test_svg_source_accepts_raw_svg_and_json_wrapper():
     assert _svg_source_from_model(None) == ""
 
 
-def test_request_svg_illustration_context_is_optional():
+def test_illustrate_on_board_context_is_optional():
     from app.board.schemas import CreateSvgIllustrationArgs
 
     args = CreateSvgIllustrationArgs.model_validate(
@@ -188,7 +188,7 @@ def test_request_svg_illustration_context_is_optional():
     assert args.context is None
 
 
-def test_create_board_visual_context_is_optional():
+def test_illustrate_on_board_context_is_optional():
     from app.board.schemas import CreateBoardVisualArgs
 
     args = CreateBoardVisualArgs.model_validate({"instruction": "Draw the water cycle"})

@@ -179,7 +179,7 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
 
     assert len(qwen.prompt_texts) >= 2, f"expected recovery nudge, got {qwen.prompt_texts}"
     recovery_prompt = qwen.prompt_texts[-1].lower()
-    assert "create_board_visual" in recovery_prompt
+    assert "illustrate_on_board" in recovery_prompt
 
     # 2) model emits the concept-diagram tool call
     qwen.push({"type": "response.created", "response": {"id": "r2", "status": "in_progress"}})
@@ -187,7 +187,7 @@ async def test_startup_recovers_when_first_response_has_no_board_tool_call(monke
         "type": "response.function_call_arguments.done",
         "response_id": "r2",
         "call_id": "call_1",
-        "name": "create_board_visual",
+        "name": "illustrate_on_board",
         "arguments": json.dumps({
             "visual_type": "diagram",
             "instruction": "Draw a diagram explaining the core concept of fractions",

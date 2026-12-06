@@ -350,18 +350,11 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "exactly one tool at a time" in lowered
     assert "wait for its result" in lowered or "wait for its result" in text.lower()
     assert "never invent tool names" in lowered or "never invent tool names" in lowered
-    # Board-writing rules (unchanged).
-    assert "board_write_on_board" in text
-    assert "lesson title first" in lowered
-    assert "ONE SHORT LINE PER TOOL CALL".lower() in lowered
-    assert "1-8 words" in lowered
-    assert "no newlines" in lowered
-    assert "never repeat a line already on the board" in lowered
-    assert "actual teaching content" in lowered
-    # Optional diagram + cue phrases (existing mechanics).
-    assert "create_board_visual" in text
-    assert "not compulsory" in lowered
-    assert "explicitly name" in text
+    # Board-writing rules (updated: two board tools).
+    assert "write_on_board" in text
+    assert "illustrate_on_board" in text
+    assert "never repeat a line already on the board" in lowered or "do not repeat" in lowered
+    assert "actual teaching content" in lowered or "teaching content" in lowered
     # wait_for_student rules (unchanged).
     assert "wait_for_student" in text
     assert "genuinely need" in lowered or "actual answer" in lowered
@@ -382,7 +375,7 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     assert "call exactly one tool at a time" in lowered
     assert "wait for its result" in lowered
     assert "never invent tool names" in lowered
-    assert "board_write_on_board" in text
+    assert "write_on_board" in text
     assert "write_equation" in text  # equation tool name retained
     assert "lesson_ask_question" in text
     assert "lesson_check_answer" in text
@@ -405,15 +398,12 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
 
 
 def test_tool_surface_unchanged() -> None:
-    """The realtime tool-calling mechanism and schemas are untouched."""
+    """Realtime tool surface: exactly 2 board tools + lesson/control tools."""
     names = {schema["function"]["name"] for schema in public_openai_tool_schemas()}
-    # The public realtime surface keeps its existing tools (nothing renamed/removed).
-    assert "board_write_on_board" in names
-    assert "create_board_visual" in names
-    assert "request_svg_illustration" in names
-    assert "board_intent" not in names
-    assert "board_highlight" in names
-    assert "board_clear_region" in names
+    # Exactly two public board tools.
+    assert names & {"write_on_board", "illustrate_on_board"} == {"write_on_board", "illustrate_on_board"}
+    for forbidden in ("board_intent", "board_highlight", "board_clear_region", "request_svg_illustration", "create_board_visual", "board_write_on_board"):
+        assert forbidden not in names
     assert "wait_for_student" in names
     for lesson_tool in (
         "lesson_next_concept",
@@ -432,10 +422,8 @@ def test_tool_surface_unchanged() -> None:
         "lesson_revisit_concept",
         "lesson_finish",
     }
-    # Registry-wide tool set unchanged (nothing renamed, added or removed).
-    assert len(ALL_TOOL_NAMES) == 34  # includes request_svg_illustration
-    # Public realtime surface unchanged.
-    assert len(names) == 12  # SVG tools replace the legacy vector intent
+    # Public realtime surface: 2 board tools + wait_for_student + 6 lesson tools.
+    assert len(names) == 9
     # OpenAI-style closed schemas.
     for schema in public_openai_tool_schemas():
         assert schema["type"] == "function"

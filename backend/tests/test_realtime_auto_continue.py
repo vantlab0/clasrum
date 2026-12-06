@@ -135,8 +135,8 @@ async def test_title_only_startup_requests_diagram_before_auto_continue() -> Non
     await asyncio.wait_for(task, timeout=2)
 
     # Title-only board is sufficient: no diagram-forcing startup recovery;
-    # teaching auto-continues. (create_board_visual is optional.)
-    assert "create_board_visual" not in " ".join(qwen.prompt_texts).lower() or not qwen.prompt_texts
+    # teaching auto-continues. (illustrate_on_board is optional.)
+    assert "illustrate_on_board" not in " ".join(qwen.prompt_texts).lower() or not qwen.prompt_texts
 
 
 @pytest.mark.asyncio
@@ -161,7 +161,7 @@ async def test_tool_response_does_not_double_continue() -> None:
     socket = _socket(qwen)
     task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
     qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
-    qwen.push({"type": "response.function_call_arguments.done", "response_id": "r1", "call_id": "unused", "name": "board_write_on_board", "arguments": "{}"})
+    qwen.push({"type": "response.function_call_arguments.done", "response_id": "r1", "call_id": "unused", "name": "write_on_board", "arguments": "{}"})
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)

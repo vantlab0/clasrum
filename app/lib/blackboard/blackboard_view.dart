@@ -823,8 +823,8 @@ class _BoardPainter extends CustomPainter {
       case BoardEventType.unknown:
         break;
     }
-    } catch (_) {
-      // Never crash the board painter due to a malformed element.
+    } catch (e) {
+      debugPrint('[BlackboardView] paint failed type=${element.type} id=${element.elementId} error=$e');
     }
   }
 

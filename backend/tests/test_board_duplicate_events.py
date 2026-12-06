@@ -113,7 +113,7 @@ async def test_replayed_function_call_executes_once_and_resends_cached_result(mo
         return result
 
     monkeypatch.setattr(LessonRealtimeHub, "_execute_qwen_tool_call", fake_execute)
-    event = {"call_id": "call_7", "name": "board_write_on_board", "arguments": "{}"}
+    event = {"call_id": "call_7", "name": "write_on_board", "arguments": "{}"}
     await hub._handle_qwen_tool_call(socket, "lesson_1", event, response_id="resp_1")
     await asyncio.sleep(0)
     await hub._handle_qwen_tool_call(socket, "lesson_1", event, response_id="resp_1")

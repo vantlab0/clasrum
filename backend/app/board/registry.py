@@ -297,6 +297,13 @@ class ToolRegistry:
         source: str,
         animate: bool,
     ) -> dict[str, Any]:
+        alias = {
+            "board_write_on_board": "write_on_board",
+            "request_svg_illustration": "illustrate_on_board",
+            "create_board_visual": "illustrate_on_board",
+        }
+        name = alias.get(name, name)
+
         spec = TOOL_SPECS_BY_NAME.get(name)
         if spec is None:
             logger.warning("tool rejected lesson=%s tool=%s code=unknown_tool", lesson_id, name)
@@ -331,10 +338,9 @@ class ToolRegistry:
                 return await self._execute_internal_highlight(
                     db, lesson_id, parsed_arguments, source=source, animate=animate
                 )
-            if spec.kind == "intent" or name == "board_highlight":
-                return await self._execute_intent(
-                    db, lesson_id, spec, parsed_arguments, source=source, animate=animate
-                )
+            return await self._execute_intent(
+                db, lesson_id, spec, parsed_arguments, source=source, animate=animate
+            )
 
         try:
             args = spec.args_model.model_validate(parsed_arguments)
@@ -348,11 +354,7 @@ class ToolRegistry:
             )
             return _invalid_arguments(message)
 
-        if spec.name == "create_board_visual":
-            return await self._execute_create_board_visual(
-                db, lesson_id, spec, args, source=source, animate=animate
-            )
-        if spec.name == "request_svg_illustration":
+        if spec.name in {"illustrate_on_board", "create_board_visual", "request_svg_illustration"}:
             return await self._execute_svg_illustration(
                 db, lesson_id, spec, args, source=source, animate=animate
             )
@@ -370,18 +372,15 @@ class ToolRegistry:
         self,
         db: AsyncSession,
         lesson_id: str,
-        args: CreateBoardVisualArgs,
+        args: Any,
         *,
         source: str,
         animate: bool,
-        format: str = "vector",
+        format: str = "svg",
     ) -> Any | dict[str, Any]:
-        """Validate + reserve a drawing region without calling the text model.
-
-        Returns a :class:`VisualReservation` on success, or a ready-made tool
-        result dict for a duplicate intent / invalid region. This is the fast
-        path used by the realtime hub so the tutor can keep speaking.
-        """
+        """Validate + reserve a drawing region without calling the text model."""
+        import time as _time
+        t0 = _time.perf_counter()
         from app.board import layout
         from app.board.intent_handler import (
             IntentContext,
@@ -396,15 +395,19 @@ class ToolRegistry:
             RESERVED_DRAWING_WIDTH,
         )
 
-        intent = str(getattr(args, "instruction", "") or "").strip()[:1000]
+        intent = str(
+            getattr(args, "visual_brief", None)
+            or getattr(args, "instruction", None)
+            or ""
+        ).strip()[:1600]
         if not intent:
             return {
                 "ok": False,
                 "error": "invalid_arguments",
-                "message": "intent is required",
+                "message": "visual_brief is required",
                 "retryable": True,
             }
-        context_hint = args.context.get("region_hint") if isinstance(args.context, dict) else None
+        context_hint = args.context.get("region_hint") if isinstance(getattr(args, "context", None), dict) else None
         region_hint = context_hint if str(context_hint) in layout.REGION_RECTS else None
 
         try:
@@ -417,6 +420,7 @@ class ToolRegistry:
             return duplicate
         lesson_state = await fetch_lesson_context(db, lesson_id)
         transcript = await fetch_recent_transcript(db, lesson_id)
+        t_ctx = _time.perf_counter()
 
         async with board_layout_lock(lesson_id):
             try:
@@ -434,7 +438,7 @@ class ToolRegistry:
                     preferred=str(region_hint) if region_hint else None,
                 )
             except LayoutNoSpaceError as exc:
-                logger.warning("create_board_visual no space lesson=%s", lesson_id)
+                logger.warning("illustrate_on_board no_space lesson=%s", lesson_id)
                 return {
                     "ok": False,
                     "error": exc.code,
@@ -442,6 +446,11 @@ class ToolRegistry:
                     "retryable": True,
                 }
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
+        t_lock = _time.perf_counter()
+        logger.info(
+            "illustration.prepare lesson=%s format=%s ctx_ms=%.1f lock_ms=%.1f total_ms=%.1f intent=%s",
+            lesson_id, format, (t_ctx - t0) * 1000, (t_lock - t_ctx) * 1000, (t_lock - t0) * 1000, intent[:120],
+        )
 
         request_key = _intent_key(intent)[:16] or "drawing"
         prefix = "svg" if format == "svg" else "draw"
@@ -460,17 +469,10 @@ class ToolRegistry:
             or lesson_state.get("current_concept_title"),
             "region": region_hint or "full",
             "intent": intent,
-            "visual_type": args.visual_type,
+            "visual_type": getattr(args, "visual_type", "diagram") or "diagram",
             "complexity": getattr(args, "complexity", "detailed"),
             "format": format,
         }
-        logger.info(
-            "visual reserved lesson=%s format=%s request=%s intent=%s",
-            lesson_id,
-            format,
-            request_key,
-            intent[:120],
-        )
         return VisualReservation(
             request_id=f"{prefix}_{request_key}",
             intent=intent,
@@ -490,7 +492,7 @@ class ToolRegistry:
         *,
         is_stale: Any | None = None,
     ) -> dict[str, Any]:
-        """Run the text-model generation for an already-reserved illustration."""
+        """Run the illustration generation for an already-reserved illustration."""
         from app.board.intent_handler import BoardIntentHandler, IntentHandlingError
 
         handler = BoardIntentHandler(
@@ -499,8 +501,10 @@ class ToolRegistry:
             trigger_system=self._trigger_system,
         )
         t0 = __import__("time").perf_counter()
+        fmt = getattr(reservation, "format", "svg")
+        logger.info("illustration.generate.start lesson=%s format=%s request_id=%s", lesson_id, fmt, getattr(reservation, "request_id", ""))
         try:
-            if getattr(reservation, "format", "vector") == "svg":
+            if fmt == "svg":
                 result = await handler.emit_svg_illustration(
                     db,
                     lesson_id,
@@ -512,6 +516,7 @@ class ToolRegistry:
                     is_stale=is_stale,
                 )
             else:
+                # Legacy vector path kept for compatibility with old internal callers.
                 result = await handler.emit_complete_plan(
                     db,
                     lesson_id,
@@ -525,7 +530,7 @@ class ToolRegistry:
         except IntentHandlingError as exc:
             result = exc.to_tool_result()
         except Exception:  # pragma: no cover - defensive: never kill a background task
-            logger.exception("board director failed lesson=%s", lesson_id)
+            logger.exception("illustration.generate.failed lesson=%s", lesson_id)
             result = {
                 "ok": False,
                 "error": "internal_error",
@@ -533,9 +538,10 @@ class ToolRegistry:
                 "retryable": False,
             }
         logger.info(
-            "create_board_visual generation finished lesson=%s ok=%s duration_ms=%.1f",
+            "illustration.generate.done lesson=%s ok=%s format=%s duration_ms=%.1f",
             lesson_id,
             bool(result.get("ok")),
+            fmt,
             (__import__("time").perf_counter() - t0) * 1000,
         )
         return result
@@ -842,14 +848,14 @@ class ToolRegistry:
         # tool calls can never be given the same free region.
         async with board_layout_lock(lesson_id):
             # Direct board writing: deterministic layout, no AI coordinates.
-            if spec.name == "board_write_on_board" or payload.get("position_hint"):
+            if spec.name == "write_on_board" or payload.get("position_hint"):
                 try:
                     document = await self._board.reconstruct_document(db, lesson_id)
                 except Exception:
                     document = {"elements": []}
                 from app.board.layout import BlackboardLayoutManager
 
-                if spec.name == "board_write_on_board":
+                if spec.name == "write_on_board":
                     duplicate = _duplicate_text_result(document, payload)
                     if duplicate is not None:
                         return duplicate
@@ -858,7 +864,7 @@ class ToolRegistry:
                 try:
                     payload = manager.place_text(payload)
                 except LayoutNoSpaceError as exc:
-                    if spec.name != "board_write_on_board":
+                    if spec.name != "write_on_board":
                         raise BoardValidationError(exc.code, str(exc), retryable=True) from None
                     # The text column is full: clean the board once, then place
                     # the new line at the top of the cleared column. The clear is

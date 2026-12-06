@@ -111,7 +111,7 @@ def _delta(data: str, sequence: int) -> dict[str, Any]:
     }
 
 
-def _call(call_id: str = "call_1", name: str = "board_write_on_board") -> dict[str, Any]:
+def _call(call_id: str = "call_1", name: str = "write_on_board") -> dict[str, Any]:
     return {
         "type": "response.function_call_arguments.done",
         "response_id": "r1",
@@ -465,7 +465,7 @@ async def test_one_failed_tool_cancels_continuation_even_if_another_succeeds(mon
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"ok": ok}),
         }
 
@@ -575,7 +575,7 @@ async def test_function_call_found_only_in_done_manifest_runs_before_audio(monke
                 {
                     "type": "function_call",
                     "call_id": "manifest_call",
-                    "name": "board_write_on_board",
+                    "name": "write_on_board",
                     "arguments": json.dumps({"text": "saved fact"}),
                 }
             ],
@@ -590,7 +590,7 @@ async def test_function_call_found_only_in_done_manifest_runs_before_audio(monke
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert executed == ["board_write_on_board"]
+    assert executed == ["write_on_board"]
     assert qwen.function_outputs and json.loads(qwen.function_outputs[0][1])["ok"] is True
     assert [d["data"] for d in socket.websocket.of_type(MSG_AUDIO_DELTA)] == ["Saved."]
     assert socket.websocket.of_type(MSG_AUDIO_DONE)
@@ -651,7 +651,7 @@ async def test_every_tool_in_multi_call_response_settles_before_audio(monkeypatc
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"call_id": call_id, "delay": delay}),
         }
 
@@ -913,7 +913,7 @@ async def test_late_tool_output_failure_does_not_kill_qwen_loop() -> None:
     qwen.push(_created())
     qwen.push(_delta("Hello", 0))
     qwen.push(_done())
-    qwen.push(_call(call_id="late_call", name="board_write_on_board"))
+    qwen.push(_call(call_id="late_call", name="write_on_board"))
     qwen.push(
         {
             "type": "response.audio_transcript.done",
@@ -989,7 +989,7 @@ async def test_audio_only_repeat_rejects_board_tools(monkeypatch) -> None:
             "type": "response.function_call_arguments.done",
             "response_id": "r2",
             "call_id": "repeat_call",
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": "{}",
         }
     )
@@ -1131,7 +1131,7 @@ async def test_first_tool_settles_then_second_tool_arrives_500ms_later(monkeypat
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"call_id": call_id}),
         }
 
@@ -1187,7 +1187,7 @@ async def test_manifest_only_tool_still_gates_audio_after_earlier_tool_settled(m
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": "A",
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"call_id": "A"}),
         }
 
@@ -1200,7 +1200,7 @@ async def test_manifest_only_tool_still_gates_audio_after_earlier_tool_settled(m
                 {
                     "type": "function_call",
                     "call_id": "B",
-                    "name": "board_write_on_board",
+                    "name": "write_on_board",
                     "arguments": json.dumps({"call_id": "B"}),
                 }
             ],
@@ -1252,7 +1252,7 @@ async def test_multiple_tools_settle_in_different_orders_before_audio(monkeypatc
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"call_id": call_id, "delay": delay}),
         }
 
@@ -1292,7 +1292,7 @@ async def test_success_then_failure_after_done_never_releases_speech(monkeypatch
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"ok": ok}),
         }
 
@@ -1407,7 +1407,7 @@ async def test_cancellation_while_two_tools_execute_discards_all_audio(monkeypat
             "type": "response.function_call_arguments.done",
             "response_id": "r1",
             "call_id": call_id,
-            "name": "board_write_on_board",
+            "name": "write_on_board",
             "arguments": json.dumps({"call_id": call_id}),
         }
 

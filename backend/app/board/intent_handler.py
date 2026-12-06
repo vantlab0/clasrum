@@ -609,12 +609,7 @@ _SVG_SYSTEM_PROMPT = (
 async def call_svg_director(
     context: IntentContext, brief: str, *, feedback: str = ""
 ) -> str:
-    """Straight, direct request to the text model for one SVG document.
-
-    No extra gating, no JSON wrapper requirement, no teaching flow control:
-    a single chat-completions call whose answer is the raw model output. The
-    caller validates/sanitizes the returned SVG and puts it on the board.
-    """
+    """Direct request to the text model for one SVG document."""
     settings = get_settings()
     api_key = settings.effective_board_director_api_key
     if not api_key:
@@ -628,10 +623,7 @@ async def call_svg_director(
             "subject": context.lesson_state.get("subject"),
             "current_concept": context.lesson_state.get("current_concept")
             or context.lesson_state.get("current_concept_title"),
-            "concept_list": context.lesson_state.get("concepts"),
         },
-        "recent_transcript": context.transcript,
-        "current_board_content": context.board_summary,
         "visual_brief": brief,
         "available_region": {
             "x": region_rect[0], "y": region_rect[1],
@@ -642,13 +634,13 @@ async def call_svg_director(
     if feedback:
         user_payload["validation_feedback"] = feedback[:800]
         user_payload["instruction"] = (
-            "Your previous SVG was rejected by the validator. Correct exactly "
-            "these errors and return ONE complete, valid SVG document: "
+            "Your previous SVG was rejected. Fix these issues and return ONE complete valid SVG only: "
             + feedback[:400]
         )
     body = {
         "model": settings.board_director_model,
         "temperature": 0.15,
+        "max_tokens": 4096,
         "messages": [
             {"role": "system", "content": _SVG_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
@@ -656,6 +648,11 @@ async def call_svg_director(
     }
     timeout = min(float(settings.board_director_timeout_seconds), MODEL_TIMEOUT_SECONDS)
     url = settings.board_director_base_url.rstrip("/") + "/chat/completions"
+    t0 = time.perf_counter()
+    logger.info(
+        "illustration.model.request.start model=%s timeout_s=%.1f brief_chars=%d feedback=%s",
+        settings.board_director_model, timeout, len(brief or ""), bool(feedback),
+    )
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
             response = await client.post(
@@ -663,6 +660,8 @@ async def call_svg_director(
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=body,
             )
+        dt_ms = (time.perf_counter() - t0) * 1000
+        logger.info("illustration.model.http.done status=%s ms=%.1f", response.status_code, dt_ms)
         if response.status_code == 429:
             raise IntentHandlingError("Illustration model is rate limited", code="qwen_rate_limited", retryable=True)
         if response.status_code >= 500:
@@ -676,11 +675,13 @@ async def call_svg_director(
     except IntentHandlingError:
         raise
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
+        logger.warning("illustration.model.request.failed ms=%.1f error=%s", (time.perf_counter() - t0) * 1000, exc)
         raise IntentHandlingError(
             f"Illustration model request failed: {exc}", code="qwen_unavailable", retryable=True
         ) from exc
     if not isinstance(content, str):
         content = json.dumps(content, ensure_ascii=False)
+    logger.info("illustration.model.response.done ms=%.1f chars=%d", (time.perf_counter() - t0) * 1000, len(content))
     return content
 
 
@@ -1601,12 +1602,8 @@ class BoardIntentHandler:
         context_payload: dict[str, Any],
         is_stale: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """Generate a detailed SVG illustration from the text model.
-
-        The realtime tutor has already acknowledged the request and carried on
-        speaking. This runs in its background task; every write is guarded by
-        ``is_stale`` so a superseded turn cannot draw on the board.
-        """
+        """Generate an SVG illustration from the text model and publish it."""
+        t_total = time.perf_counter()
         request_id = f"svg_{_intent_key(context.intent)[:16] or 'drawing'}"
         region_payload = {
             "x": region[0], "y": region[1], "w": region[2], "h": region[3],
@@ -1627,15 +1624,31 @@ class BoardIntentHandler:
         svg = ""
         title = "Lesson illustration"
         feedback = ""
+        model_ms = 0.0
+        sanitize_ms = 0.0
+        attempts = 0
         for attempt in range(MAX_VALIDATION_RETRIES + 1):
+            attempts = attempt + 1
             try:
+                t_model = time.perf_counter()
                 raw = await call_svg_director(context, context.intent, feedback=feedback)
+                model_ms += (time.perf_counter() - t_model) * 1000
+                t_sanitize = time.perf_counter()
                 svg = sanitize_svg(_svg_source_from_model(raw))
+                sanitize_ms += (time.perf_counter() - t_sanitize) * 1000
                 if isinstance(raw, Mapping) and isinstance(raw.get("title"), str):
                     title = raw["title"].strip()[:200] or title
+                logger.info(
+                    "illustration.svg.model_ok lesson=%s request=%s attempt=%s model_ms=%.1f sanitize_ms=%.1f svg_bytes=%d",
+                    lesson_id, request_id, attempts, model_ms, sanitize_ms, len(svg.encode("utf-8")),
+                )
                 break
             except (IntentHandlingError, ValueError) as exc:
                 if attempt >= MAX_VALIDATION_RETRIES:
+                    logger.warning(
+                        "illustration.svg.failed lesson=%s request=%s attempts=%s model_ms=%.1f sanitize_ms=%.1f error=%s",
+                        lesson_id, request_id, attempts, model_ms, sanitize_ms, exc,
+                    )
                     await self._emit_drawing_failed(
                         lesson_id, request_id, None, message=str(exc)
                     )
@@ -1644,8 +1657,8 @@ class BoardIntentHandler:
                     raise IntentHandlingError(str(exc), code="invalid_arguments", retryable=True) from None
                 feedback = str(exc)[:400]
                 logger.warning(
-                    "svg illustration validation failed attempt=%s lesson=%s message=%s",
-                    attempt + 1, lesson_id, feedback,
+                    "illustration.svg.retry lesson=%s request=%s attempt=%s error=%s",
+                    lesson_id, request_id, attempts, feedback,
                 )
 
         if is_stale is not None and is_stale():
@@ -1654,6 +1667,7 @@ class BoardIntentHandler:
                 "illustration request was superseded", code="stale_drawing", retryable=False
             )
 
+        t_persist = time.perf_counter()
         async with layout.board_layout_lock(lesson_id):
             if is_stale is not None and is_stale():
                 await self._emit_drawing_cancelled(lesson_id, request_id, None)
@@ -1679,10 +1693,11 @@ class BoardIntentHandler:
                 animate=False,
                 event_id=f"{request_id}_event",
             )
-
+        persist_ms = (time.perf_counter() - t_persist) * 1000
+        total_ms = (time.perf_counter() - t_total) * 1000
         logger.info(
-            "svg illustration published lesson=%s request=%s bytes=%d",
-            lesson_id, request_id, len(svg.encode("utf-8")),
+            "illustration.svg.published lesson=%s request=%s bytes=%d attempts=%s model_ms=%.1f sanitize_ms=%.1f persist_ms=%.1f total_ms=%.1f",
+            lesson_id, request_id, len(svg.encode("utf-8")), attempts, model_ms, sanitize_ms, persist_ms, total_ms,
         )
         return {
             "ok": True,

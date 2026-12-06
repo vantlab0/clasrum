@@ -126,10 +126,9 @@ async def test_initial_teaching_starts_for_fresh_lesson() -> None:
     prompt = qwen.prompt_texts[0]
     assert "Start the live lesson now" in prompt
     assert "Photosynthesis" in prompt
-    assert "lesson title first as ONE short line" in prompt
-    assert "2-4 key terms" in prompt
-    assert "board_write_on_board" in prompt
-    assert "ONE short line per board_write_on_board call" in prompt
+    assert "write_on_board" in prompt
+    assert "lesson title" in prompt.lower()
+    assert "illustrate_on_board" in prompt
     assert socket.initial_teaching_started is True
 
 

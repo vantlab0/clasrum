@@ -109,7 +109,7 @@ def _plan() -> dict:
 def _call(call_id: str, intent: str = "Draw the forces on a block") -> dict:
     return {
         "call_id": call_id,
-        "name": "create_board_visual",
+        "name": "illustrate_on_board",
         "response_id": "resp_async",
         "arguments": json.dumps(
             {
@@ -199,7 +199,7 @@ async def test_svg_tool_acknowledges_fast_and_publishes_svg_with_keywords(monkey
 
     event = {
         "call_id": "c_svg",
-        "name": "request_svg_illustration",
+        "name": "illustrate_on_board",
         "response_id": "resp_async",
         "arguments": json.dumps({
             "visual_brief": "Realistic cross-section of a mitochondrion with labelled ATP synthase",

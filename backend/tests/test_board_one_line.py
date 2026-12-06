@@ -1,11 +1,6 @@
-"""Regression tests: realtime board writes are one short line per tool call."""
+"""Board write tool accepts full teaching content (no silent truncation)."""
 
-from app.board.schemas import (
-    MAX_BOARD_LINE_CHARS,
-    MAX_BOARD_LINE_WORDS,
-    WriteHeadingArgs,
-    WriteOnBoardArgs,
-)
+from app.board.schemas import WriteHeadingArgs, WriteOnBoardArgs
 
 
 def _write(text: str, style: str = "body") -> dict:
@@ -22,21 +17,21 @@ def test_short_line_is_untouched() -> None:
     assert _write("Plants make food")["text"] == "Plants make food"
 
 
-def test_multiline_is_collapsed_to_one_line() -> None:
-    payload = _write("Photosynthesis\n makes food\n using sunlight")
-    assert payload["text"] == "Photosynthesis makes food using sunlight"
-    assert "\n" not in payload["text"]
+def test_multiline_content_is_preserved() -> None:
+    payload = _write("Photosynthesis\n- makes food\n- uses sunlight")
+    assert "Photosynthesis" in payload["text"]
+    assert "makes food" in payload["text"]
+    assert "uses sunlight" in payload["text"]
+    assert "\n" in payload["text"]
 
 
-def test_paragraph_cannot_be_dumped_in_one_call() -> None:
-    payload = _write(
+def test_paragraph_is_not_silently_truncated() -> None:
+    text = (
         "Photosynthesis is the process by which green plants use sunlight to "
         "make food from carbon dioxide and water in the presence of chlorophyll."
     )
-    text = payload["text"]
-    assert "\n" not in text
-    assert len(text.split()) <= MAX_BOARD_LINE_WORDS
-    assert len(text) <= MAX_BOARD_LINE_CHARS
+    payload = _write(text)
+    assert payload["text"] == text
 
 
 def test_title_is_a_single_h2_heading_line() -> None:
