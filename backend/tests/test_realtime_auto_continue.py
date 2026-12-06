@@ -89,7 +89,7 @@ def _socket(qwen: FakeQwen) -> LessonSocket:
 
 
 @pytest.mark.asyncio
-async def test_completed_teaching_response_does_not_auto_continue() -> None:
+async def test_completed_teaching_response_auto_continues_once() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -100,13 +100,13 @@ async def test_completed_teaching_response_does_not_auto_continue() -> None:
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
-    # Most conversational: no monologue after a plain completed response.
-    assert qwen.create_response_count == 0
-    assert socket.auto_continue_count == 0
+    # Exactly one bounded follow-up, then the tutor stops (no monologue).
+    assert qwen.create_response_count == 1
+    assert socket.auto_continue_count == 1
 
 
 @pytest.mark.asyncio
-async def test_incomplete_teaching_response_does_not_auto_continue() -> None:
+async def test_incomplete_teaching_response_auto_continues_once() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -117,8 +117,8 @@ async def test_incomplete_teaching_response_does_not_auto_continue() -> None:
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "incomplete"}})
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
-    assert qwen.create_response_count == 0
-    assert socket.auto_continue_count == 0
+    assert qwen.create_response_count == 1
+    assert socket.auto_continue_count == 1
 
 
 @pytest.mark.asyncio

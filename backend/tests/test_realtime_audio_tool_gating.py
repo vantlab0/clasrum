@@ -277,8 +277,8 @@ async def test_completed_response_settles_within_five_seconds_despite_busy_direc
     await asyncio.wait_for(task, timeout=5)
 
     elapsed = time.monotonic() - started
-    # No plain auto-continue monologue, but the turn must settle promptly.
-    assert qwen.create_response_count == 0
+    # One bounded follow-up is allowed, and the turn must settle promptly.
+    assert qwen.create_response_count == 1
     assert elapsed <= 5.0
 
 
@@ -619,7 +619,7 @@ async def test_late_tool_call_after_finalize_is_rejected_without_side_effects(mo
         lambda: socket.response_gates.get("r1") is not None
         and socket.response_gates["r1"].finalized is True
     )
-    assert qwen.create_response_count == 0
+    assert qwen.create_response_count == 1
 
     qwen.push(_call(call_id="late_call"))
     await _wait_for(lambda: len(qwen.function_outputs) == 1)
@@ -964,7 +964,7 @@ async def test_confirmed_missing_audio_truncates_and_repeats_once() -> None:
     assert len(qwen.prompt_texts) == 0  # audio gaps never create a response
     assert socket.audio_gap_count == 1
     assert reasons.count("audio_gap_repeat") == 0  # no gap-created response
-    assert qwen.create_response_count == 0  # no plain auto-continue
+    assert qwen.create_response_count == 1  # one bounded auto-continue only
     assert socket.response_gates["r1"].finalized is True
     assert socket.active_response_id is None
     assert socket.audio_gap_repeats == 0
@@ -1004,7 +1004,7 @@ async def test_audio_only_repeat_rejects_board_tools(monkeypatch) -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert qwen.create_response_count == 0
+    assert qwen.create_response_count == 1
     assert any("gap_recovery_audio_only" in output for _, output, _ in qwen.function_outputs)
     assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
 
