@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tutor Avatar</title>
+  <link rel="stylesheet" href="avatar.css">
+</head>
+<body>
+  <main class="stage">
+    <svg id="avatarSvg" viewBox="0 0 400 400" class="avatar-svg" aria-hidden="true">
+      <defs>
+        <clipPath id="frontLeftEyeClip">
+          <circle cx="145" cy="190" r="41" />
+        </clipPath>
+        <clipPath id="frontRightEyeClip">
+          <circle cx="255" cy="190" r="41" />
+        </clipPath>
+        <clipPath id="frontMouthInteriorClip">
+          <path d="M 164 236 Q 200 302 236 236 Z" />
+        </clipPath>
+      </defs>
+
+      <g id="headRig" class="head-rig">
+        <circle cx="200" cy="200" r="118" fill="#FFFFFF" />
+
+        <g id="front-eye-left">
+          <path d="M 100 180 A 46 46 0 0 1 190 175" fill="none" stroke="#2B3E5C" stroke-width="3.2" stroke-linecap="round" />
+          <circle cx="145" cy="190" r="41" fill="#FFFFFF" />
+          <g clip-path="url(#frontLeftEyeClip)">
+            <g id="front-pupil-left" class="eye-pupil">
+              <circle cx="145" cy="190" r="33" fill="#2B3E5C" />
+              <circle cx="137" cy="178" r="11" fill="#FFFFFF" />
+            </g>
+            <rect id="front-lid-top-left" x="95" y="100" width="100" height="90" fill="#FFFFFF" />
+            <line id="front-lid-line-left" x1="95" y1="190" x2="195" y2="190" stroke="#2B3E5C" stroke-width="3.5" />
+          </g>
+          <circle cx="145" cy="190" r="41" fill="none" stroke="#2B3E5C" stroke-width="2" />
+        </g>
+
+        <g id="front-eye-right">
+          <path d="M 210 175 A 46 46 0 0 1 300 180" fill="none" stroke="#2B3E5C" stroke-width="3.2" stroke-linecap="round" />
+          <circle cx="255" cy="190" r="41" fill="#FFFFFF" />
+          <g clip-path="url(#frontRightEyeClip)">
+            <g id="front-pupil-right" class="eye-pupil">
+              <circle cx="255" cy="190" r="33" fill="#2B3E5C" />
+              <circle cx="247" cy="178" r="11" fill="#FFFFFF" />
+            </g>
+            <rect id="front-lid-top-right" x="205" y="100" width="100" height="90" fill="#FFFFFF" />
+            <line id="front-lid-line-right" x1="205" y1="190" x2="305" y2="190" stroke="#2B3E5C" stroke-width="3.5" />
+          </g>
+          <circle cx="255" cy="190" r="41" fill="none" stroke="#2B3E5C" stroke-width="2" />
+        </g>
+
+        <g id="front-beak">
+          <g id="front-jaw">
+            <path d="M 164 236 Q 200 302 236 236 Z" fill="#2B3E5C" />
+            <g clip-path="url(#frontMouthInteriorClip)">
+              <ellipse cx="200" cy="276" rx="22" ry="16" fill="#FFFFFF" opacity="0.92" />
+            </g>
+            <path d="M 164 236 Q 200 302 236 236" fill="none" stroke="#2B3E5C" stroke-width="3.8" stroke-linecap="round" />
+          </g>
+          <g id="front-upper-beak">
+            <path d="M 162 234 C 165 198, 235 198, 238 234 C 222 237, 209 247, 200 257 C 191 247, 178 237, 162 234 Z"
+              fill="#FFFFFF" stroke="#2B3E5C" stroke-width="3.8" stroke-linejoin="round" />
+            <path d="M 189 221 Q 200 216 211 221" fill="none" stroke="#2B3E5C" stroke-width="2.5" stroke-linecap="round" />
+          </g>
+        </g>
+      </g>
+    </svg>
+  </main>
+  <script src="avatar.js"></script>
+</body>
+</html>

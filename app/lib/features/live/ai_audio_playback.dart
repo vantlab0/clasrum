@@ -43,10 +43,13 @@ class AiAudioPlaybackController extends ChangeNotifier {
   AiAudioPlaybackController({
     this.defaultSampleRate = 24000,
     this.feedThresholdMs = 300,
+    this.prebufferMs = 240,
   });
 
   final int defaultSampleRate;
   final int feedThresholdMs;
+  /// Minimum buffered audio before first feed starts, to avoid startup underruns.
+  final int prebufferMs;
 
   final AiPcmPlayer _player = AiPcmPlayer();
 
@@ -59,8 +62,9 @@ class AiAudioPlaybackController extends ChangeNotifier {
   bool _setup = false;
   bool _disposed = false;
   bool _feedInFlight = false;
-  bool _playbackEnabled = false; // user intent (not paused)
+  bool _playbackEnabled = true; // tutor audio plays by default
   bool _responseDone = false;
+  bool _feedingStartedForResponse = false;
   String? _activeResponseId;
   int _nextSequence = 0;
   int _lastEnqueuedSequence = -1;
@@ -156,6 +160,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
         _lastEnqueuedSequence = -1;
         _chunksPlayed = 0;
         _responseDone = false;
+        _feedingStartedForResponse = false;
       }
 
       final bytes = base64Decode(base64Pcm16);
@@ -197,18 +202,12 @@ class AiAudioPlaybackController extends ChangeNotifier {
         sequence: seq,
       ));
 
-      // Drop UI-blocking: just schedule feeding.
-      if (_playbackEnabled) {
-        if (_state != AiPlaybackState.playing) {
-          _setState(AiPlaybackState.buffering);
-        }
-        unawaited(_pumpFeed());
-      } else {
-        // Paused by user intent: buffer safely for correct-order resume.
-        if (_state != AiPlaybackState.paused) {
-          _setState(AiPlaybackState.paused);
-        }
+      // Tutor audio should always auto-play (pause button removed).
+      _playbackEnabled = true;
+      if (_state != AiPlaybackState.playing) {
+        _setState(AiPlaybackState.buffering);
       }
+      unawaited(_pumpFeed());
     } catch (e) {
       debugPrint('[AiAudioPlayback] enqueueDelta failed: $e');
       // Malformed frame must not crash the classroom.
@@ -267,6 +266,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _responseDone = false;
     _lastEnqueuedSequence = -1;
     _chunksPlayed = 0;
+    _feedingStartedForResponse = false;
     _lastSequenceByResponse.clear();
 
     if (keepNewer && interruptedResponseId != null) {
@@ -282,6 +282,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
       await _player.stop();
     } catch (_) {}
     _setState(AiPlaybackState.interrupted);
+    // Re-enable so the next tutor response can play automatically.
+    _playbackEnabled = true;
   }
 
   /// Hard reset (e.g. disconnect/end). Drops all buffered audio.
@@ -291,6 +293,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _responseDone = false;
     _lastEnqueuedSequence = -1;
     _chunksPlayed = 0;
+    _feedingStartedForResponse = false;
     _lastSequenceByResponse.clear();
     _queue.clear();
     _activeResponseId = null;
@@ -306,10 +309,12 @@ class AiAudioPlaybackController extends ChangeNotifier {
     if (remainingFrames == 0) {
       if (_queue.isEmpty && _responseDone && _playbackEnabled) {
         _completeIfDrained();
-      } else if (_queue.isEmpty &&
-          !_playbackEnabled &&
-          _state != AiPlaybackState.paused) {
-        // drained while paused/stopped feeding
+        return;
+      }
+      if (_queue.isNotEmpty && _playbackEnabled) {
+        _feedingStartedForResponse = _feedingStartedForResponse || _responseDone;
+        unawaited(_pumpFeed());
+        return;
       }
       return;
     }
@@ -328,12 +333,25 @@ class AiAudioPlaybackController extends ChangeNotifier {
       return;
     }
 
+    // Prebuffer before first feed to reduce startup underruns/crackling.
+    if (!_feedingStartedForResponse && !_responseDone) {
+      var bufferedSamples = 0;
+      for (final c in _queue) {
+        bufferedSamples += c.samples.length;
+      }
+      final minSamples = (_sampleRate * prebufferMs / 1000).round();
+      if (bufferedSamples < minSamples) {
+        return;
+      }
+    }
+
     _feedInFlight = true;
     try {
-      // Feed in small chunks to keep latency low and pause responsive.
-      final chunk = _queue.removeFirst();
-      _activeResponseId ??= chunk.responseId;
-      await _player.feed(chunk.samples);
+      // Merge queued chunks into a single feed to avoid underruns/crackling.
+      final merged = _takeMergedChunks(maxSamples: _sampleRate); // up to ~1s
+      if (merged == null || merged.isEmpty) return;
+      _feedingStartedForResponse = true;
+      await _player.feed(merged);
       if (_disposed) return;
       _chunksPlayed++;
       if (_state != AiPlaybackState.playing && _playbackEnabled) {
@@ -353,6 +371,30 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
+  Int16List? _takeMergedChunks({required int maxSamples}) {
+    if (_queue.isEmpty) return null;
+    var total = 0;
+    final taken = <_AudioChunk>[];
+    while (_queue.isNotEmpty && total < maxSamples) {
+      final next = _queue.first;
+      if (taken.isNotEmpty && (total + next.samples.length) > maxSamples) {
+        break;
+      }
+      taken.add(_queue.removeFirst());
+      total += next.samples.length;
+    }
+    if (taken.isEmpty) return null;
+    _activeResponseId ??= taken.first.responseId;
+    if (taken.length == 1) return taken.first.samples;
+    final out = Int16List(total);
+    var offset = 0;
+    for (final c in taken) {
+      out.setRange(offset, offset + c.samples.length, c.samples);
+      offset += c.samples.length;
+    }
+    return out;
+  }
+
   /// Playback-only completion: the model turn is already finished
   /// (audio.done). This never drives teaching continuation or cancels a
   /// healthy response.
@@ -364,10 +406,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
         '[AiAudioPlayback] response complete response=$_activeResponseId '
         'chunks=$_chunksPlayed',
       );
-      _playbackEnabled = false;
+      _playbackEnabled = true; // ready for next tutor response
       _activeResponseId = null;
       _responseDone = false;
       _chunksPlayed = 0;
+      _feedingStartedForResponse = false;
       _setState(AiPlaybackState.completed);
     }
   }

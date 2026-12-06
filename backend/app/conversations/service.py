@@ -316,19 +316,32 @@ def _auto_title(content: str, max_len: int = 60) -> str:
     return text[:max_len].rsplit(" ", 1)[0].rstrip() + "…"
 
 
-async def _maybe_auto_title(db: AsyncSession, lesson: Lesson, content: str, reply: str, settings: Settings) -> None:
+async def _maybe_auto_title_bg(lesson_id: str, content: str, reply: str, settings: Settings) -> None:
     """AI-generate a chat title in the background after the first AI response."""
-    current = (lesson.topic_title or lesson.topic or "").strip()
-    if current not in _DEFAULT_TITLES:
-        return  # already has a real/custom title
-    history = await _history_for_model(db, lesson.id)
-    tutor_turns = sum(1 for m in history if m.get("role") == "assistant" and m.get("content").strip())
-    if tutor_turns > 1:
-        return  # only after the first AI response
-    title = await _generate_ai_title(settings, content, reply)
-    if title:
-        lesson.topic_title = title
-        await db.flush()
+    try:
+        from app.db.session import session_scope
+
+        async with session_scope() as db:
+            lesson = await db.get(Lesson, lesson_id)
+            if lesson is None:
+                return
+            current = (lesson.topic_title or lesson.topic or "").strip()
+            if current not in _DEFAULT_TITLES:
+                return  # already has a real/custom title
+            history = await _history_for_model(db, lesson.id)
+            tutor_turns = sum(1 for m in history if m.get("role") == "assistant" and m.get("content").strip())
+            if tutor_turns > 1:
+                return  # only after the first AI response
+            title = await _generate_ai_title(settings, content, reply)
+            if not title:
+                return
+            lesson.topic_title = title
+            # Keep topic in sync for UIs that read topic instead of topic_title.
+            if (lesson.topic or "").strip() in _DEFAULT_TITLES:
+                lesson.topic = title
+            await db.flush()
+    except Exception:  # noqa: BLE001 - title generation must never break chat
+        logger.warning("auto title generation failed lesson_id=%s", lesson_id, exc_info=True)
 
 
 async def _generate_ai_title(settings: Settings, content: str, reply: str) -> str:
@@ -338,18 +351,25 @@ async def _generate_ai_title(settings: Settings, content: str, reply: str) -> st
         raw = await generate_reply(
             settings=settings,
             system_prompt=(
-                "Generate a very short chat title (max 6 words, no quotes, no emojis, "
-                "no trailing punctuation). Output ONLY the title."
+                "Generate a very short, specific chat title (3-6 words). "
+                "Use the user's topic/intent. No quotes, no emojis, no trailing punctuation. "
+                "Output ONLY the title."
             ),
             history=[],
-            user_message=(("User: " + content + "\nAI: " + reply)[:2000] or snippet),
+            user_message=(
+                ("User: " + (content or "").strip() + "\nAssistant: " + (reply or "").strip())[:2000]
+                or snippet
+            ),
             attachments=None,
         )
-        title = " ".join((raw or "").split()).strip().strip('"\'').rstrip(".!?:;")[:60]
+        title = " ".join((raw or "").split()).strip().strip('"\'').rstrip(".!?:;")
+        # Guard against model returning a whole sentence.
+        if len(title) > 60:
+            title = _auto_title(title, max_len=60)
         if title:
             return title
     except Exception:  # noqa: BLE001 - title is best-effort
-        pass
+        logger.debug("AI title generation failed; using snippet fallback", exc_info=True)
     return snippet
 
 
@@ -385,7 +405,7 @@ async def send_message(
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
     # background auto-title after first AI response
-    asyncio.create_task(_maybe_auto_title(db, lesson, content, clean_reply, settings))
+    asyncio.create_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings))
 
     lesson.last_activity_at = _utcnow()
     await db.flush()
@@ -460,7 +480,7 @@ async def stream_message(
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
     # background auto-title after first AI response
-    asyncio.create_task(_maybe_auto_title(db, lesson, content, clean_reply, settings))
+    asyncio.create_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings))
     lesson.last_activity_at = _utcnow()
     await db.flush()
 

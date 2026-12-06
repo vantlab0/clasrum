@@ -115,9 +115,7 @@ RESPONSE_REQUEST_COOLDOWN_SECONDS = 0.5
 CONTINUATION_WATCHDOG_SECONDS = 5.0
 TOOL_EXECUTION_TIMEOUT_SECONDS = 30.0
 # Drawing tools acknowledge immediately and generate in a background task.
-DRAWING_TOOL_NAMES = frozenset(
-    {"board_intent", "create_board_visual", "request_svg_illustration"}
-)
+DRAWING_TOOL_NAMES = frozenset({"request_svg_illustration"})
 
 # WS message types (docs/CONTRACTS.md §6).
 MSG_SESSION_READY = "session.ready"
@@ -1930,7 +1928,7 @@ class LessonRealtimeHub:
                         socket.response_lifecycles[response_id].has_function_call = True
                     tool_name = str(event.get("name") or "")
                     gate = self._response_gate(socket, response_id)
-                    if gate is not None and tool_name in {"board_intent", "create_board_visual"}:
+                    if gate is not None and tool_name == "request_svg_illustration":
                         gate.has_board_call = True
                     call_id = str(event.get("call_id") or "")
                     if response_id and call_id:
@@ -2375,8 +2373,17 @@ class LessonRealtimeHub:
         request_id: str,
     ) -> None:
         """Generate the illustration and publish it without gating audio."""
+        import time as _time
+
         from app.board.registry import ToolRegistry
 
+        started = _time.monotonic()
+        logger.info(
+            "background illustration started lesson=%s request=%s intent=%s",
+            lesson_id,
+            request_id,
+            str(getattr(reservation, "intent", "") or "")[:120],
+        )
         registry = ToolRegistry(
             board=self._board or BoardService(),
             trigger_system=self._trigger_system,
@@ -2429,12 +2436,44 @@ class LessonRealtimeHub:
             socket.last_board_director_error = str(
                 result.get("message") or result.get("error") or "board_visual_failed"
             )
+            lifecycle_type = (
+                "drawing_cancelled"
+                if stale or str(result.get("error")) == "drawing_cancelled"
+                else "drawing_failed"
+            )
+            try:
+                if (
+                    not stale
+                    and self._sockets.get(socket.lesson_id) is socket
+                    and not socket.closed.is_set()
+                ):
+                    await socket.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_DRAWING_LIFECYCLE,
+                            "event": {
+                                "type": lifecycle_type,
+                                "payload": {
+                                    "request_id": request_id,
+                                    "message": str(
+                                        result.get("message")
+                                        or "Illustration could not be generated"
+                                    ),
+                                    "error": str(result.get("error") or lifecycle_type),
+                                    "retryable": bool(result.get("retryable", False)),
+                                },
+                            },
+                        }
+                    )
+            except Exception:
+                logger.debug("drawing lifecycle send failed lesson=%s request=%s", lesson_id, request_id, exc_info=True)
         await self._mark_startup_visual_result(socket, lesson_id, ok=ok, result=result)
         logger.info(
-            "background illustration finished lesson=%s request=%s ok=%s",
+            "background illustration finished lesson=%s request=%s ok=%s stale=%s duration_ms=%.1f",
             lesson_id,
             request_id,
             ok,
+            stale,
+            (_time.monotonic() - started) * 1000,
         )
 
     async def drain_draw_tasks(self, socket: LessonSocket) -> None:
@@ -3581,7 +3620,7 @@ class LessonRealtimeHub:
             return
         state = gate.calls.setdefault(call_id, ToolCallState(call_id=call_id))
         state.name = str(event.get("name") or state.name)
-        if state.name in {"board_intent", "create_board_visual"}:
+        if state.name == "request_svg_illustration":
             gate.has_board_call = True
         raw_sequence = event.get("sequence")
         if isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool):
@@ -3849,8 +3888,8 @@ class LessonRealtimeHub:
             await self._prompt_text(
                 socket,
                 "System instruction: Write the lesson title first with board_write_on_board (style h2), then "
-                "2-4 key terms as separate short lines, then draw a diagram or illustration to visually demonstrate the explanation, "
-                "then START TEACHING immediately. Call request_svg_illustration or create_board_visual while you keep teaching. "
+                "then introduce key terms one at a time: write ONE key term, explain it in speech, then write the next only after explaining it. "
+                "then START TEACHING immediately. Call request_svg_illustration while you keep teaching. "
                 "Do not wait for the student. Keep the warm, natural "
                 "one-to-one tone; don't use canned phrases." + gap_repeat_instruction,
                 reason="startup_recovery_no_board_call",
@@ -3867,7 +3906,7 @@ class LessonRealtimeHub:
             await self._prompt_text(
                 socket,
                 "System instruction: The previous diagram attempt did not produce a visible board update. "
-                "Call request_svg_illustration (or create_board_visual for an abstract layout) again with a "
+                "Call request_svg_illustration again with a "
                 "detailed brief and accurate, non-overlapping labels. Then continue teaching aloud in a warm, "
                 "natural, one-to-one way without canned phrases."
                 + gap_repeat_instruction,
@@ -4089,9 +4128,9 @@ class LessonRealtimeHub:
                     + conversational_opening
                     + name_hint + " "
                     "Begin teaching immediately without waiting for the student to speak first. "
-                    "Your first board calls must be board_write_on_board: write ONLY the lesson title first as ONE short line (style h2), then 2-4 key terms of this lesson as separate short lines. "
+                    "Your first board calls must be board_write_on_board: write ONLY the lesson title first as ONE short line (style h2). Then teach key terms one at a time: write ONE key term, explain it, then write the next after explaining it. "
                     "After writing these first keywords, draw a diagram or illustration to visually demonstrate the explanation: "
-                    "tell the student you are preparing a sketch and they can relax, then call request_svg_illustration for physical things or create_board_visual for abstract diagrams; both return sanitized SVG in the background, so CONTINUE TEACHING right away without waiting. "
+                    "tell the student you are preparing a sketch and they can relax, then call request_svg_illustration; it is acknowledged immediately and SVG generation runs in the background, so CONTINUE TEACHING right away without waiting. "
                     "After that, START TEACHING immediately in speech. "
                     "When the illustration appears, explain it aloud and explicitly reference its labels, arrows and equations. "
                     "Write ONE short line per board_write_on_board call "
@@ -4119,14 +4158,14 @@ class LessonRealtimeHub:
                     "The board ALREADY contains your previously written title, key terms and diagrams; "
                     "DO NOT re-write the lesson title, key terms, headings or content already on the board, "
                     "and DO NOT re-draw a diagram already present. Continue adding only NEW content. "
-                    "Only call create_board_visual or request_svg_illustration for a genuinely NEW visual; "
+                    "Only call request_svg_illustration for a genuinely NEW visual; "
                     "keep teaching while it draws asynchronously; say each returned cue phrase aloud as its stage is explained. "
                     "Do not repeat already completed content or any line already on the board; use board_intent only for new or resumed visuals. "
                     "Write each new heading, definition or equation with board_write_on_board as ONE short line per call "
                     "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
-                    "Use create_board_visual only for new structured visuals with one-line labels of actual content; "
+                    "Use request_svg_illustration only for a genuinely new visual with one-line labels of actual content; "
                     "leave physical placement to the backend layout manager. Keep teaching automatically after each spoken turn; "
                     "call wait_for_student only when you truly need the student's answer, which unlocks their microphone automatically; otherwise continue explaining."
                 )
@@ -4342,9 +4381,9 @@ class LessonRealtimeHub:
                             nudge = (
                                 "System instruction: The lesson is connected. Begin teaching now. "
                                 "First call board_write_on_board to write ONLY the lesson title as one short line (style h2). "
-                                "Then write 2-4 key terms, then draw a diagram or illustration to visually demonstrate the explanation. "
+                                "Then write ONE key term at a time and explain each term before writing the next. "
                                 "Start teaching immediately with one short line per call (1-8 words, no newlines). "
-                                "Call create_board_visual or request_svg_illustration: generation is asynchronous, so keep speaking and "
+                                "Call request_svg_illustration: generation is asynchronous, so keep speaking and "
                                 "explicitly refer to the labels of the finished illustration. Keep teaching automatically; "
                                 "only call wait_for_student when you need the student's answer. Keep the warm, natural one-to-one "
                                 "tone; don't use canned phrases."
@@ -4353,7 +4392,7 @@ class LessonRealtimeHub:
                         else:
                             nudge = (
                                 "System instruction: Continue teaching now; do not wait for a diagram. "
-                                "If a diagram genuinely helps, call create_board_visual with accurate short labels, then keep explaining aloud "
+                                "If a diagram genuinely helps, call request_svg_illustration with an accurate, label-rich brief, then keep explaining aloud "
                                 "and reference its labels once it appears. Write one short line per call (1-8 words, no newlines) while you teach. "
                                 "Keep teaching after each spoken turn; pause only via wait_for_student. Keep the warm, natural "
                                 "one-to-one tone; don't use canned phrases."
@@ -4691,11 +4730,11 @@ def _teacher_instructions(
         f"board_write_on_board using style h2 (one short line), then write 2-4 key "
         f"terms of this lesson as separate short board_write_on_board lines. "
         f"(2) Then START TEACHING immediately in speech. Drawing a diagram is not compulsory, but after writing the first keywords "
-        f"you should draw diagrams or illustrations to visually demonstrate the explanation. Prefer "
-        f"request_svg_illustration for physical objects, structures, cross-sections, "
+        f"you should draw diagrams or illustrations to visually demonstrate the explanation. Use "
+        f"request_svg_illustration for objects, structures, cross-sections, processes, and abstract concepts that benefit from a visual. "
         f"apparatus, circuits, molecules or organisms: give a rich visual_brief with "
         f"viewpoint, real parts, clear NON-OVERLAPPING labels, arrows and equations. "
-        f"For abstract vector diagrams use create_board_visual instead. "
+        f""
         f"BEFORE calling any draw tool, tell the student briefly that you are preparing "
         f"a sketch and they can relax while it appears. Drawing is asynchronous: "
         f"CONTINUE TEACHING right away without waiting for it. The illustration appears "

@@ -25,15 +25,22 @@ class SvgPictureCache {
 
   final Map<String, _SvgPictureEntry> _entries = <String, _SvgPictureEntry>{};
   final Set<String> _pending = <String>{};
+  final Set<String> _failed = <String>{};
 
   /// Fired when a picture finishes decoding so the board can repaint.
   VoidCallback? onChanged;
 
   _SvgPictureEntry? get(String svg) => _entries[svg];
+  bool hasFailed(String svg) => _failed.contains(svg);
 
   /// Schedule decoding of [svg] if it is not cached yet.
   void request(String svg) {
-    if (svg.isEmpty || _entries.containsKey(svg) || _pending.contains(svg)) return;
+    if (svg.isEmpty ||
+        _entries.containsKey(svg) ||
+        _pending.contains(svg) ||
+        _failed.contains(svg)) {
+      return;
+    }
     _pending.add(svg);
     unawaited(_decode(svg));
   }
@@ -41,21 +48,32 @@ class SvgPictureCache {
   Future<void> _decode(String svg) async {
     try {
       final loader = SvgStringLoader(svg);
-      final ByteData bytes = await loader.loadBytes(null);
+      final ByteData bytes = await loader.loadBytes(null).timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => throw TimeoutException('SVG loadBytes timeout'),
+      );
       final PictureInfo info = await decodeVectorGraphics(
         bytes,
         locale: null,
         textDirection: ui.TextDirection.ltr,
         clipViewbox: true,
         loader: loader,
+      ).timeout(
+        const Duration(seconds: 5),
+        onTimeout: () => throw TimeoutException('SVG decode timeout'),
       );
       _entries[svg] = _SvgPictureEntry(info.picture, info.size);
       if (_entries.length > 32) {
-        _entries.remove(_entries.keys.first);
+        final oldestKey = _entries.keys.first;
+        _entries.remove(oldestKey)?.picture.dispose();
       }
       onChanged?.call();
     } catch (e) {
       debugPrint('[SvgPictureCache] decode failed: $e');
+      _failed.add(svg);
+      if (_failed.length > 64) {
+        _failed.remove(_failed.first);
+      }
     } finally {
       _pending.remove(svg);
     }

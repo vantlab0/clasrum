@@ -1642,7 +1642,6 @@ _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
         allowed_element_types=allowed,
         exposed_to_realtime=name in {
             "board_write_on_board",
-            "create_board_visual",
             "request_svg_illustration",
         },
     )

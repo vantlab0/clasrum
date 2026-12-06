@@ -194,6 +194,7 @@ def lesson_summary(
         duration_minutes=lesson.duration_minutes,
         progress=float(lesson.progress or 0.0),
         current_concept=lesson.current_concept,
+        mode=str(getattr(lesson, "mode", "topic_learning") or "topic_learning"),
         started_at=lesson.started_at,
         last_activity_at=lesson.last_activity_at,
         ended_at=lesson.ended_at,

@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:camera/camera.dart';
@@ -20,6 +22,7 @@ import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
 import 'ai_audio_playback.dart';
+import 'widgets/tutor_avatar_overlay.dart';
 import 'mic_capture_gate.dart';
 import 'push_to_talk.dart';
 
@@ -78,8 +81,9 @@ class _LiveScreenState extends State<LiveScreen>
   /// Avelut-style anti-echo / anti-self-listen gate (shared pure logic).
   final MicCaptureGate _micGate = MicCaptureGate();
   final List<double> _waveLevels = List<double>.filled(18, 0.08);
+  double _tutorAudioLevel = 0.0;
+  Timer? _tutorLevelDecayTimer;
 
-  bool _paused = false;
   _MicPhase _micPhase = _MicPhase.idle;
 
   bool _cameraOpening = false;
@@ -110,7 +114,8 @@ class _LiveScreenState extends State<LiveScreen>
   static const Duration _maxListeningDuration = Duration(seconds: 20);
   static const double _speechDbThreshold = -45; // more robust to quiet voices
   /// Acoustic echo-decay after native output drains before mic re-opens.
-  static const Duration defaultEchoDecay = Duration(milliseconds: 300);
+  /// Keep this generous to prevent tutor speaker audio from being picked up.
+  static const Duration defaultEchoDecay = Duration(milliseconds: 1200);
   /// Configurable acoustic echo-decay period (Dart API; not user UI).
   Duration echoDecay = defaultEchoDecay;
   /// Consecutive speech windows required before "student speech confirmed"
@@ -153,9 +158,6 @@ class _LiveScreenState extends State<LiveScreen>
           state == ConnectionState.error ||
           state == ConnectionState.interrupted) {
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
-        if (state != ConnectionState.interrupted) {
-          _paused = false;
-        }
       }
       setState(() {
         _lessonId ??= widget.client.lessonId;
@@ -208,6 +210,7 @@ class _LiveScreenState extends State<LiveScreen>
     _vadTimer?.cancel();
     _connectProgressTimer?.cancel();
     _tutorStartTimer?.cancel();
+    _tutorLevelDecayTimer?.cancel();
     unawaited(_connSub?.cancel());
     unawaited(_errSub?.cancel());
     unawaited(_msgSub?.cancel());
@@ -235,16 +238,6 @@ class _LiveScreenState extends State<LiveScreen>
       if (_micPhase == _MicPhase.listening) {
         _micContinuous = false;
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
-      }
-      // Avoid background playback surprises; preserve board/session/realtime state.
-      if (_audioPlayback.state == AiPlaybackState.playing ||
-          _audioPlayback.state == AiPlaybackState.buffering) {
-        unawaited(_audioPlayback.pause());
-        if (mounted) {
-          setState(() => _paused = true);
-        } else {
-          _paused = true;
-        }
       }
     }
   }
@@ -789,23 +782,41 @@ class _LiveScreenState extends State<LiveScreen>
         '[LiveScreen] audio.delta response=$responseId sequence=${message.audioSequence} bytes=${data.length}',
       );
     }
+    _updateTutorAudioLevel(data);
     try {
-      if (!_paused) {
-        // Ensure playback is enabled for incoming stream (safe to call repeatedly).
-        await _audioPlayback.resume();
-      }
       await _audioPlayback.enqueueDelta(
         base64Pcm16: data,
         sampleRate: message.audioSampleRate,
         sequence: message.audioSequence,
         responseId: _responseIdFromPayload(message.payload),
       );
-      if (_paused) {
-        // Keep buffered safely while preserving playback position/state.
-        await _audioPlayback.pause();
-      }
     } catch (e, st) {
       debugPrint('[LiveScreen] Audio frame/playback error: $e\n$st');
+    }
+  }
+
+  void _updateTutorAudioLevel(String base64Pcm16) {
+    try {
+      final bytes = base64Decode(base64Pcm16);
+      if (bytes.lengthInBytes < 2) return;
+      final bd = bytes.buffer.asByteData(bytes.offsetInBytes, bytes.lengthInBytes);
+      final sampleCount = bytes.lengthInBytes ~/ 2;
+      var sumSquares = 0.0;
+      for (var i = 0; i < sampleCount; i++) {
+        final v = bd.getInt16(i * 2, Endian.little) / 32768.0;
+        sumSquares += v * v;
+      }
+      final rms = math.sqrt(sumSquares / sampleCount);
+      final level = (rms * 3.2).clamp(0.0, 1.0);
+      _tutorLevelDecayTimer?.cancel();
+      if (!mounted) return;
+      setState(() => _tutorAudioLevel = level);
+      _tutorLevelDecayTimer = Timer(const Duration(milliseconds: 180), () {
+        if (!mounted) return;
+        setState(() => _tutorAudioLevel = 0.0);
+      });
+    } catch (_) {
+      // ignore malformed audio frame
     }
   }
 
@@ -873,18 +884,6 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
-  Future<void> _togglePause() async {
-    if (_submittingTurn) return;
-    final nextPaused = !_paused;
-    setState(() {
-      _paused = nextPaused;
-    });
-    if (nextPaused) {
-      await _audioPlayback.pause();
-    } else {
-      await _audioPlayback.resume();
-    }
-  }
 
   Future<void> _onMicPressed() async {
     if (_connecting || _submittingTurn || !_micUnlockedForQuestion) return;
@@ -1050,11 +1049,12 @@ class _LiveScreenState extends State<LiveScreen>
           if (!mounted || _micPhase != _MicPhase.listening) return;
           // Avelut policy: single gate decides whether frames reach Qwen.
           final now = DateTime.now();
+          final tutorActive = _isAiPlaybackActive || _audioPlayback.isPlaying || _audioPlayback.hasBufferedAudio;
           _micGate.micUnlocked = _micUnlockedForQuestion;
-          _micGate.captureSuspended = _micCaptureSuspended;
-          _micGate.tutorPlaying = _isAiPlaybackActive;
+          _micGate.captureSuspended = _micCaptureSuspended || tutorActive;
+          _micGate.tutorPlaying = tutorActive;
           _micGate.resumeAt = _micResumeAt;
-          if (!_micGate.shouldForwardFrame(now)) {
+          if (tutorActive || !_micGate.shouldForwardFrame(now)) {
             _logMic('Rejected suspected echo');
             return;
           }
@@ -1210,6 +1210,10 @@ class _LiveScreenState extends State<LiveScreen>
       return;
     }
     if (!_micCaptureSuspended) return;
+    if (_isAiPlaybackActive || _audioPlayback.isPlaying) {
+      // Tutor is still speaking; wait for next drain.
+      return;
+    }
     // Re-arm through the gated start path (drain + echo-decay + discard).
     _micPhase = _MicPhase.idle;
     _micCaptureSuspended = false;
@@ -1596,6 +1600,19 @@ class _LiveScreenState extends State<LiveScreen>
             ),
 
           Positioned(
+            left: 4,
+            bottom: MediaQuery.of(context).padding.bottom + 8,
+            child: IgnorePointer(
+              ignoring: true,
+              child: TutorAvatarOverlay(
+                level: _tutorAudioLevel,
+                speaking: _isAiPlaybackActive,
+                size: 172,
+              ),
+            ),
+          ),
+
+          Positioned(
             left: 0,
             right: 0,
             bottom: MediaQuery.of(context).padding.bottom + 16,
@@ -1603,11 +1620,9 @@ class _LiveScreenState extends State<LiveScreen>
               ignoring: _cameraOpening,
               child: Center(
                 child: _BottomControls(
-                  paused: _paused,
                   micPhase: _micPhase,
                   micUnlocked: _micUnlockedForQuestion,
                   connecting: _connecting,
-                  onPauseToggle: _togglePause,
                   onMicPressed: _onMicPressed,
                   onMicCancel: _cancelListening,
                   onCameraPressed: _openCamera,
@@ -1744,11 +1759,9 @@ class _FloatingCircleButton extends StatelessWidget {
 
 class _BottomControls extends StatelessWidget {
   const _BottomControls({
-    required this.paused,
     required this.micPhase,
     required this.micUnlocked,
     required this.connecting,
-    required this.onPauseToggle,
     required this.onMicPressed,
     required this.onMicCancel,
     required this.onCameraPressed,
@@ -1756,11 +1769,9 @@ class _BottomControls extends StatelessWidget {
     required this.waveLevels,
   });
 
-  final bool paused;
   final _MicPhase micPhase;
   final bool micUnlocked;
   final bool connecting;
-  final VoidCallback onPauseToggle;
   final VoidCallback onMicPressed;
   final VoidCallback onMicCancel;
   final VoidCallback onCameraPressed;
@@ -1772,22 +1783,6 @@ class _BottomControls extends StatelessWidget {
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        _CircleControl(
-          tooltip: paused ? 'Resume' : 'Pause',
-          onPressed: micPhase == _MicPhase.listening ? null : onPauseToggle,
-          background: paused
-              ? AppColors.accent
-              : AppColors.surface.withValues(alpha: 0.42),
-          borderColor: paused
-              ? AppColors.glassTint.withValues(alpha: 0.5)
-              : AppColors.glassTint.withValues(alpha: 0.35),
-          child: PwonyIcon(
-            paused ? PwonyIconKind.play : PwonyIconKind.pause,
-            size: 20,
-            color: AppColors.white,
-          ),
-        ),
-        const SizedBox(width: 12),
         _MicControl(
           phase: micPhase,
           enabled: !connecting && micUnlocked,

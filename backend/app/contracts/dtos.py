@@ -303,6 +303,7 @@ class LessonSummary(WireModel):
     duration_minutes: int
     progress: float
     current_concept: str | None = None
+    mode: str = "topic_learning"
     started_at: OptUTCDateTime = None
     last_activity_at: OptUTCDateTime = None
     ended_at: OptUTCDateTime = None

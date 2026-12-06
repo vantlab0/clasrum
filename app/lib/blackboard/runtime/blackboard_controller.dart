@@ -409,11 +409,12 @@ class BlackboardController extends ChangeNotifier {
     if (_disposed) return;
     if (completed != null && !identical(completed, _currentEvent)) return;
     _currentEvent = null;
-    // A draw_plan reveal completing means real drawing content is visible;
-    // retire the waiting pen if this element was waiting.
+    // A draw_plan / svg_illustration reveal completing means real drawing content is visible.
     if (completed != null &&
-        completed.kind == BoardEventType.drawPlan &&
-        _waitingPenElementId == completed.elementId) {
+        (completed.kind == BoardEventType.drawPlan ||
+            completed.kind == BoardEventType.svgIllustration) &&
+        (_waitingPenElementId == null ||
+            _waitingPenElementId == completed.elementId)) {
       _clearWaitingPen();
     }
     // The handwriting pen leaves when the followed element finishes revealing.
@@ -426,14 +427,17 @@ class BlackboardController extends ChangeNotifier {
   /// Stops the waiting pen as soon as actual drawing content starts.
   void _maybeStartWaitingPen(BoardEvent event, BoardDocument updated) {
     // Real drawing content arriving retires the waiting pen immediately.
-    if (event.kind == BoardEventType.drawPlan) {
+    if (event.kind == BoardEventType.drawPlan ||
+        event.kind == BoardEventType.svgIllustration) {
       _clearWaitingPen();
       // A plan with optional subtle motion needs the ambient ticker to keep
       // repainting; static illustrations do not.
-      final elements = event.payload['elements'];
-      if (elements is List &&
-          elements.any((item) => item is Map && item['animation'] is Map)) {
-        _scheduler.startAmbient();
+      if (event.kind == BoardEventType.drawPlan) {
+        final elements = event.payload['elements'];
+        if (elements is List &&
+            elements.any((item) => item is Map && item['animation'] is Map)) {
+          _scheduler.startAmbient();
+        }
       }
       return;
     }

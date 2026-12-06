@@ -1797,7 +1797,28 @@ class _BoardPainter extends CustomPainter {
     if (svg.trim().isEmpty) return;
     SvgPictureCache.instance.request(svg);
     final decoded = SvgPictureCache.instance.get(svg);
-    if (decoded == null) return; // repaint happens when decoding completes
+    if (decoded == null) {
+      if (SvgPictureCache.instance.hasFailed(svg)) {
+        final placement = element.size == null
+            ? null
+            : BoardRect.fromPositionSize(position, element.size!);
+        final rect = placement ??
+            BoardRect(position.x, position.y, 1.0 - position.x, 1.0 - position.y);
+        final topLeft = transform.toPixels(rect.topLeft);
+        final bottomRight = transform.toPixels(rect.bottomRight);
+        bounds.put(element.elementId, rect);
+        final tp = TextPainter(
+          text: const TextSpan(
+            text: 'Diagram could not be rendered',
+            style: TextStyle(color: Color(0x99FFFFFF), fontSize: 14),
+          ),
+          textDirection: ui.TextDirection.ltr,
+        )..layout(maxWidth: math.max(80, bottomRight.dx - topLeft.dx));
+        tp.paint(canvas, topLeft + const Offset(8, 8));
+        tp.dispose();
+      }
+      return; // repaint happens when decoding completes / failed
+    }
 
     final placement = element.size == null
         ? null
