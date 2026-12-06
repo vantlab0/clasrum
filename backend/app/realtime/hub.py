@@ -22,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -117,7 +118,14 @@ TOOL_EXECUTION_TIMEOUT_SECONDS = 30.0
 DRAWING_TOOL_NAMES = frozenset({
     "illustrate_on_board",
     # legacy aliases (accepted for compatibility)
+    "request_svg_illustration",
+    "create_board_visual",
+})
+BOARD_TOOL_NAMES = frozenset({
+    "write_on_board",
+    "board_write_on_board",
     "illustrate_on_board",
+    "request_svg_illustration",
     "create_board_visual",
 })
 
@@ -325,6 +333,10 @@ class LessonSocket:
     startup_phase: LessonStartupPhase = LessonStartupPhase.IDLE
     startup_attempt: int = 0
     startup_nudge_count: int = 0
+    # Bounded recovery when the tutor says it will write/draw but emits no
+    # tool call. Reset on every student answer.
+    board_intent_nudge_count: int = 0
+    current_tutor_transcript: str = ""
     startup_response_ids: set[str] = field(default_factory=set)
     startup_has_board_tool_call: bool = False
     startup_has_board_event: bool = False
@@ -1760,6 +1772,7 @@ class LessonRealtimeHub:
                         socket, reason="response_created", response_id=response_id
                     )
                     socket.active_response_id = response_id or socket.active_response_id
+                    socket.current_tutor_transcript = ""
                     # New tutor response starts (Avelut policy): mark tutor active,
                     # stop forwarding mic frames, and clear any uncommitted student
                     # buffer so speaker echo cannot be committed as a student turn.
@@ -1873,12 +1886,19 @@ class LessonRealtimeHub:
                         and etype != "conversation.item.input_audio_transcription.completed"
                     ):
                         socket.response_lifecycles[response_id].has_text = True
+                    if (
+                        response_id
+                        and response_id == socket.active_response_id
+                        and etype != "conversation.item.input_audio_transcription.completed"
+                    ):
+                        socket.current_tutor_transcript += " " + str(event.get("transcript") or event.get("text") or "")
                     entry = self._transcript_entry_from_qwen(lesson_id, event)
                     if entry is not None:
                         if str(entry.get("speaker")) == "student":
                             await self._lock_answer_mic(socket, reason="answer_transcribed")
                             socket.waiting_for_student = False
                             socket.auto_continue_count = 0
+                            socket.board_intent_nudge_count = 0
                         logger.info(
                             "qwen transcript lesson=%s speaker=%s final=%s chars=%s response_id=%s",
                             lesson_id,
@@ -1932,7 +1952,7 @@ class LessonRealtimeHub:
                         socket.response_lifecycles[response_id].has_function_call = True
                     tool_name = str(event.get("name") or "")
                     gate = self._response_gate(socket, response_id)
-                    if gate is not None and tool_name == "illustrate_on_board":
+                    if gate is not None and tool_name in BOARD_TOOL_NAMES:
                         gate.has_board_call = True
                     call_id = str(event.get("call_id") or "")
                     if response_id and call_id:
@@ -2083,6 +2103,18 @@ class LessonRealtimeHub:
                     done_event = gate.done_event
                     gate.done_event = None
                     await self._finalize_response(socket, done_event)
+                elif gate.discarded:
+                    # A cancelled/failed response can release active_response_id
+                    # locally before its done arrives. Finalize on stream end so
+                    # the gate is not left permanently open.
+                    await self._finalize_response(
+                        socket,
+                        {
+                            "type": "response.done",
+                            "response": {"id": response_id, "status": "cancelled"},
+                        },
+                        allow_continuation=False,
+                    )
                 elif socket.active_response_id == response_id:
                     socket.active_response_id = None
             await self._clear_response_request_guard(socket, reason="stream_end")
@@ -2222,7 +2254,7 @@ class LessonRealtimeHub:
             parsed = {}
 
         try:
-            if name in {"illustrate_on_board", "illustrate_on_board", "create_board_visual"}:
+            if name in {"illustrate_on_board", "request_svg_illustration", "create_board_visual"}:
                 args = IllustrateOnBoardArgs.model_validate(parsed)
             else:
                 legacy = BoardIntentArgs.model_validate(parsed)
@@ -2640,7 +2672,7 @@ class LessonRealtimeHub:
                 result.get("retryable"),
                 str(result.get("message") or "")[:240],
             )
-            if name in {"board_intent", "illustrate_on_board", "request_svg_illustration", "create_board_visual"}:
+            if name in BOARD_TOOL_NAMES | {"board_intent"}:
                 socket.last_board_director_error = str(result.get("message") or result.get("error") or "board_visual_failed")
                 await self._mark_startup_visual_result(socket, lesson_id, ok=False, result=result)
         try:
@@ -3153,13 +3185,13 @@ class LessonRealtimeHub:
                 await asyncio.sleep(WATCHDOG_POLL_SECONDS)
                 if socket.closed.is_set() or gate.finalized:
                     return
-                if socket.active_response_id != response_id:
-                    return
                 now = time.monotonic()
                 if gate.discarded:
-                    # A cancelled/failed turn still holds active_response_id
-                    # until its done arrives. Settle it from this watchdog so a
-                    # missing done cannot latch teaching for the whole lesson.
+                    # A cancelled/failed turn may already have released
+                    # active_response_id locally while its done event never
+                    # arrived. Settle it from this watchdog before the
+                    # active-response guard so a missing done cannot latch the
+                    # lesson with a permanently unfinalized gate.
                     if (now - created_at) < DISCARDED_GATE_SETTLE_SECONDS:
                         continue
                     logger.warning(
@@ -3176,6 +3208,8 @@ class LessonRealtimeHub:
                     await self._finalize_response(
                         socket, done_event, allow_continuation=False
                     )
+                    return
+                if socket.active_response_id != response_id:
                     return
                 tool_keys = [
                     key for key, task in socket.tool_tasks.items()
@@ -3898,6 +3932,48 @@ class LessonRealtimeHub:
             )
             return
 
+        # The model sometimes *says* it will write/draw and then emits no tool
+        # call, leaving the lesson silent (there is no plain auto-continue).
+        # Nudge it once per spoken intent so the promised board action actually
+        # happens. This never fires when a tool call was made in the response.
+        spoken = " ".join(socket.current_tutor_transcript.split())
+        socket.current_tutor_transcript = ""
+        wants_board = bool(
+            re.search(
+                r"\b(write|add|put|note|draw|sketch|diagram|illustrat\w*|board|key terms|label\w*)\b",
+                spoken,
+                re.IGNORECASE,
+            )
+        )
+        if (
+            wants_board
+            and lifecycle is not None
+            and not lifecycle.has_function_call
+            and gate is not None
+            and not gate.audio_only_recovery
+            and not socket.closed.is_set()
+            and not socket.waiting_for_student
+            and not socket.lesson_finished
+            and socket.qwen is not None
+            and socket.active_response_id is None
+            and socket.board_intent_nudge_count < 2
+        ):
+            socket.board_intent_nudge_count += 1
+            logger.warning(
+                "board intent without tool call lesson=%s response_id=%s nudge=%s spoken=%s",
+                lesson_id, response_id, socket.board_intent_nudge_count, spoken[:180],
+            )
+            await self._prompt_text(
+                socket,
+                "System instruction: You said you would write or draw on the board, but no tool "
+                "call was made. Do it NOW: call write_on_board with the actual content you just "
+                "described (or illustrate_on_board for a visual), BEFORE speaking again. Do not "
+                "repeat the announcement; just make the tool call and then explain the content "
+                "aloud in short, natural turns.",
+                reason="board_intent_without_tool_call",
+            )
+            return
+
         if lifecycle is not None and lifecycle.has_function_call:
             # Tool continuations are hub-managed. A failed/non-persisted tool
             # must not silently end the lesson: ask for a fresh *audio-only*
@@ -4108,8 +4184,9 @@ class LessonRealtimeHub:
                     "Begin teaching immediately without waiting for the student to speak first. "
                     "Your first board call should be write_on_board with the lesson title (style h2). Then teach with clear board content (headings, key points, definitions, lists, or LaTeX) and explain it aloud. "
                     "After writing these first keywords, draw a diagram or illustration to visually demonstrate the explanation: "
-                    "tell the student you are preparing a sketch and they can relax, then call illustrate_on_board; it is acknowledged immediately and SVG generation runs in the background, so CONTINUE TEACHING right away without waiting. "
-                    "After that, START TEACHING immediately in speech. "
+                    "call illustrate_on_board FIRST, before you speak about it; it is acknowledged immediately and SVG generation runs in the background. "
+                    "Then explain it aloud while it appears, naming the labels, arrows and equations. "
+                    "Never promise a board write or diagram without making the tool call in the same turn. "
                     "When the illustration appears, explain it aloud and explicitly reference its labels, arrows and equations. "
                     "Write a clear piece of content per write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
@@ -4118,8 +4195,7 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real definition/intuition/example content. "
                     "never supply x/y coordinates - describe the semantic position and the backend layout manager places it. "
-                    "Keep teaching automatically through the lesson plan after each spoken turn - the backend "
-                    "starts your next response for you, so never stop just because you asked a rhetorical question or a quick check. "
+                    "Teach in natural turns: make the board tool call first, then explain one small point aloud and pause briefly. "
                     "Call wait_for_student ONLY when you need the student's actual answer before you can continue; that call unlocks their microphone automatically, then listen."
                 )
             else:
@@ -4144,8 +4220,8 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
                     "Use illustrate_on_board only for a genuinely new visual with one-line labels of actual content; "
-                    "leave physical placement to the backend layout manager. Keep teaching automatically after each spoken turn; "
-                    "call wait_for_student only when you truly need the student's answer, which unlocks their microphone automatically; otherwise continue explaining."
+                    "leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
+                    "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
                 )
 
             logger.info(
@@ -4639,12 +4715,12 @@ _TUTOR_PACE_AND_FORMAT = (
     "little, check understanding, then continue; keep spoken turns short. Keep "
     "clear text hierarchy; structure output with short lines/bullets; never "
     "cram everything into one compact paragraph.\n\n"
-    "NEVER say you are going to write on the board without actually calling the "
-    "tool: do NOT say 'let me write on the board', 'I will add this', or 'let me "
-    "note that' unless you call write_on_board in the SAME response, and do "
-    "not repeat it. Writing on the board happens ONLY by calling write_on_board "
-    "(or a drawing tool); never claim a board write without the tool call. Keep "
-    "spoken narration separate from the actual tool call.\n\n"
+    "Call the board tool FIRST, then speak. NEVER say you are going to write or "
+    "draw on the board without actually calling the tool in the SAME response: "
+    "do NOT say 'let me write on the board', 'I will add this', or 'let me note "
+    "that' unless the matching board tool is called too. Writing on "
+    "the board happens ONLY by calling the tool; never claim a board write without "
+    "the tool call, and never stay silent after such an announcement.\n\n"
     "Do not re-write content already on the board; never repeat the lesson title or "
     "key terms already written."
 )
@@ -4713,11 +4789,12 @@ def _teacher_instructions(
         f"apparatus, circuits, molecules or organisms: give a rich visual_brief with "
         f"viewpoint, real parts, clear NON-OVERLAPPING labels, arrows and equations. "
         f""
-        f"BEFORE calling any draw tool, tell the student briefly that you are preparing "
-        f"a sketch and they can relax while it appears. Drawing is asynchronous: "
-        f"CONTINUE TEACHING right away without waiting for it. The illustration appears "
-        f"complete on the board: verbally explain it and explicitly name the labels, "
-        f"arrows and equations it contains. Write the key terms yourself with "
+        f"Call the board tool FIRST, before you speak about what you will write or draw: "
+        f"write_on_board for text/key terms and illustrate_on_board for visuals. "
+        f"Never announce a board action without making the tool call in that same turn. "
+        f"Illustration generation is asynchronous; once the tool is acknowledged, "
+        f"continue teaching aloud and explicitly name the labels, arrows and equations "
+        f"it contains. Write the key terms yourself with "
         f"write_on_board as you teach; the text model only draws the picture. "
         f"(3) Teach aloud and write on the board ONE SHORT LINE PER TOOL "
         f"Use write_on_board for clear teaching content (headings/paragraphs/definitions/lists/LaTeX). "

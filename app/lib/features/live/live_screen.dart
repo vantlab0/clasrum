@@ -1886,6 +1886,14 @@ class _MicControl extends StatelessWidget {
   Widget build(BuildContext context) {
     final listening = phase == _MicPhase.listening;
     final submitting = phase == _MicPhase.submitting;
+    // Show animated wave bars as soon as the tutor asks a question (mic
+    // unlock) or the student taps the button and starts listening.
+    final showingWave = listening || (enabled && !submitting);
+    final idleWaveLevels = <double>[
+      0.18, 0.32, 0.22, 0.42, 0.28, 0.5, 0.34, 0.24,
+      0.46, 0.3, 0.2, 0.4, 0.26, 0.36, 0.18, 0.28,
+      0.22, 0.16,
+    ];
     final bg = listening
         ? AppColors.accent
         : submitting
@@ -1933,10 +1941,10 @@ class _MicControl extends StatelessWidget {
                       duration: const Duration(milliseconds: 180),
                       switchInCurve: Curves.easeOutCubic,
                       switchOutCurve: Curves.easeInCubic,
-                      child: listening
+                      child: showingWave
                           ? _Waveform(
                               key: const ValueKey<String>('wave'),
-                              levels: waveLevels,
+                              levels: listening ? waveLevels : idleWaveLevels,
                               pulse: pulse,
                             )
                           : submitting

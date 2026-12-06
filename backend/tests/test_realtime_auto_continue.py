@@ -89,7 +89,7 @@ def _socket(qwen: FakeQwen) -> LessonSocket:
 
 
 @pytest.mark.asyncio
-async def test_completed_teaching_response_auto_continues() -> None:
+async def test_completed_teaching_response_does_not_auto_continue() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -100,12 +100,13 @@ async def test_completed_teaching_response_auto_continues() -> None:
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
-    assert qwen.create_response_count == 1
-    assert socket.auto_continue_count == 1
+    # Most conversational: no monologue after a plain completed response.
+    assert qwen.create_response_count == 0
+    assert socket.auto_continue_count == 0
 
 
 @pytest.mark.asyncio
-async def test_incomplete_teaching_response_also_auto_continues() -> None:
+async def test_incomplete_teaching_response_does_not_auto_continue() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -116,8 +117,31 @@ async def test_incomplete_teaching_response_also_auto_continues() -> None:
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "incomplete"}})
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
+    assert qwen.create_response_count == 0
+    assert socket.auto_continue_count == 0
+
+
+@pytest.mark.asyncio
+async def test_spoken_board_intent_without_tool_call_gets_nudged() -> None:
+    """An announced board write/draw must lead to a real tool call, not silence."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    qwen.push({"type": "response.audio.delta", "response_id": "r1", "delta": "AAAA"})
+    qwen.push({
+        "type": "response.audio_transcript.done",
+        "response_id": "r1",
+        "speaker": "tutor",
+        "transcript": "I will write the key terms on the board now.",
+    })
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+    await qwen.queue.put(None)
+    await asyncio.wait_for(task, timeout=2)
+    assert len(qwen.prompt_texts) == 1
+    assert "call write_on_board" in qwen.prompt_texts[0]
     assert qwen.create_response_count == 1
-    assert socket.auto_continue_count == 1
 
 
 @pytest.mark.asyncio
@@ -410,14 +434,14 @@ async def test_barge_in_keeps_answer_window_and_commits_once() -> None:
     assert socket.mic_unlocked is False
 
 
-def test_instructions_advertise_continuous_teaching() -> None:
+def test_instructions_advertise_natural_teaching_turns() -> None:
     instructions = _teacher_instructions(
         {"topic": "Fractions", "subject": "Math", "learning_level": "beginner", "plan": {}}
     )
-    assert "KEEP TEACHING AUTOMATICALLY" in instructions
+    assert "natural turns" in instructions
+    assert "Call the board tool FIRST" in instructions
     assert "wait_for_student" in instructions
     assert "unlocks the student's microphone" in instructions
-    assert "Rhetorical" in instructions or "rhetorical" in instructions
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,7 @@ from typing import Any
 
 import pytest
 
+from app.config import get_settings
 from app.board.schemas import (
     ALL_TOOL_NAMES,
     LESSON_TOOL_NAMES,
@@ -300,8 +301,9 @@ def test_interruption_preserves_conversation_mechanics() -> None:
     hub = _hub_instructions().lower()
     assert "microphone" in hub
     assert "wait_for_student" in hub
-    # Response-creation / auto-continuation mechanics are still described.
-    assert "backend starts your next response" in hub or "starts your next response" in hub
+    # Natural-turn and board-tool-first mechanics are still described.
+    assert "natural turns" in hub
+    assert "call the board tool first" in hub
     prompts = _prompts_instructions().lower()
     assert "barge-in" in prompts
     assert "stop talking immediately" in prompts
@@ -360,9 +362,9 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "genuinely need" in lowered or "actual answer" in lowered
     assert "rhetorical" in lowered
     assert "microphone" in lowered
-    # Automatic continuation (unchanged).
-    assert "keep teaching automatically" in lowered or "keep teaching" in lowered
-    assert "backend starts your next response" in lowered or "starts your next response" in lowered
+    # Natural turns (auto-continue monologue removed).
+    assert "natural turns" in lowered
+    assert "call the board tool first" in lowered
     # lesson tools (unchanged).
     assert "lesson_finish" in text
     # No DB mutation outside tools.
@@ -376,7 +378,7 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     assert "wait for its result" in lowered
     assert "never invent tool names" in lowered
     assert "write_on_board" in text
-    assert "write_equation" in text  # equation tool name retained
+    assert "style 'equation'" in text  # LaTeX goes through write_on_board
     assert "lesson_ask_question" in text
     assert "lesson_check_answer" in text
     assert "lesson_next_concept" in text
@@ -512,8 +514,12 @@ async def test_qwen_session_update_configuration_remains_functional(monkeypatch:
     assert "voice" in sess
     assert "turn_detection" in sess
     assert "input_audio_transcription" not in sess
-    # Manual/push-to-talk remains the default (mic gating + barge-in unchanged).
-    assert sess["turn_detection"] is None
+    # Turn detection follows configured env (manual by default; server VAD when
+    # configured). Mic gating + barge-in are unchanged either way.
+    settings = get_settings()
+    assert sess["turn_detection"] == build_turn_detection(
+        settings.qwen_turn_detection, settings.qwen_vad_silence_ms
+    )
     # Auth header unchanged; API key never leaves the backend.
     assert captured["headers"]["Authorization"] == "Bearer test-key"
     assert "X-DashScope-DataInspection" in captured["headers"]
