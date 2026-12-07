@@ -37,6 +37,10 @@ class PushToTalkController {
   int capturedBytes = 0;
   bool _commitIssued = false;
 
+  /// True when the open turn was minted locally by a barge-in press (student
+  /// interrupted teaching) rather than granted by mic.unlock for a question.
+  bool isBargeInTurn = false;
+
   /// Backend granted an answer window (mic.unlock). The mic stays closed until
   /// the student actually presses it.
   void unlock(String id) {
@@ -46,6 +50,16 @@ class PushToTalkController {
     state = PttState.idle;
     capturedBytes = 0;
     _commitIssued = false;
+    isBargeInTurn = false;
+  }
+
+  /// Student pressed the mic outside an answer window: mint a barge-in turn
+  /// locally. Activation still requires [activate], which barges in; the
+  /// backend opens the matching capture on audio.start(reason: barge_in) and
+  /// a committed release submits it like any answer.
+  void unlockForBargeIn(String id) {
+    unlock(id);
+    isBargeInTurn = true;
   }
 
   /// Answer committed/cancelled/expired: reject any late asynchronous result.
@@ -56,6 +70,7 @@ class PushToTalkController {
     state = PttState.idle;
     capturedBytes = 0;
     _commitIssued = false;
+    isBargeInTurn = false;
   }
 
   /// Open the mic for this turn. Repeated presses while active/committing are

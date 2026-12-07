@@ -23,7 +23,8 @@ void main() {
     expect(c.state, AiPlaybackState.idle);
   });
 
-  test('interrupt clears buffered tutor audio (no tutor frames re-transmitted)', () async {
+  test('interrupt clears buffered tutor audio (no tutor frames re-transmitted)',
+      () async {
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);
     await c.interrupt(keepNewer: true);
@@ -91,7 +92,7 @@ void main() {
     );
   });
 
-test('consecutive responses are appended, not dropped or replaced', () async {
+  test('consecutive responses are appended, not dropped or replaced', () async {
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);
     await c.pause(); // keep frames queued for assertion
@@ -110,7 +111,9 @@ test('consecutive responses are appended, not dropped or replaced', () async {
     expect(c.debugQueueState(), contains('queue=4'));
   });
 
-  test('playbackLevel follows fed audio, not enqueued audio, and resets on interrupt', () async {
+  test(
+      'playbackLevel follows fed audio, not enqueued audio, and resets on interrupt',
+      () async {
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);
 
@@ -122,7 +125,8 @@ test('consecutive responses are appended, not dropped or replaced', () async {
     }
     final loudPcm = base64Encode(bytes);
 
-    await c.enqueueDelta(base64Pcm16: loudPcm, responseId: 'r_loud', sequence: 0);
+    await c.enqueueDelta(
+        base64Pcm16: loudPcm, responseId: 'r_loud', sequence: 0);
     // Enqueued but not yet fed (prebuffer): lip-sync must stay idle.
     expect(c.playbackLevel, 0.0);
 
@@ -137,7 +141,52 @@ test('consecutive responses are appended, not dropped or replaced', () async {
     expect(c.playbackLevel, 0.0);
   });
 
-  test('stale audio.done for an older response does not clear active response', () async {
+  test('late deltas for an interrupted response are dropped, newer accepted',
+      () async {
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    await c.pause();
+    final pcm = base64Encode(Uint8List(4));
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r_old', sequence: 0);
+    await c.interrupt(interruptedResponseId: 'r_old', keepNewer: true);
+    // In-flight delta for the barged-in response arrives after the flush.
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r_old', sequence: 1);
+    expect(c.debugBufferedCount, 0,
+        reason: 'cancelled speech must not resurrect');
+    // The student-answer response (new id) plays normally, sequences restart.
+    await c.enqueueDelta(base64Pcm16: pcm, responseId: 'r_new', sequence: 0);
+    expect(c.debugBufferedCount, 1);
+    expect(c.activeResponseId, 'r_new');
+  });
+
+  test(
+      'feeding is paced by native buffer instead of feeding everything at once',
+      () async {
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    // 100 chunks x 10ms @ 24kHz = 1s of audio arriving in a burst. The mock
+    // native player never fires feed callbacks, so after the first slice(s)
+    // the pacing gate must hold the rest app-side (lip-sync follows playback
+    // progress, not enqueue time).
+    final chunk = base64Encode(Uint8List(240 * 2));
+    for (var i = 0; i < 100; i++) {
+      await c.enqueueDelta(
+        base64Pcm16: chunk,
+        responseId: 'r_pace',
+        sequence: i,
+      );
+    }
+    // Let any in-flight first feed settle.
+    for (var i = 0; i < 20; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(c.debugBufferedCount, greaterThan(0),
+        reason: 'burst audio must stay queued until the native buffer drains');
+    expect(c.debugBufferedCount, lessThan(100));
+  });
+
+  test('stale audio.done for an older response does not clear active response',
+      () async {
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);
     await c.pause();

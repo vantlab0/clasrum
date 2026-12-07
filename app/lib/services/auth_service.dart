@@ -95,17 +95,45 @@ class AuthService extends ChangeNotifier {
     }
   }
 
+  /// Returns a usable access token, refreshing the Supabase session first
+  /// when the current access token has expired (or is about to).
+  ///
+  /// Supabase access tokens live ~1h; without this the mirrored token in
+  /// storage goes stale and every backend call 401s (Recent Sessions
+  /// appeared empty until manual re-login).
+  Future<String?> ensureAccessToken() async {
+    final session = currentSession;
+    if (session != null && session.isExpired) {
+      try {
+        final response = await _auth.refreshSession();
+        await _syncToken(response.session);
+        notifyListeners();
+      } catch (_) {
+        // Keep the stored token; callers handle a real 401 via
+        // signOutExpiredSession.
+      }
+    }
+    return currentSession?.accessToken ?? storage.token;
+  }
+
   /// Handles backend auth failures (401/403 from our API).
   ///
-  /// If a Supabase session is active, the app-level session is still valid and
-  /// we must not sign the user out (backend token validation/config issues
-  /// should not bounce the user back to login). If no Supabase session exists,
+  /// First tries to refresh the Supabase session (the common cause is a
+  /// simply-expired access token, which previously dead-ended every API
+  /// call). Only when no Supabase session exists or refresh fails do we
   /// force local sign-out and clear user-scoped data.
   Future<void> signOutExpiredSession() async {
     final hasSupabaseSession = currentSession != null;
     if (hasSupabaseSession) {
-      notifyListeners();
-      return;
+      try {
+        final response = await _auth.refreshSession();
+        await _syncToken(response.session);
+        notifyListeners();
+        return;
+      } catch (_) {
+        // Refresh failed: the session is truly dead; fall through to local
+        // sign-out below.
+      }
     }
     try {
       if (SupabaseBootstrap.clientOrNull != null) {

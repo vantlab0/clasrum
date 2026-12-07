@@ -23,8 +23,7 @@ void main() {
     test('recognizes manual-mode microphone gate messages', () {
       expect(RealtimeClient.parseType('mic.unlock'),
           RealtimeMessageType.micUnlock);
-      expect(RealtimeClient.parseType('mic.lock'),
-          RealtimeMessageType.micLock);
+      expect(RealtimeClient.parseType('mic.lock'), RealtimeMessageType.micLock);
     });
 
     test('recognizes session.error as error', () {
@@ -60,7 +59,23 @@ void main() {
       expect(payload['request_id'], 'req_42');
     });
 
-    test('audio.stop distinguishes submit from cancel and keeps request id', () {
+    test('audio.start barge_in reason opens a student-initiated turn', () {
+      final payload = RealtimeClient.audioStartPayload(
+        requestId: 'barge_7',
+        reason: 'barge_in',
+      );
+      expect(payload['type'], 'audio.start');
+      expect(payload['reason'], 'barge_in');
+      expect(payload['request_id'], 'barge_7');
+      // Default remains the answer-window reason.
+      expect(
+        RealtimeClient.audioStartPayload(requestId: 'r1')['reason'],
+        'answer',
+      );
+    });
+
+    test('audio.stop distinguishes submit from cancel and keeps request id',
+        () {
       final submitted =
           RealtimeClient.audioStopPayload(submitted: true, requestId: 'req_42');
       expect(submitted['type'], 'audio.stop');
@@ -127,6 +142,22 @@ void main() {
       expect(message.micRequestId, 'req_7');
       expect(message.micReason, 'wait_for_student');
       expect(message.micRequiresAnswer, isTrue);
+      expect(message.micTurnDetection, 'manual');
+      expect(message.micServerVadEnabled, isFalse);
+    });
+
+    test('mic.unlock reports negotiated semantic VAD', () {
+      final message = RealtimeMessage(
+        type: RealtimeMessageType.micUnlock,
+        payload: <String, dynamic>{
+          'type': 'mic.unlock',
+          'request_id': 'req_8',
+          'requires_answer': true,
+          'turn_detection': 'semantic_vad',
+        },
+      );
+      expect(message.micTurnDetection, 'semantic_vad');
+      expect(message.micServerVadEnabled, isTrue);
     });
 
     test('mic.lock carries reason without an answer requirement', () {

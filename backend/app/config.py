@@ -54,11 +54,13 @@ class Settings(BaseSettings):
     qwen_voice: str = "Katerina"
     qwen_input_sample_rate: int = 16000
     qwen_output_sample_rate: int = 24000
-    # Manual (push-to-talk) turns are the default: the student microphone is
-    # locked unless the tutor calls wait_for_student for a direct answer.
-    # Set a VAD type only when explicitly opting back into server-side VAD.
-    qwen_turn_detection: str = "manual"
-    qwen_vad_silence_ms: int = 500  # only used when a VAD type is configured
+    # Semantic VAD is the default turn detection: Qwen detects natural
+    # student speech end and commits/responds itself. The hub still owns the
+    # microphone gate (mic.unlock / push-to-talk) and manual commit on
+    # release, so push-to-talk remains the reliable fallback; set this to
+    # "manual" to return to pure manual turn detection (turn_detection null).
+    qwen_turn_detection: str = "semantic_vad"
+    qwen_vad_silence_ms: int = 900  # silence before semantic VAD ends a turn
     # Backend-side timeout wrapping the full Qwen connect + session readiness.
     qwen_connect_timeout_seconds: float = 25.0
     # Qwen adapter handshake/session.updated readiness timeout.

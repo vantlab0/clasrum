@@ -16,6 +16,7 @@ def _assert_summary_shape(item: dict) -> None:
         "duration_minutes",
         "progress",
         "current_concept",
+        "mode",
         "started_at",
         "last_activity_at",
         "ended_at",
@@ -71,6 +72,50 @@ async def test_create_lesson(client, seeded_student, auth_headers, make_lesson):
     }
     assert state["is_finished"] is False
     _assert_summary_shape(lesson)
+
+
+async def test_created_lesson_is_topic_learning_and_stores_images(
+    client, seeded_student, auth_headers
+):
+    """Home-created live lessons must be topic_learning (not the old
+    general_chat default that hid them from Recent Sessions), and attached
+    images must persist on the lesson for realtime delivery."""
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    tiny_jpeg_data_url = (
+        "data:image/jpeg;base64,"
+        "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////"
+        "//////////////////////////////////////////////////////////2wBDAf////"
+        "//////////////////////////////////////////////wAARCAABAAEDASIAAhEBAxEB"
+        "/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD"
+        "/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP"
+        "/aAAwDAQACEQMRAD8AvwH/2Q=="
+    )
+    response = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Photosynthesis with picture",
+            "learning_level": "high_school",
+            "duration_minutes": 20,
+            "images": [tiny_jpeg_data_url],
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    lesson = response.json()
+    assert lesson["mode"] == "topic_learning"
+    listed = await client.get(
+        "/api/v1/lessons", headers=auth_headers(seeded_student)
+    )
+    assert listed.status_code == 200
+    items = listed.json()["items"]
+    mine = [item for item in items if item["id"] == lesson["id"]]
+    assert mine and mine[0]["mode"] == "topic_learning"
+    async with session_scope() as db:
+        row = await db.get(Lesson, lesson["id"])
+        assert row.mode == "topic_learning"
+        assert row.session_metadata["attached_images"] == [tiny_jpeg_data_url]
 
 
 async def test_create_lesson_validation(client, seeded_student, auth_headers):

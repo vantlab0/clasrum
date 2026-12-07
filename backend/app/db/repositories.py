@@ -157,6 +157,7 @@ async def create_lesson(
     duration_minutes: int,
     status: str = "created",
     session_metadata: dict[str, Any] | None = None,
+    mode: str = "topic_learning",
 ) -> Lesson:
     lesson = Lesson(
         student_id=student_id,
@@ -167,6 +168,7 @@ async def create_lesson(
         status=status,
         progress=0.0,
         session_metadata=session_metadata or {},
+        mode=mode,
     )
     db.add(lesson)
     await db.flush()

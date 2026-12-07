@@ -7,11 +7,13 @@ void main() {
       final ptt = PushToTalkController();
       expect(ptt.activate(), isNull, reason: 'locked mic cannot open');
       ptt.unlock('req_1');
-      expect(ptt.state, PttState.idle, reason: 'unlock alone does not open mic');
+      expect(ptt.state, PttState.idle,
+          reason: 'unlock alone does not open mic');
       final activation = ptt.activate();
       expect(activation, isNotNull);
       expect(activation!.requestId, 'req_1');
-      expect(activation.bargeIn, isTrue, reason: 'pressing mic interrupts tutor');
+      expect(activation.bargeIn, isTrue,
+          reason: 'pressing mic interrupts tutor');
       expect(ptt.isActive, isTrue);
     });
 
@@ -75,11 +77,32 @@ void main() {
       // while keeping the answer window open.
       final ptt = PushToTalkController()..unlock('req_1');
       expect(ptt.activate(), isNotNull);
-      expect(ptt.activate(), isNull, reason: 'stuck active: tap silently ignored');
+      expect(ptt.activate(), isNull,
+          reason: 'stuck active: tap silently ignored');
       ptt.cancelTurn();
       expect(ptt.state, PttState.idle);
       expect(ptt.unlocked, isTrue, reason: 'window/root request preserved');
-      expect(ptt.activate(), isNotNull, reason: 'tap works again after recovery');
+      expect(ptt.activate(), isNotNull,
+          reason: 'tap works again after recovery');
+    });
+
+    test('barge-in turn minted outside an answer window can activate', () {
+      final ptt = PushToTalkController();
+      expect(ptt.activate(), isNull, reason: 'no window yet');
+      ptt.unlockForBargeIn('barge_42');
+      expect(ptt.isBargeInTurn, isTrue);
+      final activation = ptt.activate();
+      expect(activation, isNotNull);
+      expect(activation!.requestId, 'barge_42');
+      expect(activation.bargeIn, isTrue);
+      ptt.registerBytes(3200);
+      expect(ptt.release(), PttReleaseAction.commit);
+      ptt.markCommitted();
+      ptt.complete();
+      expect(ptt.isBargeInTurn, isFalse, reason: 'locking clears origin');
+      // A server answer window is not a barge-in turn.
+      ptt.unlock('req_9');
+      expect(ptt.isBargeInTurn, isFalse);
     });
 
     test('late result after new unlock cannot commit old bytes', () {

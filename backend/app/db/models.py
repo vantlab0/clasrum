@@ -118,7 +118,10 @@ class Lesson(IdMixin, TimestampMixin, Base):
     board_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_board_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     elapsed_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    mode: Mapped[str] = mapped_column(String(32), default="general_chat", nullable=False)
+    # Structured lessons default to topic_learning; MiniGPT conversations set
+    # their conversation mode explicitly. (The former general_chat default
+    # mislabelled every live lesson, hiding them from Recent Sessions.)
+    mode: Mapped[str] = mapped_column(String(32), default="topic_learning", nullable=False)
     # MiniGPT topic-learning context (server-authoritative; nullable for general chat).
     course_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     course_title: Mapped[str | None] = mapped_column(String(500), nullable=True)

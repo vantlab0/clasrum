@@ -19,6 +19,7 @@
     pointerActive: false,
     externalLevel: 0,
     lastExternalAt: 0,
+    speaking: false,
   };
 
   function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
@@ -33,6 +34,7 @@
   };
 
   window.setTutorSpeaking = function(speaking) {
+    state.speaking = !!speaking;
     if (!speaking) {
       state.externalLevel = 0;
       state.lastExternalAt = performance.now();
@@ -88,9 +90,15 @@
     frontLidLineR.setAttribute('y2', frontTopY);
 
     // Mouth driven by tutor audio level from Flutter (no mic access here).
+    // While speaking, hold the last fed playback level even if no new slice
+    // has been pushed for a few hundred ms (native buffer still playing);
+    // only close when playback actually stops (speaking=false) or a fresh
+    // zero level arrives.
     const ageMs = now - state.lastExternalAt;
     const live = ageMs < 250;
-    const level = live ? state.externalLevel : 0;
+    const level = state.speaking
+      ? (live ? state.externalLevel : state.externalLevel * 0.995)
+      : (live ? state.externalLevel : 0);
     let targetMouthOpen = 0.24 + Math.sin(t * 2.2) * 0.015;
     let targetMouthWidth = 1.0;
     if (level > 0.01) {
@@ -135,7 +143,7 @@
     const data = event.data || {};
     if (data.type === 'tutor_audio') {
       if (typeof data.level === 'number') window.setTutorAudioLevel(data.level);
-      if (data.speaking === false) window.setTutorSpeaking(false);
+      if (typeof data.speaking === 'boolean') window.setTutorSpeaking(data.speaking);
     }
   });
 

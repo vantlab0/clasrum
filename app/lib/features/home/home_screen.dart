@@ -50,6 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _configSheetOpen = false;
   String? _error;
   bool _topicFocused = false;
+
   /// Images attached from the home input bar and sent to the AI as grounding.
   final List<_AttachedImage> _attachedImages = <_AttachedImage>[];
 
@@ -79,8 +80,18 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  Map<String, String> get _authHeaders {
-    final token = widget.storage.token;
+  /// Auth headers with a proactively refreshed Supabase access token.
+  ///
+  /// Access tokens expire after ~1h; using the stale mirrored token made
+  /// every API call (including Recent Sessions) fail 401 until re-login.
+  Future<Map<String, String>> _freshAuthHeaders() async {
+    String? token = widget.storage.token;
+    try {
+      final auth = AuthScope.maybeOf(context)?.authService;
+      token = await auth?.ensureAccessToken() ?? token;
+    } catch (_) {
+      // Fall back to the mirrored token; the 401 path handles real expiry.
+    }
     return <String, String>{
       if (token != null) 'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
@@ -103,7 +114,7 @@ class _HomeScreenState extends State<HomeScreen> {
       if (token == null) return;
       final response = await http.get(
         widget.config.apiUri('/me'),
-        headers: _authHeaders,
+        headers: await _freshAuthHeaders(),
       );
       if (response.statusCode == 200) {
         final data = convert.jsonDecode(response.body) as Map<String, dynamic>;
@@ -127,7 +138,7 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       final response = await http.get(
         widget.config.apiUri('/lessons'),
-        headers: _authHeaders,
+        headers: await _freshAuthHeaders(),
       );
       if (!mounted) return;
       if (response.statusCode == 200) {
@@ -187,15 +198,19 @@ class _HomeScreenState extends State<HomeScreen> {
       }
       await widget.storage.setDefaultLearningLevel(_level);
       await widget.storage.setDefaultDurationMinutes(resolvedDuration);
+      final attachedImages = await _attachedImageDataUrls();
       final response = await http.post(
         widget.config.apiUri('/lessons'),
-        headers: _authHeaders,
+        headers: await _freshAuthHeaders(),
         body: convert.jsonEncode(<String, dynamic>{
           'topic': resolvedTopic,
           'learning_level': _level,
           'duration_minutes': resolvedDuration,
           if (resolvedDescription.isNotEmpty)
             'description': resolvedDescription,
+          // Attached images travel with the lesson and are delivered to the
+          // realtime model at lesson start (see hub image delivery).
+          if (attachedImages.isNotEmpty) 'images': attachedImages,
         }),
       );
       if (response.statusCode == 200) {
@@ -261,7 +276,8 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<List<String>> _attachedImageDataUrls() async {
     final urls = <String>[];
     for (final attached in _attachedImages.take(4)) {
-      urls.add('data:${attached.mime};base64,${convert.base64Encode(attached.bytes)}');
+      urls.add(
+          'data:${attached.mime};base64,${convert.base64Encode(attached.bytes)}');
     }
     return urls;
   }
@@ -282,7 +298,8 @@ class _HomeScreenState extends State<HomeScreen> {
               borderRadius: const BorderRadius.vertical(
                 top: Radius.circular(AppRadius.sheet),
               ),
-              border: Border.all(color: AppColors.silver.withValues(alpha: 0.7)),
+              border:
+                  Border.all(color: AppColors.silver.withValues(alpha: 0.7)),
               boxShadow: AppShadows.lightGlass,
             ),
             padding: const EdgeInsets.fromLTRB(20, 14, 20, 28),
@@ -316,21 +333,24 @@ class _HomeScreenState extends State<HomeScreen> {
                   const Text(
                     'Snap or choose an image to send alongside your topic.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5),
+                    style: TextStyle(
+                        color: AppColors.mediumGraphite, fontSize: 12.5),
                   ),
                   const SizedBox(height: 18),
                   _ImageSourceOption(
                     icon: PwonyIconKind.camera,
                     label: 'Camera',
                     subtitle: 'Take a new photo',
-                    onTap: () => Navigator.of(sheetContext).pop(ImageSource.camera),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(ImageSource.camera),
                   ),
                   const SizedBox(height: 10),
                   _ImageSourceOption(
                     icon: PwonyIconKind.gallery,
                     label: 'Gallery',
                     subtitle: 'Choose from your photos',
-                    onTap: () => Navigator.of(sheetContext).pop(ImageSource.gallery),
+                    onTap: () =>
+                        Navigator.of(sheetContext).pop(ImageSource.gallery),
                   ),
                 ],
               ),
@@ -347,21 +367,27 @@ class _HomeScreenState extends State<HomeScreen> {
       final picker = ImagePicker();
       final file = await picker.pickImage(
         source: source,
-        imageQuality: 85,
-        maxWidth: 1600,
-        maxHeight: 1600,
+        // Kept near the realtime model's recommended 720p-1080p band so the
+        // JPEG stays small enough for input_image_buffer.append limits
+        // (the server transcodes again defensively at delivery time).
+        imageQuality: 80,
+        maxWidth: 1280,
+        maxHeight: 1280,
       );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
       final mime = file.mimeType?.isNotEmpty == true
           ? file.mimeType!
-          : (file.path.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg');
+          : (file.path.toLowerCase().endsWith('.png')
+              ? 'image/png'
+              : 'image/jpeg');
       setState(() {
         if (_attachedImages.length >= 4) _attachedImages.removeAt(0);
         _attachedImages.add(_AttachedImage(bytes: bytes, mime: mime));
       });
       if (_topicController.text.trim().length >= 2) {
-        final description = await _generateDescription(_topicController.text.trim());
+        final description =
+            await _generateDescription(_topicController.text.trim());
         if (mounted && description.isNotEmpty) {
           setState(() => _descriptionController.text = description);
         }
@@ -436,8 +462,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderRadius: BorderRadius.all(Radius.circular(14)),
-                  borderSide:
-                      BorderSide(color: AppColors.primary, width: 1.2),
+                  borderSide: BorderSide(color: AppColors.primary, width: 1.2),
                 ),
               ),
             ),
@@ -550,6 +575,13 @@ class _HomeScreenState extends State<HomeScreen> {
         initialTopic: _topicController.text,
         initialDuration: _duration,
         initialDescription: _descriptionController.text,
+        attachedImages:
+            _attachedImages.map((attached) => attached.bytes).toList(),
+        onRemoveAttachedImage: (index) {
+          if (mounted && index >= 0 && index < _attachedImages.length) {
+            setState(() => _attachedImages.removeAt(index));
+          }
+        },
         onTopicChanged: (value) => _topicController.text = value,
         onDurationChanged: (value) => setState(() => _duration = value),
         onDescriptionChanged: (value) => _descriptionController.text = value,
@@ -833,7 +865,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final lessons = _lessons
         .where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? ''))
-        .where((l) => !_isMiniGptGeneralChat(l)) // MiniGPT chat history lives only in MiniGPT sidebar
+        .where((l) => !_isMiniGptGeneralChat(
+            l)) // MiniGPT chat history lives only in MiniGPT sidebar
         .take(12)
         .toList();
     if (lessons.isEmpty) {
@@ -905,7 +938,9 @@ class _HomeScreenState extends State<HomeScreen> {
     if (conversationMode == 'general_chat' || conversationMode == 'minigpt') {
       return true;
     }
-    return kind == 'conversation' || kind == 'minigpt' || kind == 'general_chat';
+    return kind == 'conversation' ||
+        kind == 'minigpt' ||
+        kind == 'general_chat';
   }
 
   String _unsplashPreviewUrl({required String id, required String topic}) {
@@ -962,7 +997,8 @@ class _ConfigPill extends StatelessWidget {
               border: Border.all(
                 color: selected ? AppColors.primary : AppColors.silver,
               ),
-              boxShadow: selected ? AppShadows.activeTab : AppShadows.subtlePill,
+              boxShadow:
+                  selected ? AppShadows.activeTab : AppShadows.subtlePill,
             ),
             child: Text(
               label,
@@ -1033,13 +1069,12 @@ class __StartButtonState extends State<_StartButton>
               backgroundColor: AppColors.primary,
               disabledBackgroundColor: AppColors.primaryMid,
               foregroundColor: AppColors.pureWhite,
-              side:
-                  BorderSide(color: AppColors.pureWhite.withValues(alpha: 0.22)),
+              side: BorderSide(
+                  color: AppColors.pureWhite.withValues(alpha: 0.22)),
               minimumSize: const Size(132, 52),
               padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
               shape: RoundedRectangleBorder(
-                borderRadius:
-                    BorderRadius.circular(AppRadius.capsule),
+                borderRadius: BorderRadius.circular(AppRadius.capsule),
               ),
               tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               elevation: 0,
@@ -1088,6 +1123,8 @@ class _LessonConfigSheet extends StatefulWidget {
     required this.initialTopic,
     required this.initialDuration,
     required this.initialDescription,
+    required this.attachedImages,
+    required this.onRemoveAttachedImage,
     required this.onTopicChanged,
     required this.onDurationChanged,
     required this.onDescriptionChanged,
@@ -1098,6 +1135,11 @@ class _LessonConfigSheet extends StatefulWidget {
   final String initialTopic;
   final int initialDuration;
   final String initialDescription;
+
+  /// Images attached on the Home input bar, shown in the drawer so it is
+  /// clear they travel with the lesson into the realtime session.
+  final List<Uint8List> attachedImages;
+  final ValueChanged<int> onRemoveAttachedImage;
   final ValueChanged<String> onTopicChanged;
   final ValueChanged<int> onDurationChanged;
   final ValueChanged<String> onDescriptionChanged;
@@ -1116,6 +1158,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
   late int _duration;
+  late final List<Uint8List> _images;
   bool _generating = false;
   String? _error;
 
@@ -1126,6 +1169,13 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     _descriptionController =
         TextEditingController(text: widget.initialDescription);
     _duration = widget.initialDuration;
+    _images = List<Uint8List>.from(widget.attachedImages);
+  }
+
+  void _removeImage(int index) {
+    if (index < 0 || index >= _images.length) return;
+    setState(() => _images.removeAt(index));
+    widget.onRemoveAttachedImage(index);
   }
 
   @override
@@ -1231,7 +1281,8 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               ),
               focusedBorder: OutlineInputBorder(
                 borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide: const BorderSide(color: AppColors.primary, width: 1.3),
+                borderSide:
+                    const BorderSide(color: AppColors.primary, width: 1.3),
               ),
             ),
           ),
@@ -1251,6 +1302,61 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
                 ),
             ],
           ),
+          if (_images.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 22),
+            _label('ATTACHED IMAGES'),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 64,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _images.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  return Stack(
+                    children: <Widget>[
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: Image.memory(
+                          _images[index],
+                          width: 64,
+                          height: 64,
+                          fit: BoxFit.cover,
+                        ),
+                      ),
+                      Positioned(
+                        top: -4,
+                        right: -4,
+                        child: GestureDetector(
+                          onTap: () => _removeImage(index),
+                          child: Container(
+                            width: 20,
+                            height: 20,
+                            decoration: const BoxDecoration(
+                              color: AppColors.primary,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Center(
+                              child: PwonyIcon(
+                                PwonyIconKind.close,
+                                size: 12,
+                                color: AppColors.pureWhite,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'These images are shared with the tutor when the lesson starts.',
+              style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
+            ),
+          ],
           const SizedBox(height: 22),
           Row(
             children: <Widget>[
@@ -1356,7 +1462,8 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
             const SizedBox(height: 10),
             Text(
               _error!,
-              style: const TextStyle(color: AppColors.darkGraphite, fontSize: 12.5),
+              style: const TextStyle(
+                  color: AppColors.darkGraphite, fontSize: 12.5),
             ),
           ],
           const SizedBox(height: 24),
@@ -1453,8 +1560,7 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
               child: FadeTransition(
                 opacity: animation,
                 child: _SessionPopupMenu(
-                  onSelected: (value) =>
-                      Navigator.of(dialogContext).pop(value),
+                  onSelected: (value) => Navigator.of(dialogContext).pop(value),
                 ),
               ),
             ),
@@ -1601,7 +1707,8 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              color: Color(0xD1FFFFFF), // rgba(255,255,255,0.82)
+                              color:
+                                  Color(0xD1FFFFFF), // rgba(255,255,255,0.82)
                               fontSize: 12.5,
                               height: 1.3,
                             ),
@@ -1699,7 +1806,6 @@ class _CardArcsPainter extends CustomPainter {
   bool shouldRepaint(covariant _CardArcsPainter oldDelegate) => false;
 }
 
-
 /// One translucent source row in the home image-source sheet.
 class _ImageSourceOption extends StatelessWidget {
   const _ImageSourceOption({
@@ -1729,7 +1835,8 @@ class _ImageSourceOption extends StatelessWidget {
             decoration: BoxDecoration(
               color: AppColors.softWhite.withValues(alpha: 0.9),
               borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: AppColors.silver.withValues(alpha: 0.8)),
+              border:
+                  Border.all(color: AppColors.silver.withValues(alpha: 0.8)),
             ),
             child: Row(
               children: <Widget>[

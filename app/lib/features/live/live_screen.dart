@@ -58,10 +58,18 @@ class _LiveScreenState extends State<LiveScreen>
   StreamSubscription<Uint8List>? _audioStreamSub;
   StreamSubscription<Amplitude>? _amplitudeSub;
   bool _speechDetected = false;
-  // Manual-turn mic: locked until the backend sends mic.unlock after an
-  // explicit, answer-requiring teacher question.
+  // Manual-turn mic: an answer window opens when the backend sends mic.unlock
+  // after an explicit, answer-requiring teacher question. Outside that
+  // window the student may still press the mic at any time to barge in; that
+  // mints a local barge-in turn (_micBargeInTurn) with its own request id.
   bool _micContinuous = false;
   bool _micUnlockedForQuestion = false;
+  bool _micBargeInTurn = false;
+
+  /// Provider semantic VAD negotiated for this session (session.ready /
+  /// mic.unlock turn_detection). Local silence detection remains the
+  /// fallback when the provider does not end the turn first.
+  bool _serverVadEnabled = false;
   String? _activeMicRequestId;
   double _noiseFloorDb = -70.0;
   bool _submittingTurn = false;
@@ -75,6 +83,7 @@ class _LiveScreenState extends State<LiveScreen>
   DateTime? _micResumeAt;
   int _consecutiveSpeechWindows = 0;
   bool _tutorPlayingLogged = false;
+
   /// Portable push-to-talk guards: one commit per press, no stale audio.
   final PushToTalkController _ptt = PushToTalkController();
 
@@ -99,6 +108,14 @@ class _LiveScreenState extends State<LiveScreen>
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
 
+  /// Automatic fresh-board shift: when the visible board fills (text reaches
+  /// the bottom of the viewport), the board slides left off-screen while the
+  /// server-owned clear (board.clear) produces a blank board.
+  late final AnimationController _boardShiftController;
+  bool _shiftingBoard = false;
+  bool _boardShiftClearApplied = false;
+  Timer? _boardShiftTimeoutTimer;
+
   Size? _lastViewportSize;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
@@ -115,11 +132,19 @@ class _LiveScreenState extends State<LiveScreen>
   /// Acoustic echo-decay after native output drains before mic re-opens.
   /// Keep this generous to prevent tutor speaker audio from being picked up.
   static const Duration defaultEchoDecay = Duration(milliseconds: 1200);
+
+  /// Short residual decay after an explicit barge-in: playback was stopped
+  /// (not drained naturally), so only the room tail remains. Frames are
+  /// gated (not forwarded) during it while the recorder is already running.
+  static const Duration bargeInEchoDecay = Duration(milliseconds: 300);
+
   /// Configurable acoustic echo-decay period (Dart API; not user UI).
   Duration echoDecay = defaultEchoDecay;
+
   /// Consecutive speech windows required before "student speech confirmed"
   /// (a single loud spike is never sufficient).
   static const int _minSpeechWindows = 3;
+
   /// Extra confidence margin above the noise floor for genuine speech.
   static const double _speechConfidenceMarginDb = 10.0;
 
@@ -132,6 +157,7 @@ class _LiveScreenState extends State<LiveScreen>
     // Track board content bounds so the viewport can clamp panning.
     _boardController.addListener(() {
       if (!mounted) return;
+      _maybeFinishBoardShiftAfterClear();
       _syncBoardViewportBounds();
       // Measured bounds are written during paint; check after that frame.
       _scheduleBoardBoundsSync(follow: true);
@@ -145,6 +171,10 @@ class _LiveScreenState extends State<LiveScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
+    _boardShiftController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 450),
+    )..addStatusListener(_onBoardShiftStatus);
     _audioPlayback = AiAudioPlaybackController();
     _audioPlayback.addListener(_onPlaybackChanged);
     _lessonId = widget.client.lessonId;
@@ -209,6 +239,7 @@ class _LiveScreenState extends State<LiveScreen>
     _vadTimer?.cancel();
     _connectProgressTimer?.cancel();
     _tutorStartTimer?.cancel();
+    _boardShiftTimeoutTimer?.cancel();
     unawaited(_connSub?.cancel());
     unawaited(_errSub?.cancel());
     unawaited(_msgSub?.cancel());
@@ -220,6 +251,7 @@ class _LiveScreenState extends State<LiveScreen>
     _audioPlayback.removeListener(_onPlaybackChanged);
     _audioPlayback.dispose();
     _pulseController.dispose();
+    _boardShiftController.dispose();
     _viewportController.removeListener(_recheckBoardFullness);
     _boardController.renderCache.bounds.onChanged = null;
     _boardController.dispose();
@@ -294,7 +326,8 @@ class _LiveScreenState extends State<LiveScreen>
         _startupStatusMessage = 'Preparing your first lesson...';
       }
     }
-    final changed = wasWaiting != _waitingForTutor || oldMsg != _startupStatusMessage;
+    final changed =
+        wasWaiting != _waitingForTutor || oldMsg != _startupStatusMessage;
     if (triggerSetState && mounted && changed) setState(() {});
   }
 
@@ -440,6 +473,61 @@ class _LiveScreenState extends State<LiveScreen>
       contentExtent: extent,
       reason: 'scroll_bottom',
     ));
+    // Automatic fresh board: text has reached the end of the visible
+    // screen, so slide the current contents left off-screen and clear to a
+    // blank board for the next teaching content (server-owned wipe).
+    _shiftBoardToFreshPage(snapshot.sequence);
+  }
+
+  /// Slide the board left and request the server-owned clear, producing a
+  /// fresh blank board. Idempotent per full-board sequence (the fullness
+  /// dedup above plus the server's per-sequence clear guard).
+  void _shiftBoardToFreshPage(int sequence) {
+    if (_shiftingBoard || sequence <= 0 || !mounted) return;
+    _shiftingBoard = true;
+    _boardShiftClearApplied = false;
+    _boardShiftTimeoutTimer?.cancel();
+    debugPrint(
+        '[LiveScreen] board full: shifting left to fresh board seq=$sequence');
+    _logMic('Board shifting to fresh page', extra: 'seq=$sequence');
+    _boardShiftController.forward(from: 0);
+    unawaited(widget.client.requestBoardClear(sequence: sequence));
+  }
+
+  void _onBoardShiftStatus(AnimationStatus status) {
+    if (status != AnimationStatus.completed) return;
+    if (!_shiftingBoard || _boardShiftClearApplied) return;
+    // Slide-out finished but the clear event has not landed/applied yet:
+    // hold the board off-screen briefly, then reveal it again (the clear
+    // was rejected/stale) instead of hiding content forever.
+    _boardShiftTimeoutTimer?.cancel();
+    _boardShiftTimeoutTimer = Timer(
+      const Duration(milliseconds: 1500),
+      () {
+        if (!mounted || !_shiftingBoard || _boardShiftClearApplied) return;
+        debugPrint('[LiveScreen] board shift clear timed out; revealing board');
+        _finishBoardShift(clearApplied: false);
+      },
+    );
+  }
+
+  /// Called when the server clear event recycles the viewport, and from the
+  /// board listener as queued clear events drain.
+  void _maybeFinishBoardShiftAfterClear() {
+    if (!_shiftingBoard || !_boardShiftClearApplied || !mounted) return;
+    if (_boardController.document.visibleElements.isNotEmpty) return;
+    if (_boardController.isAnimating) return;
+    _finishBoardShift(clearApplied: true);
+  }
+
+  void _finishBoardShift({required bool clearApplied}) {
+    _boardShiftTimeoutTimer?.cancel();
+    _boardShiftTimeoutTimer = null;
+    _shiftingBoard = false;
+    _boardShiftClearApplied = clearApplied;
+    if (_boardShiftController.value != 0) {
+      _boardShiftController.reset();
+    }
   }
 
   void _handleMessage(RealtimeMessage message) {
@@ -510,6 +598,7 @@ class _LiveScreenState extends State<LiveScreen>
           unawaited(_unlockMicForQuestion(
             requestId: message.micRequestId ?? '',
             reason: message.micReason,
+            serverVad: message.micServerVadEnabled,
           ));
         }
         break;
@@ -546,6 +635,8 @@ class _LiveScreenState extends State<LiveScreen>
         _micContinuous = false;
         _ptt.lock();
         _micUnlockedForQuestion = false;
+        _micBargeInTurn = false;
+        _pendingSubmitOnListening = false;
         _activeMicRequestId = null;
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
         break;
@@ -588,6 +679,11 @@ class _LiveScreenState extends State<LiveScreen>
   }
 
   void _applySessionReady(Map<String, dynamic> payload) {
+    final audio = payload['audio'];
+    if (audio is Map) {
+      final td = audio['turn_detection']?.toString();
+      _serverVadEnabled = td != null && td.isNotEmpty && td != 'manual';
+    }
     final board = payload['board'];
     if (board is Map<String, dynamic>) {
       _applyBoardEnvelope(board);
@@ -630,9 +726,11 @@ class _LiveScreenState extends State<LiveScreen>
     if (raw is! Map) return;
     try {
       final event = BoardEvent.fromJson(Map<String, dynamic>.from(raw));
-      debugPrint('[LiveScreen] board event received type=${event.type} seq=${event.sequence} id=${event.eventId}');
+      debugPrint(
+          '[LiveScreen] board event received type=${event.type} seq=${event.sequence} id=${event.eventId}');
       _boardController.enqueue(event);
-      debugPrint('[LiveScreen] board event enqueued/applied seq=${event.sequence}');
+      debugPrint(
+          '[LiveScreen] board event enqueued/applied seq=${event.sequence}');
       if (_isFullBoardClear(event)) _recycleViewportAfterClear();
     } catch (e, st) {
       debugPrint('[LiveScreen] Failed to apply board event: $e\n$st');
@@ -675,6 +773,10 @@ class _LiveScreenState extends State<LiveScreen>
     _viewportController.onContentBoundsChanged(null);
     _viewportController.setViewport(Offset.zero, 1.0);
     _viewportController.resumeFollow();
+    if (_shiftingBoard) {
+      _boardShiftClearApplied = true;
+      _maybeFinishBoardShiftAfterClear();
+    }
   }
 
   void _applyViewportFocus(Map<String, dynamic> payload) {
@@ -723,7 +825,7 @@ class _LiveScreenState extends State<LiveScreen>
         position.y - 0.02,
         0.04,
         0.04,
-).clampToExtent(_viewportController.contentExtent);
+      ).clampToExtent(_viewportController.contentExtent);
       unawaited(_viewportController.focusOnRect(
         pointRect,
         animate: animate,
@@ -763,9 +865,10 @@ class _LiveScreenState extends State<LiveScreen>
     if (_micPhase == _MicPhase.listening) {
       unawaited(_suspendMicCapture('tutor_response_started'));
     }
-    // During an answer turn local amplitude detection flushes playback when
-    // the student begins speaking.
-    if (_micPhase == _MicPhase.submitting) return;
+    // While submitting, the recorder is already stopping and the capture
+    // gate blocks forwarding, so tutor audio (e.g. a semantic-VAD reply that
+    // started before our release landed) must still be enqueued -- dropping
+    // it would clip the start of the tutor's answer.
     unawaited(_enqueueAudioDelta(message));
   }
 
@@ -868,7 +971,6 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
-
   // --- Push-to-talk press/release -------------------------------------------
   // Press down starts capture immediately (barge-in if the tutor is speaking);
   // releasing after a genuine hold submits. A quick tap from idle toggles
@@ -877,10 +979,16 @@ class _LiveScreenState extends State<LiveScreen>
   DateTime? _micPressDownAt;
   bool _micPressStartedCapture = false;
 
+  /// A genuine hold released while capture was still starting: submit as
+  /// soon as listening lands instead of leaving hands-free capture running.
+  bool _pendingSubmitOnListening = false;
+
   void _onMicPressDown() {
     _micPressDownAt = DateTime.now();
     _micPressStartedCapture = false;
-    if (_connecting || _submittingTurn || !_micUnlockedForQuestion) return;
+    // The mic is available whenever the session is connected: inside an
+    // answer window it answers the question; outside it barges in.
+    if (_connecting || _submittingTurn) return;
     if (_micPhase == _MicPhase.idle) {
       _micPressStartedCapture = true;
       unawaited(_activateMic());
@@ -894,6 +1002,11 @@ class _LiveScreenState extends State<LiveScreen>
     _micPressStartedCapture = false;
     if (downAt == null) return;
     if (_micPhase == _MicPhase.starting) {
+      final held = DateTime.now().difference(downAt);
+      if (startedByPress && held >= const Duration(milliseconds: 500)) {
+        // Held, then released before capture landed: submit on landing.
+        _pendingSubmitOnListening = true;
+      }
       // Quick tap: capture is still starting; let it land in listening
       // (tap-to-talk toggle-on) instead of submitting an empty press.
       return;
@@ -913,35 +1026,75 @@ class _LiveScreenState extends State<LiveScreen>
     // partial capture; if this press started capture, keep toggle-listening.
     _micPressDownAt = null;
     _micPressStartedCapture = false;
+    _pendingSubmitOnListening = false;
   }
 
   /// Student pressed the mic: barge in immediately and open a fresh turn.
+  ///
+  /// Complete lifecycle, in order: mint a barge-in turn locally when no
+  /// answer window is open -> verify camera/permission BEFORE interrupting
+  /// the tutor -> stop local playback (awaited) -> tell the server to cancel
+  /// tutor generation (awaited) -> open capture gated by echo decay, with
+  /// audio.start(reason: barge_in|answer) preceding the first frame. Release
+  /// submits through _finishListening.
   Future<void> _activateMic() async {
+    if (!_micUnlockedForQuestion || _activeMicRequestId == null) {
+      final bargeId = 'barge_${DateTime.now().microsecondsSinceEpoch}';
+      _ptt.unlockForBargeIn(bargeId);
+      _micBargeInTurn = true;
+      _micUnlockedForQuestion = true;
+      _activeMicRequestId = bargeId;
+      _micGate.unlock();
+      _micGate.echoDecay = bargeInEchoDecay;
+    }
     var activation = _ptt.activate();
     if (activation == null) {
       // Recovery: a previous _startListening attempt may have aborted after
       // _ptt.activate() succeeded (permission denied, playback still active,
       // camera open, ...), leaving the controller stuck in `active` while
       // the UI is idle. Without this reset every later tap silently returns
-      // null here and the button looks dead. cancelTurn keeps the answer
+      // null here and the button looks dead. cancelTurn keeps the turn
       // window (request id) open for a fresh press.
-      if (_micUnlockedForQuestion && _micPhase == _MicPhase.idle) {
+      if (_micPhase == _MicPhase.idle) {
         _ptt.cancelTurn();
         activation = _ptt.activate();
       }
       if (activation == null) return;
     }
+    if (_cameraActive || _cameraOpening) {
+      _ptt.cancelTurn();
+      if (mounted) {
+        setState(() => _error = 'Close the camera to use the microphone.');
+      }
+      return;
+    }
+    // Permission first: a denied mic must not cancel a healthy tutor turn.
+    bool hasPermission;
+    try {
+      hasPermission = await _recorder.hasPermission();
+    } catch (_) {
+      hasPermission = false;
+    }
+    if (!mounted || !_ptt.isCurrent(activation.generation)) return;
+    if (!hasPermission) {
+      // Keep the window open for a retry once permission is granted; only
+      // reset the stuck push-to-talk activation.
+      _ptt.cancelTurn();
+      setState(() {
+        _micPhase = _MicPhase.idle;
+        _error = 'Microphone permission is required to speak.';
+      });
+      return;
+    }
     _logMic('Push-to-talk pressed', extra: activation.requestId);
     // Barge-in: stop tutor speech locally and cancel the server response,
-    // while keeping this answer window unlocked.
-    unawaited(_audioPlayback.interrupt(keepNewer: false));
-    unawaited(widget.client.interrupt(keepMicUnlocked: true));
-    // Clear any audio left over from the previous turn before transmitting.
-    unawaited(widget.client.audioStop(
-      submitted: false,
-      requestId: activation.requestId,
-    ));
-    await _startListening(turnGeneration: activation.generation);
+    // keeping the student turn window open for capture.
+    await _audioPlayback.interrupt(keepNewer: false);
+    await widget.client.interrupt(keepMicUnlocked: true);
+    await _startListening(
+      turnGeneration: activation.generation,
+      permissionVerified: true,
+    );
   }
 
   Future<void> _cancelListening() async {
@@ -958,6 +1111,7 @@ class _LiveScreenState extends State<LiveScreen>
   Future<void> _unlockMicForQuestion({
     required String requestId,
     String? reason,
+    bool? serverVad,
   }) async {
     if (!mounted || requestId.isEmpty) return;
     if (_connecting || _submittingTurn || _lessonId == null) return;
@@ -966,7 +1120,9 @@ class _LiveScreenState extends State<LiveScreen>
         _micPhase == _MicPhase.starting) {
       return;
     }
+    if (serverVad != null) _serverVadEnabled = serverVad;
     _micUnlockedForQuestion = true;
+    _micBargeInTurn = false;
     _activeMicRequestId = requestId;
     _ptt.unlock(requestId);
     _micGate.unlock();
@@ -991,6 +1147,8 @@ class _LiveScreenState extends State<LiveScreen>
     _ptt.lock();
     _micGate.lock();
     _micUnlockedForQuestion = false;
+    _micBargeInTurn = false;
+    _pendingSubmitOnListening = false;
     _activeMicRequestId = null;
     _micContinuous = false;
     _micCaptureSuspended = false;
@@ -999,7 +1157,10 @@ class _LiveScreenState extends State<LiveScreen>
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
-  Future<void> _startListening({int? turnGeneration}) async {
+  Future<void> _startListening({
+    int? turnGeneration,
+    bool permissionVerified = false,
+  }) async {
     final requestId = _activeMicRequestId;
     final generation = turnGeneration ?? _ptt.generation;
     if (_lessonId == null ||
@@ -1025,26 +1186,28 @@ class _LiveScreenState extends State<LiveScreen>
     if (mounted) setState(() => _micPhase = _MicPhase.starting);
 
     try {
-      final hasPermission = await _recorder.hasPermission();
-      if (!hasPermission) {
-        // Keep the answer window open for a retry once permission is granted;
-        // only reset the stuck push-to-talk activation.
-        _ptt.cancelTurn();
-        if (!mounted) return;
-        setState(() {
-          _micPhase = _MicPhase.idle;
-          _error = 'Microphone permission is required to answer.';
-        });
-        return;
+      if (!permissionVerified) {
+        final hasPermission = await _recorder.hasPermission();
+        if (!hasPermission) {
+          // Keep the turn window open for a retry once permission is
+          // granted; only reset the stuck push-to-talk activation.
+          _ptt.cancelTurn();
+          _pendingSubmitOnListening = false;
+          if (!mounted) return;
+          setState(() {
+            _micPhase = _MicPhase.idle;
+            _error = 'Microphone permission is required to answer.';
+          });
+          return;
+        }
       }
 
-      // --- Anti-self-listening gate (requirement B) -----------------------
+      // --- Anti-self-listening gate ---------------------------------------
       // Never open the mic while the tutor is speaking; wait until native
-      // audio output has genuinely drained.
+      // audio output has genuinely drained. (For barge-in, _activateMic
+      // already awaited the playback interrupt, so this returns at once;
+      // for an automatic answer window it lets the question finish.)
       await _waitForAiPlaybackIdle();
-      // Configurable short acoustic echo-decay period after drain.
-      await Future<void>.delayed(echoDecay);
-      _logMic('Echo-decay period completed');
       if (!mounted ||
           !_micUnlockedForQuestion ||
           _activeMicRequestId != requestId ||
@@ -1054,15 +1217,23 @@ class _LiveScreenState extends State<LiveScreen>
           !_ptt.isCurrent(generation) ||
           _isAiPlaybackActive) {
         _ptt.cancelTurn();
+        _pendingSubmitOnListening = false;
         if (mounted && _micPhase == _MicPhase.starting) {
           setState(() => _micPhase = _MicPhase.idle);
         }
         return;
       }
 
-      // Discard anything captured during the transition; reset VAD + noise.
+      // Start the recorder now and gate (drop) frames during the echo
+      // decay instead of delaying capture: hardware warm-up overlaps the
+      // decay, and no tutor tail can be forwarded. Barge-in interrupted
+      // playback keeps only a short residual decay; a naturally drained
+      // tutor turn keeps the generous decay.
+      final effectiveDecay = _micBargeInTurn ? bargeInEchoDecay : echoDecay;
       _micCaptureSuspended = false;
-      _micResumeAt = DateTime.now();
+      _micResumeAt = DateTime.now().add(effectiveDecay);
+      _micGate.echoDecay = effectiveDecay;
+      _micGate.resumeAt = _micResumeAt;
       _resetVadState();
 
       setState(() {
@@ -1078,7 +1249,10 @@ class _LiveScreenState extends State<LiveScreen>
         }
       });
 
-      await widget.client.audioStart(requestId: requestId);
+      await widget.client.audioStart(
+        requestId: requestId,
+        reason: _micBargeInTurn ? 'barge_in' : 'answer',
+      );
       final stream = await _recorder.startStream(
         RecordConfig(
           encoder: AudioEncoder.pcm16bits,
@@ -1104,7 +1278,9 @@ class _LiveScreenState extends State<LiveScreen>
           if (!mounted || _micPhase != _MicPhase.listening) return;
           // Avelut policy: single gate decides whether frames reach Qwen.
           final now = DateTime.now();
-          final tutorActive = _isAiPlaybackActive || _audioPlayback.isPlaying || _audioPlayback.hasBufferedAudio;
+          final tutorActive = _isAiPlaybackActive ||
+              _audioPlayback.isPlaying ||
+              _audioPlayback.hasBufferedAudio;
           _micGate.micUnlocked = _micUnlockedForQuestion;
           _micGate.captureSuspended = _micCaptureSuspended || tutorActive;
           _micGate.tutorPlaying = tutorActive;
@@ -1129,7 +1305,8 @@ class _LiveScreenState extends State<LiveScreen>
             silent: false,
             notifyServer: false,
           ));
-          setState(() => _error = 'Microphone capture failed. Tap the mic to retry.');
+          setState(() =>
+              _error = 'Microphone capture failed. Tap the mic to retry.');
         },
         cancelOnError: true,
       );
@@ -1151,8 +1328,9 @@ class _LiveScreenState extends State<LiveScreen>
           _noiseFloorDb =
               math.min(_noiseFloorDb + 0.12, _speechDbThreshold - 5);
         }
-        final speaking =
-            db > math.max(_speechDbThreshold, _noiseFloorDb + _speechConfidenceMarginDb);
+        final speaking = db >
+            math.max(
+                _speechDbThreshold, _noiseFloorDb + _speechConfidenceMarginDb);
         // Map dBFS roughly into 0..1 peak for Avelut echo classification.
         final peak01 = ((db + 60) / 60).clamp(0.0, 1.0);
         _micGate.registerPeakLevel(peak01, now);
@@ -1190,12 +1368,20 @@ class _LiveScreenState extends State<LiveScreen>
         if (_micCaptureSuspended || _isAiPlaybackActive) return;
         _evaluateVad(DateTime.now());
       });
+
+      if (_pendingSubmitOnListening) {
+        // The student held and released while startup was in flight:
+        // submit (or safely discard if nothing was captured) now.
+        _pendingSubmitOnListening = false;
+        unawaited(_finishListening(manualStop: true));
+      }
     } catch (e, st) {
       debugPrint('[LiveScreen] Microphone start failed: $e\n$st');
       _micContinuous = false;
       // Keep the answer window open for a retry (see stream onError): only
       // the push-to-talk activation is reset, never the backend window.
       _ptt.cancelTurn();
+      _pendingSubmitOnListening = false;
       _micCaptureSuspended = false;
       await _stopMic(discard: true, silent: true, notifyServer: false);
       if (!mounted) return;
@@ -1213,7 +1399,18 @@ class _LiveScreenState extends State<LiveScreen>
     debugPrint('[mic] $event${extra != null ? ' ($extra)' : ''} [$playback]');
   }
 
+  bool _tutorSpeakingUi = false;
+
   void _onPlaybackChanged() {
+    // Force a rebuild when speaking flips even if the level delta is tiny,
+    // so the avatar never keeps a stale "speaking" state after drainage.
+    final speakingNow = _isAiPlaybackActive;
+    if (speakingNow != _tutorSpeakingUi) {
+      _tutorSpeakingUi = speakingNow;
+      if (mounted) {
+        setState(() => _tutorAudioLevel = _audioPlayback.playbackLevel);
+      }
+    }
     _syncTutorAudioLevelFromPlayback();
     final active = _isAiPlaybackActive;
     if (active && !_tutorPlayingLogged) {
@@ -1265,7 +1462,8 @@ class _LiveScreenState extends State<LiveScreen>
   /// After tutor playback drains + echo-decay, re-open capture if still unlocked.
   Future<void> _resumeMicAfterTutor() async {
     if (!_micUnlockedForQuestion || _micPhase != _MicPhase.listening) {
-      _micCaptureSuspended = _micUnlockedForQuestion ? _micCaptureSuspended : false;
+      _micCaptureSuspended =
+          _micUnlockedForQuestion ? _micCaptureSuspended : false;
       return;
     }
     if (!_micCaptureSuspended) return;
@@ -1314,7 +1512,13 @@ class _LiveScreenState extends State<LiveScreen>
     if (!_speechDetected) return;
     final last = _lastVoiceAt;
     if (last == null) return;
-    if (now.difference(last) >= _silenceThreshold) {
+    // With provider semantic VAD the server ends the turn first (mic.lock);
+    // local silence detection is the fallback, so give the provider room.
+    // Without it, local silence is the primary turn-completion signal.
+    final silence = _serverVadEnabled
+        ? const Duration(milliseconds: 2000)
+        : _silenceThreshold;
+    if (now.difference(last) >= silence) {
       unawaited(_finishListening());
     }
   }
@@ -1332,6 +1536,17 @@ class _LiveScreenState extends State<LiveScreen>
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
       return;
     }
+    if (!_speechDetected && _micGate.peakLevel < 0.08) {
+      // Nothing speech-like was captured (silent hold / no voice): committing
+      // a silent buffer makes Qwen's Semantic VAD reject it with an error.
+      // Discard instead -- the backend resumes teaching (barge-in) or keeps
+      // the question window open (answer) for a retry.
+      _ptt.cancelTurn();
+      _logMic('Silent release discarded');
+      await _stopMic(discard: true, silent: true);
+      if (mounted) setState(() => _micPhase = _MicPhase.idle);
+      return;
+    }
     _submittingTurn = true;
     _ptt.markCommitted();
     _logMic('Push-to-talk released, committing audio');
@@ -1342,6 +1557,7 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: false, silent: true);
       _ptt.complete();
       _micUnlockedForQuestion = false;
+      _micBargeInTurn = false;
       _activeMicRequestId = null;
       if (mounted) {
         setState(() {
@@ -1531,39 +1747,52 @@ class _LiveScreenState extends State<LiveScreen>
           // Blackboard remains mounted at all times.
           const Positioned.fill(child: ColoredBox(color: Color(0xFF000000))),
           Positioned.fill(
-            child: GestureDetector(
-              onPanStart: (_) => _viewportController.onManualInteractionStart(),
-              onPanUpdate: (details) {
-                if (_isScaling) return;
-                final dxNorm = details.delta.dx / viewportSize.width;
-                final dyNorm = details.delta.dy / viewportSize.height;
-                _viewportController.setViewport(
-                  _viewportController.offset + Offset(dxNorm, dyNorm),
-                  _viewportController.scale,
-                );
-              },
-              onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
-              onScaleStart: (_) {
-                _isScaling = true;
-                _gestureBaseScale = _viewportController.scale;
-                _viewportController.onManualInteractionStart();
-              },
-              onScaleUpdate: (details) {
-                // details.scale is cumulative from scale start. Multiplying it
-                // by the live scale on every update compounds zoom.
-                _viewportController.setViewport(
-                  _viewportController.offset,
-                  (_gestureBaseScale * details.scale).clamp(0.5, 2.0),
-                );
-              },
-              onScaleEnd: (_) {
-                _isScaling = false;
-                _viewportController.onManualInteractionEnd();
-              },
-              child: BlackboardView(
-                controller: _boardController,
-                viewportController: _viewportController,
+            child: AnimatedBuilder(
+              animation: _boardShiftController,
+              child: GestureDetector(
+                onPanStart: (_) =>
+                    _viewportController.onManualInteractionStart(),
+                onPanUpdate: (details) {
+                  if (_isScaling) return;
+                  final dxNorm = details.delta.dx / viewportSize.width;
+                  final dyNorm = details.delta.dy / viewportSize.height;
+                  _viewportController.setViewport(
+                    _viewportController.offset + Offset(dxNorm, dyNorm),
+                    _viewportController.scale,
+                  );
+                },
+                onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
+                onScaleStart: (_) {
+                  _isScaling = true;
+                  _gestureBaseScale = _viewportController.scale;
+                  _viewportController.onManualInteractionStart();
+                },
+                onScaleUpdate: (details) {
+                  // details.scale is cumulative from scale start. Multiplying it
+                  // by the live scale on every update compounds zoom.
+                  _viewportController.setViewport(
+                    _viewportController.offset,
+                    (_gestureBaseScale * details.scale).clamp(0.5, 2.0),
+                  );
+                },
+                onScaleEnd: (_) {
+                  _isScaling = false;
+                  _viewportController.onManualInteractionEnd();
+                },
+                child: BlackboardView(
+                  controller: _boardController,
+                  viewportController: _viewportController,
+                ),
               ),
+              builder: (context, child) {
+                final v = _boardShiftController.value;
+                if (v <= 0) return child!;
+                final eased = 1 - math.pow(1 - v, 3);
+                return Transform.translate(
+                  offset: Offset(-viewportSize.width * eased, 0),
+                  child: child,
+                );
+              },
             ),
           ),
 
@@ -1850,7 +2079,10 @@ class _BottomControls extends StatelessWidget {
       children: <Widget>[
         _MicControl(
           phase: micPhase,
-          enabled: !connecting && micUnlocked,
+          // Available whenever connected: an answer is requested inside the
+          // mic.unlock window; otherwise the press barges in on the tutor.
+          enabled: !connecting,
+          answerRequested: micUnlocked,
           onPressDown: onMicPressDown,
           onPressUp: onMicPressUp,
           onPressCancel: onMicPressCancel,
@@ -1933,6 +2165,7 @@ class _MicControl extends StatelessWidget {
   const _MicControl({
     required this.phase,
     required this.enabled,
+    required this.answerRequested,
     required this.onPressDown,
     required this.onPressUp,
     required this.onPressCancel,
@@ -1943,6 +2176,9 @@ class _MicControl extends StatelessWidget {
 
   final _MicPhase phase;
   final bool enabled;
+
+  /// True inside a mic.unlock answer window; false means a press barges in.
+  final bool answerRequested;
   final VoidCallback onPressDown;
   final VoidCallback onPressUp;
   final VoidCallback onPressCancel;
@@ -1956,14 +2192,10 @@ class _MicControl extends StatelessWidget {
     final submitting = phase == _MicPhase.submitting;
     final starting = phase == _MicPhase.starting;
     final locked = !enabled && !listening && !submitting && !starting;
-    // Show animated wave bars as soon as the tutor asks a question (mic
-    // unlock) or the student taps the button and starts listening.
-    final showingWave = listening || (enabled && !submitting && !starting);
-    final idleWaveLevels = <double>[
-      0.18, 0.32, 0.22, 0.42, 0.28, 0.5, 0.34, 0.24,
-      0.46, 0.3, 0.2, 0.4, 0.26, 0.36, 0.18, 0.28,
-      0.22, 0.16,
-    ];
+    // Wave bars only while actually listening. When locked/idle (including
+    // an open answer window or barge-in availability before capture starts)
+    // the button shows the plain mic icon instead of a fake waveform.
+    final showingWave = listening;
     final bg = locked
         ? AppColors.surface.withValues(alpha: 0.55)
         : listening
@@ -1981,7 +2213,9 @@ class _MicControl extends StatelessWidget {
               : submitting
                   ? 'Sending answer'
                   : enabled
-                      ? 'Tap to answer'
+                      ? answerRequested
+                          ? 'Tap to answer'
+                          : 'Tap or hold to interrupt and speak'
                       : 'Microphone locked',
       child: Tooltip(
         message: listening
@@ -1991,8 +2225,10 @@ class _MicControl extends StatelessWidget {
                 : submitting
                     ? 'Sending your answer…'
                     : enabled
-                        ? 'Your answer is requested — tap to speak'
-                        : 'The microphone unlocks only when the tutor asks for an answer',
+                        ? answerRequested
+                            ? 'Your answer is requested — tap to speak'
+                            : 'Tap or hold to interrupt the tutor and speak'
+                        : 'The microphone opens when the tutor asks for an answer, or tap to interrupt',
         child: ClipRRect(
           borderRadius: BorderRadius.circular(999),
           child: BackdropFilter(
@@ -2006,8 +2242,8 @@ class _MicControl extends StatelessWidget {
                 color: bg,
                 borderRadius: BorderRadius.circular(999),
                 border: Border.all(
-                  color: AppColors.white
-                      .withValues(alpha: listening ? 0.3 : 0.18),
+                  color:
+                      AppColors.white.withValues(alpha: listening ? 0.3 : 0.18),
                 ),
               ),
               child: Material(
@@ -2028,7 +2264,7 @@ class _MicControl extends StatelessWidget {
                       child: showingWave
                           ? _Waveform(
                               key: const ValueKey<String>('wave'),
-                              levels: listening ? waveLevels : idleWaveLevels,
+                              levels: waveLevels,
                               pulse: pulse,
                             )
                           : submitting || starting

@@ -619,7 +619,9 @@ async def test_late_tool_call_after_finalize_is_rejected_without_side_effects(mo
         lambda: socket.response_gates.get("r1") is not None
         and socket.response_gates["r1"].finalized is True
     )
-    assert qwen.create_response_count == 1
+    # Finalize marks the gate before the auto-continue request runs; wait
+    # for that request itself instead of racing the scheduler task.
+    await _wait_for(lambda: qwen.create_response_count == 1)
 
     qwen.push(_call(call_id="late_call"))
     await _wait_for(lambda: len(qwen.function_outputs) == 1)

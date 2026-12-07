@@ -25,9 +25,12 @@ VOICE = get_settings().qwen_voice
 INPUT_RATE = get_settings().qwen_input_sample_rate
 OUTPUT_RATE = get_settings().qwen_output_sample_rate
 
-# Qwen calls push-to-talk "manual" mode: turn_detection must be sent as null and
-# the application commits audio + creates the response explicitly. Never leave
-# semantic VAD enabled by accident here; microphone access is gated in the hub.
+# Turn detection is configured by ``qwen_turn_detection`` (default
+# ``semantic_vad``): the provider detects speech end and commits the student
+# turn itself. "manual" sends turn_detection as null (push-to-talk: the hub
+# commits audio + creates the response explicitly) and remains the fallback.
+# Microphone access itself is always gated in the hub (mic.unlock / barge-in),
+# never by provider VAD alone.
 MANUAL_TURN_DETECTION_VALUES = frozenset(
     {"", "off", "none", "null", "disabled", "manual", "push_to_talk", "push-to-talk"}
 )
@@ -139,9 +142,16 @@ class QwenRealtimeSession:
                     raise ConnectionError("Qwen WebSocket closed before session.updated")
                 etype = event.get("type")
                 if etype == "session.updated":
+                    # Verify the actually-negotiated configuration: log what
+                    # we sent and what Qwen echoed back in session.updated.
+                    echoed_session = event.get("session") if isinstance(event.get("session"), dict) else {}
+                    echoed_td = echoed_session.get("turn_detection") if isinstance(echoed_session, dict) else None
                     logger.warning(
-                        "manual turn detection acknowledged by Qwen (session.updated); "
-                        "turn_detection=null, model=%s voice=%s",
+                        "turn detection acknowledged by Qwen (session.updated); "
+                        "configured=%s wire=%s echoed=%s model=%s voice=%s",
+                        configured,
+                        turn_detection,
+                        echoed_td,
                         MODEL,
                         VOICE,
                     )
@@ -160,6 +170,29 @@ class QwenRealtimeSession:
     async def append_audio(self, payload_b64: str) -> None:
         await self._send(
             {"type": "input_audio_buffer.append", "audio": payload_b64}
+        )
+
+    async def append_image(self, payload_b64: str) -> None:
+        """Append a JPEG image (raw base64, no data: prefix) to the image buffer.
+
+        Per Alibaba Qwen-Omni-Realtime docs: at least one
+        input_audio_buffer.append must precede the first image, and the image
+        buffer is committed together with the audio buffer via
+        input_audio_buffer.commit. The hub owns that ordering/commit.
+        """
+        await self._send(
+            {"type": "input_image_buffer.append", "image": payload_b64}
+        )
+
+    async def update_turn_detection(
+        self, turn_detection: dict[str, Any] | None
+    ) -> None:
+        """Partial session.update for turn_detection only (null = manual)."""
+        await self._send(
+            {
+                "type": "session.update",
+                "session": {"turn_detection": turn_detection},
+            }
         )
 
     async def commit_audio(self) -> None:

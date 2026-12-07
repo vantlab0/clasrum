@@ -1,0 +1,74 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+/// Source-level regression guards for the live-tutorial mic lifecycle that
+/// cannot be exercised without a device microphone / Qwen socket. These
+/// lock in the wiring decisions: the mic is enabled whenever connected
+/// (barge-in), audio.start distinguishes barge-in from answer windows,
+/// permission is checked before interrupting the tutor, and the avatar
+/// keeps its upward position while following playback level.
+void main() {
+  final liveScreen =
+      File('lib/features/live/live_screen.dart').readAsStringSync();
+  final avatarJs = File('assets/avatar/avatar.js').readAsStringSync();
+
+  test('mic is enabled whenever connected, not only in an answer window', () {
+    expect(liveScreen, contains('enabled: !connecting'));
+    expect(liveScreen, isNot(contains('enabled: !connecting && micUnlocked')));
+    expect(liveScreen, contains('Tap or hold to interrupt and speak'));
+    expect(liveScreen, contains('unlockForBargeIn'));
+    expect(liveScreen,
+        contains("reason: _micBargeInTurn ? 'barge_in' : 'answer'"));
+  });
+
+  test('permission is verified before the tutor is interrupted', () {
+    final activateStart = liveScreen.indexOf('Future<void> _activateMic()');
+    final permissionAt =
+        liveScreen.indexOf('await _recorder.hasPermission()', activateStart);
+    final interruptAt = liveScreen.indexOf(
+      'await widget.client.interrupt(keepMicUnlocked: true)',
+      activateStart,
+    );
+    expect(permissionAt, greaterThan(activateStart));
+    expect(interruptAt, greaterThan(permissionAt),
+        reason: 'a denied mic must not cancel a healthy tutor turn');
+    expect(liveScreen, contains('Microphone permission is required to speak.'));
+  });
+
+  test('full board automatically shifts left to a fresh blank board', () {
+    expect(liveScreen, contains('_shiftBoardToFreshPage(snapshot.sequence)'));
+    expect(liveScreen, contains('requestBoardClear(sequence: sequence)'));
+    expect(liveScreen, contains('_boardShiftController'));
+    expect(liveScreen, contains('Transform.translate'));
+    expect(liveScreen, contains('_maybeFinishBoardShiftAfterClear'));
+  });
+
+  test('wave bars show only while listening, mic icon otherwise', () {
+    expect(liveScreen, contains('final showingWave = listening;'));
+    expect(liveScreen, isNot(contains('idleWaveLevels')));
+  });
+
+  test('silent release is discarded instead of committing rejected audio', () {
+    expect(liveScreen, contains('_micGate.peakLevel < 0.08'));
+    expect(liveScreen, contains('Silent release discarded'));
+  });
+
+  test('barge-in capture is echo-gated without delaying the recorder', () {
+    expect(liveScreen, contains('bargeInEchoDecay'));
+    expect(liveScreen,
+        contains('_micResumeAt = DateTime.now().add(effectiveDecay)'));
+    expect(liveScreen, isNot(contains('await Future<void>.delayed(echoDecay)')),
+        reason: 'recorder must start immediately; decay gates frames instead');
+  });
+
+  test('avatar position preserved and JS holds level while speaking', () {
+    // Current upward position (bottom padding + 48) must not move.
+    expect(liveScreen,
+        contains('bottom: MediaQuery.of(context).padding.bottom + 48'));
+    expect(liveScreen, contains('TutorAvatarOverlay'));
+    expect(avatarJs, contains('state.speaking'));
+    expect(avatarJs, contains('state.externalLevel * 0.995'),
+        reason: 'mouth follows the last fed playback slice while speaking');
+  });
+}

@@ -49,6 +49,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
   final int defaultSampleRate;
   final int feedThresholdMs;
+
   /// Minimum buffered audio before first feed starts, to avoid startup underruns.
   final int prebufferMs;
 
@@ -63,7 +64,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
   bool _setup = false;
   bool _disposed = false;
   bool _feedInFlight = false;
+  bool _feedAgain = false;
   bool _playbackEnabled = true; // tutor audio plays by default
+  /// Explicit pause() must hold queued audio; a later enqueue must not
+  /// silently re-enable feeding (it used to defeat pause and drain queues).
+  bool _userPaused = false;
   bool _responseDone = false;
   bool _feedingStartedForResponse = false;
   String? _activeResponseId;
@@ -71,7 +76,22 @@ class AiAudioPlaybackController extends ChangeNotifier {
   int _lastEnqueuedSequence = -1;
   int _chunksPlayed = 0;
 
+  /// True when the native player buffer is known drained (feed callback 0, or
+  /// nothing fed yet). markDone() uses it to complete even when the native
+  /// drain callback already fired before audio.done arrived.
+  bool _nativeDrained = true;
+
+  /// Last native remaining-frames estimate from the feed callback (+ fed
+  /// slices). Pace feeding off it so lip-sync levels follow audio actually
+  /// being played instead of the whole queued response fed ahead at once.
+  int _lastRemainingFrames = 0;
+
+  /// Response ids cancelled by interrupt(): late in-flight deltas for them
+  /// are dropped instead of resurrecting cancelled tutor speech.
+  final Set<String> _staleResponseIds = <String>{};
+
   final Queue<_AudioChunk> _queue = Queue<_AudioChunk>();
+
   /// Sequences are per Qwen response: each response restarts at 0. Tracking
   /// them globally used to drop every frame of the next turn.
   final Map<String, int> _lastSequenceByResponse = <String, int>{};
@@ -107,7 +127,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
   String debugQueueState() =>
       'state=${_state.name} queue=${_queue.length} active=${_activeResponseId ?? "-"} '
       'responseDone=$_responseDone playbackEnabled=$_playbackEnabled '
-      'chunksPlayed=$_chunksPlayed';
+      'chunksPlayed=$_chunksPlayed stale=${_staleResponseIds.length} '
+      'remaining=$_lastRemainingFrames drained=$_nativeDrained';
 
   /// Ensures the PCM output is configured for [sampleRate]. Reconfigures only
   /// when needed and safe (no buffered/active audio).
@@ -151,6 +172,15 @@ class AiAudioPlaybackController extends ChangeNotifier {
     String? responseId,
   }) async {
     if (_disposed) return;
+    if (responseId != null &&
+        responseId.isNotEmpty &&
+        _staleResponseIds.contains(responseId)) {
+      // Late in-flight delta for a response the student barged in on.
+      debugPrint(
+        '[AiAudioPlayback] stale interrupted delta dropped response=$responseId',
+      );
+      return;
+    }
     try {
       await ensureInitialized(sampleRate: sampleRate);
       if (!_setup) return;
@@ -164,8 +194,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
       // The model response lifecycle is separate from playback: a fresh
       // response id starts a fresh sequence space even if the native player is
       // still draining the previous turn's audio.
-      if (responseId != null && responseId.isNotEmpty && responseId != _activeResponseId) {
-        debugPrint('[AiAudioPlayback] new response $responseId (previous=$_activeResponseId)');
+      if (responseId != null &&
+          responseId.isNotEmpty &&
+          responseId != _activeResponseId) {
+        debugPrint(
+            '[AiAudioPlayback] new response $responseId (previous=$_activeResponseId)');
         _activeResponseId = responseId;
         _lastEnqueuedSequence = -1;
         _chunksPlayed = 0;
@@ -212,8 +245,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
         sequence: seq,
       ));
 
-      // Tutor audio should always auto-play (pause button removed).
-      _playbackEnabled = true;
+      // Tutor audio auto-plays, but never overrides an explicit pause().
+      _playbackEnabled = !_userPaused;
       if (_state != AiPlaybackState.playing) {
         _setState(AiPlaybackState.buffering);
       }
@@ -224,7 +257,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Marks the current response audio as fully received.
+  /// Marks the current response audio as fully received (audio.done).
+  ///
+  /// Completion requires the native buffer to have drained too. If it
+  /// already drained before this done arrived (short utterance), complete
+  /// now instead of waiting for a feed callback that may never fire again.
   void markDone({String? responseId}) {
     if (_disposed) return;
     if (responseId != null &&
@@ -233,6 +270,13 @@ class AiAudioPlaybackController extends ChangeNotifier {
       return; // stale done for an older response
     }
     _responseDone = true;
+    if (_playbackEnabled &&
+        _queue.isEmpty &&
+        _nativeDrained &&
+        _activeResponseId != null) {
+      _completeIfDrained();
+      return;
+    }
     if (_playbackEnabled) {
       unawaited(_pumpFeed());
     }
@@ -241,6 +285,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// Pauses playback, preserving app-side buffered audio for resume.
   Future<void> pause() async {
     if (_disposed) return;
+    _userPaused = true;
     _playbackEnabled = false;
     _playbackLevel = 0.0;
     if (_queue.isNotEmpty ||
@@ -255,6 +300,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// Resumes playback, enabling feed for buffered and future incoming audio.
   Future<void> resume() async {
     if (_disposed) return;
+    _userPaused = false;
     _playbackEnabled = true;
     _lastError = null;
     if (_queue.isNotEmpty) {
@@ -273,11 +319,24 @@ class AiAudioPlaybackController extends ChangeNotifier {
   Future<void> interrupt(
       {String? interruptedResponseId, bool keepNewer = true}) async {
     if (_disposed) return;
+    // Remember the cancelled response so late in-flight deltas for it are
+    // dropped on enqueue instead of re-queued after the flush.
+    final staleId = interruptedResponseId ?? _activeResponseId;
+    if (staleId != null && staleId.isNotEmpty) {
+      _staleResponseIds.add(staleId);
+      if (_staleResponseIds.length > 32) {
+        _staleResponseIds.remove(_staleResponseIds.first);
+      }
+    }
+    _userPaused = false;
     _playbackEnabled = false;
     _responseDone = false;
     _lastEnqueuedSequence = -1;
     _chunksPlayed = 0;
     _feedingStartedForResponse = false;
+    _nativeDrained = true;
+    _lastRemainingFrames = 0;
+    _feedAgain = false;
     _lastSequenceByResponse.clear();
 
     if (keepNewer && interruptedResponseId != null) {
@@ -301,11 +360,16 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// Hard reset (e.g. disconnect/end). Drops all buffered audio.
   Future<void> reset({AiPlaybackState endState = AiPlaybackState.idle}) async {
     if (_disposed) return;
+    _userPaused = false;
     _playbackEnabled = false;
     _responseDone = false;
     _lastEnqueuedSequence = -1;
     _chunksPlayed = 0;
     _feedingStartedForResponse = false;
+    _nativeDrained = true;
+    _lastRemainingFrames = 0;
+    _feedAgain = false;
+    _staleResponseIds.clear();
     _lastSequenceByResponse.clear();
     _queue.clear();
     _activeResponseId = null;
@@ -316,32 +380,57 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _setState(endState);
   }
 
+  int get _feedThresholdFrames =>
+      (_sampleRate * feedThresholdMs / 1000).round().clamp(256, 48000);
+
+  void _setPlaybackLevel(double level) {
+    final v = level.clamp(0.0, 1.0);
+    if ((_playbackLevel - v).abs() < 0.001) return;
+    _playbackLevel = v;
+    if (!_disposed) notifyListeners();
+  }
+
   void _onFeedCallback(int remainingFrames) {
     if (_disposed) return;
+    _lastRemainingFrames = remainingFrames;
     // remainingFrames == 0 means native buffer drained.
     if (remainingFrames == 0) {
+      _nativeDrained = true;
       if (_queue.isEmpty && _responseDone && _playbackEnabled) {
         _completeIfDrained();
         return;
       }
       if (_queue.isNotEmpty && _playbackEnabled) {
-        _feedingStartedForResponse = _feedingStartedForResponse || _responseDone;
+        _feedingStartedForResponse =
+            _feedingStartedForResponse || _responseDone;
+        // Native buffer is silent right now until the next slice lands.
+        _setPlaybackLevel(0.0);
         unawaited(_pumpFeed());
         return;
       }
+      // Gap between chunks: mouth closes while the native buffer is empty.
+      _setPlaybackLevel(0.0);
       return;
     }
-    // Low-buffer event: top up if playing.
+    _nativeDrained = false;
+    // Low-buffer event: top up if playing. This callback is the pace-maker
+    // for lip-sync: each top-up feeds one slice whose RMS becomes the level
+    // at roughly the moment it becomes audible.
     if (_playbackEnabled) {
       unawaited(_pumpFeed());
     }
   }
 
   Future<void> _pumpFeed() async {
-    if (_disposed || !_setup || _feedInFlight || !_playbackEnabled) return;
+    if (_disposed || !_setup || !_playbackEnabled) return;
+    if (_feedInFlight) {
+      // Coalesce lost wakeups (callback fired while a feed await was live).
+      _feedAgain = true;
+      return;
+    }
     if (_queue.isEmpty) {
-      if (_responseDone) {
-        // Wait for native drain via callback (remainingFrames==0).
+      if (_responseDone && _nativeDrained && _activeResponseId != null) {
+        _completeIfDrained();
       }
       return;
     }
@@ -356,36 +445,43 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (bufferedSamples < minSamples) {
         return;
       }
+    } else if (_feedingStartedForResponse &&
+        _lastRemainingFrames > _feedThresholdFrames) {
+      // Native buffer still holds enough audio; the feed callback (fired
+      // when it falls below the threshold) will pace the next slice. This
+      // keeps the avatar level tied to playback progress instead of feeding
+      // a whole queued response ahead of the speaker.
+      return;
     }
 
     _feedInFlight = true;
     try {
-      // Merge queued chunks into a single feed to avoid underruns/crackling.
-      final merged = _takeMergedChunks(maxSamples: _sampleRate); // up to ~1s
+      // Feed one threshold-sized slice; further slices are pumped by the
+      // native feed callback as the buffer drains.
+      final merged = _takeMergedChunks(maxSamples: _feedThresholdFrames);
       if (merged == null || merged.isEmpty) return;
       _feedingStartedForResponse = true;
       await _player.feed(merged);
       if (_disposed) return;
+      _nativeDrained = false;
+      _lastRemainingFrames += merged.length;
       // Lip-sync source: level of audio just handed to the player.
-      _playbackLevel = _rmsLevel(merged);
+      _setPlaybackLevel(_rmsLevel(merged));
       _chunksPlayed++;
       if (_state != AiPlaybackState.playing && _playbackEnabled) {
         _setState(AiPlaybackState.playing);
-      } else if (_state == AiPlaybackState.playing) {
-        // State unchanged: still publish the new playback level (lip-sync).
-        notifyListeners();
       }
-      // Continue feeding while there is buffered audio and we're playing.
-      if (_playbackEnabled && _queue.isNotEmpty) {
-        unawaited(_pumpFeed());
-      } else if (_playbackEnabled && _queue.isEmpty && _responseDone) {
-        // completion will be signaled when native buffer drains (callback == 0)
-      }
+      // Completion happens via the drained callback (remainingFrames == 0)
+      // or markDone() when the native buffer is already drained.
     } catch (e) {
       debugPrint('[AiAudioPlayback] feed failed: $e');
       _setError('Audio playback failed.');
     } finally {
       _feedInFlight = false;
+      if (_feedAgain && !_disposed && _playbackEnabled && _queue.isNotEmpty) {
+        _feedAgain = false;
+        unawaited(_pumpFeed());
+      }
     }
   }
 
@@ -418,7 +514,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// healthy response.
   void _completeIfDrained() {
     if (_disposed) return;
-    if (_queue.isEmpty && _responseDone) {
+    if (_queue.isEmpty && _responseDone && _activeResponseId != null) {
       // This is the whole model response finishing, not a chunk boundary.
       debugPrint(
         '[AiAudioPlayback] response complete response=$_activeResponseId '

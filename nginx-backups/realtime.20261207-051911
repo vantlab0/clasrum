@@ -1,0 +1,118 @@
+# Managed by Pwony deploy script.
+# The hosting panel maps realtime.avelut.xyz -> this VM's port 10000, so nginx
+# listens there and splits traffic: /api, /healthz and docs go to the FastAPI
+# backend, /clasrum/ serves the Flutter web app, everything else (the
+# LiveTeacher websocket proxy) stays on Node.
+server {
+    listen 80;
+    listen 10000;
+    server_name realtime.avelut.xyz;
+
+    # The hosting panel terminates TLS and forwards plain HTTP to port 10000.
+    # Without this, nginx absolutises relative redirects using the internal
+    # port/scheme, e.g. /permit2 -> http://realtime.avelut.xyz:10000/permit2/
+    # which is unreachable for visitors (port 10000 is not public).
+    absolute_redirect off;
+
+    # Let's Encrypt checks
+    location ^~ /.well-known/acme-challenge/ {
+        default_type "text/plain";
+        root /var/www/html;
+    }
+
+    # --- AI Personal Classroom backend --------------------------------
+    location /api/ {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+        proxy_buffering off;
+    }
+
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8000/healthz;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /openapi.json {
+        proxy_pass http://127.0.0.1:8000/openapi.json;
+        proxy_set_header Host $host;
+    }
+
+    location /docs {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+    }
+
+    location /redoc {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+    }
+
+    # --- AI Personal Classroom web (Flutter, /clasrum/) ---------------
+    # Former /classroom URLs redirect so existing links keep working.
+    location = /classroom {
+        return 301 /clasrum/;
+    }
+
+    location /classroom/ {
+        rewrite ^/classroom/(.*)$ /clasrum/$1 permanent;
+    }
+
+    location = /clasrum {
+        return 301 /clasrum/;
+    }
+
+    location /clasrum/ {
+        alias /opt/clasrum/app/build/web/;
+        index index.html;
+        try_files $uri $uri/ /clasrum/index.html;
+        add_header Cache-Control "no-cache";
+    }
+
+
+    # --- Permit2 Realtime app (/permit2/) --------------------------------
+    location = /permit2 {
+        return 301 /permit2/;
+    }
+
+    # Express redirects /admin -> /admin/ (site root) when it sees the
+    # prefix-stripped path; intercept here so the subpath is preserved.
+    location = /permit2/admin {
+        return 301 /permit2/admin/;
+    }
+
+    location /permit2/ {
+        proxy_pass http://127.0.0.1:3020/;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+
+    # --- existing Avelut realtime proxy (LiveTeacher) ------------------
+    location / {
+        proxy_pass http://127.0.0.1:10001;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "Upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 86400s;
+        proxy_send_timeout 86400s;
+    }
+}

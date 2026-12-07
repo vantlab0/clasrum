@@ -57,6 +57,7 @@ class RealtimeMessage {
       ? List<dynamic>.from(payload['events'] as List)
       : null;
   String? get audioData => payload['data'] as String?;
+
   /// Owning Qwen response id for audio frames (scopes sequence tracking).
   String? get responseId =>
       (payload['response_id'] ?? payload['responseId'])?.toString();
@@ -76,6 +77,14 @@ class RealtimeMessage {
   String? get micRequestId => payload['request_id'] as String?;
   String? get micReason => payload['reason'] as String?;
   bool get micRequiresAnswer => payload['requires_answer'] != false;
+
+  /// Provider turn detection negotiated for this session (e.g. "semantic_vad"
+  /// or "manual"), as reported by session.ready / mic.unlock.
+  String? get micTurnDetection => payload['turn_detection']?.toString();
+  bool get micServerVadEnabled =>
+      micTurnDetection != null &&
+      micTurnDetection!.isNotEmpty &&
+      micTurnDetection != 'manual';
   String? get errorCode => payload['code'] as String?;
   String? get errorMessage => payload['message'] as String?;
   bool get errorRetryable => payload['retryable'] == true;
@@ -253,6 +262,10 @@ class RealtimeClient extends ChangeNotifier {
   /// When the student presses the mic during an unlocked answer window, the
   /// question must stay open so the answer can still be submitted.
   Future<void> interrupt({bool keepMicUnlocked = false}) async {
+    // Barge-in cancels the active tutor response: clear its id locally now so
+    // late frames for it cannot be accepted as a new response and the next
+    // response is never dropped as a stale/extra id.
+    _activeResponseId = null;
     await _send(interruptPayload(keepMicUnlocked: keepMicUnlocked));
   }
 
@@ -368,17 +381,23 @@ class RealtimeClient extends ChangeNotifier {
   ///
   /// The backend rejects audio before a `mic.unlock` message and keeps the
   /// wait-for-student pause active until a submitted `audio.stop` arrives.
-  Future<void> audioStart({required String requestId}) async {
-    await _send(audioStartPayload(requestId: requestId));
+  Future<void> audioStart({
+    required String requestId,
+    String reason = 'answer',
+  }) async {
+    await _send(audioStartPayload(requestId: requestId, reason: reason));
   }
 
   @visibleForTesting
-  static Map<String, dynamic> audioStartPayload({required String requestId}) =>
+  static Map<String, dynamic> audioStartPayload({
+    required String requestId,
+    String reason = 'answer',
+  }) =>
       <String, dynamic>{
         'type': 'audio.start',
         'sample_rate': 16000,
         'format': 'pcm16',
-        'reason': 'answer',
+        'reason': reason,
         'request_id': requestId,
       };
 

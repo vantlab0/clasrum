@@ -334,7 +334,7 @@ Server→client (JSON text frames unless noted):
 
 | type | payload |
 |---|---|
-| `session.ready` | `{lesson_id, student_id, lease_id, board: BoardSnapshotEnvelope, transcript_cursor, lesson: LessonDetail, audio: {input_sample_rate:16000, output_sample_rate:24000, format:"pcm16", channels:1, turn_detection:"manual", mic_locked:true}}` |
+| `session.ready` | `{lesson_id, student_id, lease_id, board: BoardSnapshotEnvelope, transcript_cursor, lesson: LessonDetail, audio: {input_sample_rate:16000, output_sample_rate:24000, format:"pcm16", channels:1, turn_detection:"semantic_vad", mic_locked:true}}` |
 | `board.event` | `{event: BoardEvent}` |
 | `board.events` | `{events: [BoardEvent], from_sequence, to_sequence}` (replay/backfill) |
 | `board.snapshot` | `{board: BoardSnapshotEnvelope}` (periodic compaction / on request) |
@@ -342,7 +342,7 @@ Server→client (JSON text frames unless noted):
 | `audio.done` | `{response_id}` end of a tutor utterance |
 | `audio.truncated` | `{response_id, played_ms}` echo of interruption truncation |
 | `teacher.state` | `{speaking: bool, listening: bool, thinking: bool}` |
-| `mic.unlock` | `{lesson_id, request_id, reason, requires_answer: true, turn_detection:"manual"}` — only after `wait_for_student` |
+| `mic.unlock` | `{lesson_id, request_id, reason, requires_answer: true, turn_detection:"semantic_vad"}` — only after `wait_for_student` |
 | `mic.lock` | `{lesson_id, request_id, reason}` — answer turn ended or was cancelled |
 | `transcript.entry` | `{entry: TranscriptEntry}` |
 | `lesson.state` | `{lesson: LessonDetail}` |
@@ -356,9 +356,9 @@ Client→server:
 | type | payload |
 |---|---|
 | binary frame | raw little-endian PCM16 mono 16 kHz microphone audio (preferred) |
-| `audio.start` | `{sample_rate:16000, format:"pcm16", reason:"answer", request_id}` — accepted only while unlocked |
-| `audio.stop` | `{submitted: bool, request_id}` — `true` commits and submits; `false` clears the buffer and keeps the question open for retry |
-| `session.interrupt` | `{}` — barge-in: server cancels Qwen response, truncates playback |
+| `audio.start` | `{sample_rate:16000, format:"pcm16", reason:"answer"\|"barge_in", request_id}` — `answer` accepted only while unlocked; `barge_in` accepted any time: cancels tutor generation, discards stale uncommitted input, opens a student turn. A submitted `audio.stop` commits it like an answer; a discarded barge-in locks the mic and resumes teaching |
+| `audio.stop` | `{submitted: bool, request_id}` — `true` commits and submits; `false` clears the buffer and keeps the question open for retry (answer turns) or resumes teaching (barge-in turns) |
+| `session.interrupt` | `{keep_mic_unlocked?: bool}` — barge-in at any time (with or without an open answer window): server cancels Qwen response and sends `audio.truncated` for interrupted playback |
 | `session.end` | `{reason?}` |
 | `board.request_snapshot` | `{}` |
 | `board.backfill` | `{after_sequence}` |
@@ -383,7 +383,7 @@ optional learning-context description; none of these create a text turn.
   {"type":"session.update","session":{
     "instructions":"...", "modalities":["audio","text"], "voice":"Cherry",
     "input_audio_format":"pcm", "output_audio_format":"pcm",
-    "turn_detection":null,
+    "turn_detection":{"type":"semantic_vad","threshold":0.1,"prefix_padding_ms":500,"silence_duration_ms":900},
     "input_audio_transcription":{"model":"qwen3-asr-flash-realtime"},
     "tools":[...]}}
   ```
@@ -397,14 +397,31 @@ optional learning-context description; none of these create a text turn.
   `conversation.item.input_audio_transcription.completed`,
   `response.output_item.added` (function_call name), 
   `response.function_call_arguments.delta/done`, `error`.
-* Semantic VAD is disabled. `turn_detection:null` selects manual/push-to-talk:
-  the hub forwards microphone audio only while one answer window is open, then
-  sends `input_audio_buffer.commit` followed by `response.create`.
-* Teaching continues automatically: on a completed, non-tool response the hub
-  sends a bare `response.create`. Only `wait_for_student` pauses the tutor, and
-  it is the sole trigger for `mic.unlock`. Local silence detection in the client
-  ends the answer window; `user.speech_started` is legacy telemetry and never
-  grants microphone access.
+* Semantic VAD is the default (`qwen_turn_detection=semantic_vad`,
+  `silence_duration_ms=900`): the provider detects speech end
+  (`input_audio_buffer.speech_started/stopped`), commits the student buffer,
+  and auto-creates the reply. The hub consumes a provider-created reply for an
+  open student turn exactly once (late commit acks/audio.stop are no-ops) and
+  closes capture on `speech_stopped` via `mic.lock`. Microphone audio is still
+  forwarded only while a student turn is open (answer window or barge-in) and
+  never while the tutor is responding, so provider VAD can only be triggered
+  by the student. Push-to-talk is the retained fallback: releasing before
+  `speech_stopped` sends `audio.stop`, and the hub commits
+  (`input_audio_buffer.commit` → committed ack → one prompted response).
+  Setting `qwen_turn_detection=manual` sends `turn_detection:null` (pure
+  manual/push-to-talk) and disables all provider-VAD consumption.
+* Barge-in is available at any time, not only inside an answer window: the
+  client checks mic permission, stops local playback, sends
+  `session.interrupt`, then captures with `audio.start` reason `barge_in`
+  (echo-gated during a short decay; the recorder starts immediately). Release
+  submits the turn; an empty/cancelled barge-in resumes teaching.
+* Teaching continues automatically across multiple responses: tool results
+  continue per completed response, and plain speech auto-continues are bounded
+  by `MAX_AUTO_CONTINUES_PER_TURN=8` per student turn (counted separately from
+  tool continuations), with a bounded empty-response recovery. Only
+  `wait_for_student` pauses the tutor, and it is the sole trigger for
+  `mic.unlock`; local silence detection in the client is the fallback turn-end
+  signal, and `user.speech_started` is telemetry only.
 * **No `conversation.item.truncate` support** on this API. Barge-in is handled
   by `response.cancel` plus a client-side playback flush; `audio.truncated` is a
   backend→client instruction with the client-measured `played_ms`, not a Qwen

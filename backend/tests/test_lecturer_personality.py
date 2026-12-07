@@ -515,8 +515,8 @@ async def test_qwen_session_update_configuration_remains_functional(monkeypatch:
     assert "voice" in sess
     assert "turn_detection" in sess
     assert "input_audio_transcription" not in sess
-    # Turn detection follows configured env (manual by default; server VAD when
-    # configured). Mic gating + barge-in are unchanged either way.
+    # Turn detection follows configured env (semantic_vad by default; manual
+    # when configured). Mic gating + barge-in are unchanged either way.
     settings = get_settings()
     assert sess["turn_detection"] == build_turn_detection(
         settings.qwen_turn_detection, settings.qwen_vad_silence_ms

@@ -193,6 +193,16 @@ class CreateLessonRequest(WireModel):
     learning_level: str = Field(default="high_school", min_length=1, max_length=32)
     duration_minutes: int = Field(ge=1, le=600)
     subject: str | None = Field(default=None, max_length=120)
+    # Images attached on Home (data URLs, max 4). Stored on the lesson and
+    # delivered to the realtime model at lesson start (see hub image path).
+    images: list[str] = Field(default_factory=list, max_length=4)
+
+    @field_validator("images", mode="before")
+    @classmethod
+    def _validate_images(cls, value: Any) -> Any:
+        if value is None:
+            return []
+        return _validate_image_data_urls(list(value)) or []
     # Optional teaching context captured in the Home lesson-setup sheet. It is
     # stored on the lesson and injected into the realtime tutor's instructions.
     description: str | None = Field(default=None, max_length=2000)

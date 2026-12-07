@@ -118,6 +118,13 @@ async def create_lesson(
         learning_level=request.learning_level,
         duration_minutes=request.duration_minutes,
         status=LessonStatus.CREATED,
+        # Live-tutorial lessons are structured topic lessons, never MiniGPT
+        # general chats (the old general_chat default hid them from the
+        # Home Recent Sessions list).
+        mode="topic_learning",
+        session_metadata=(
+            {"attached_images": list(request.images)} if request.images else None
+        ),
     )
     # Persist the optional teaching context supplied by the Home setup sheet.
     lesson.learning_description = request.description
