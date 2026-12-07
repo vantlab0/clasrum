@@ -14,6 +14,7 @@ import '../../blackboard/model/board_document.dart';
 import '../../blackboard/model/board_event.dart';
 import '../../blackboard/model/board_geometry.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
+import '../../blackboard/runtime/board_reveal_coordinator.dart';
 import '../../blackboard/runtime/board_fullness_detector.dart';
 import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../blackboard/runtime/board_vertical_layout.dart';
@@ -108,6 +109,11 @@ class _LiveScreenState extends State<LiveScreen>
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
 
+  /// Speech-synchronized board reveal: live board events are held here and
+  /// released to [_boardController] only when actual audio playback reaches
+  /// their spoken anchor phrase.
+  late final BoardRevealCoordinator _boardSync;
+
   /// Automatic fresh-board shift: when the visible board fills (text reaches
   /// the bottom of the viewport), the board slides left off-screen while the
   /// server-owned clear (board.clear) produces a blank board.
@@ -177,6 +183,24 @@ class _LiveScreenState extends State<LiveScreen>
     )..addStatusListener(_onBoardShiftStatus);
     _audioPlayback = AiAudioPlaybackController();
     _audioPlayback.addListener(_onPlaybackChanged);
+    _boardSync = BoardRevealCoordinator(
+      onRelease: _releaseBoardEventToController,
+      onSkipSequences: _boardController.skipSequencesUpTo,
+    );
+    _audioPlayback.onPlaybackProgress = (snapshot) {
+      _boardSync.onPlaybackProgress(
+        BoardPlaybackProgress(
+          responseId: snapshot.responseId,
+          playedSamples: snapshot.playedSamples,
+          fedSamples: snapshot.fedSamples,
+          enqueuedSamples: snapshot.enqueuedSamples,
+          totalSamples: snapshot.totalSamples,
+          sampleRate: snapshot.sampleRate,
+          isPlaying: snapshot.isPlaying,
+          isPaused: snapshot.isPaused,
+        ),
+      );
+    };
     _lessonId = widget.client.lessonId;
     _connecting = widget.client.state == ConnectionState.connecting;
     _syncConnectionUi(widget.client.state);
@@ -186,6 +210,7 @@ class _LiveScreenState extends State<LiveScreen>
       if (state == ConnectionState.disconnected ||
           state == ConnectionState.error ||
           state == ConnectionState.interrupted) {
+        _boardSync.cancelAllPending();
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
       }
       setState(() {
@@ -250,6 +275,7 @@ class _LiveScreenState extends State<LiveScreen>
     unawaited(_audioPlayback.reset(endState: AiPlaybackState.idle));
     _audioPlayback.removeListener(_onPlaybackChanged);
     _audioPlayback.dispose();
+    _boardSync.dispose();
     _pulseController.dispose();
     _boardShiftController.dispose();
     _viewportController.removeListener(_recheckBoardFullness);
@@ -562,6 +588,12 @@ class _LiveScreenState extends State<LiveScreen>
         _applyBoardEvents(message.payload);
         _markBoardContentReceived();
         break;
+      case RealtimeMessageType.boardSync:
+        _boardSync.onManifest(message.payload);
+        break;
+      case RealtimeMessageType.transcriptEntry:
+        _applyTranscriptEntry(message.payload);
+        break;
       case RealtimeMessageType.lessonState:
         // Lesson metadata updates are ignored by the minimal classroom UI.
         break;
@@ -577,8 +609,10 @@ class _LiveScreenState extends State<LiveScreen>
         final audioDoneResponseId = message.responseId;
         debugPrint('[LiveScreen] audio.done response=$audioDoneResponseId');
         _audioPlayback.markDone(responseId: audioDoneResponseId);
+        _boardSync.onAudioDone(audioDoneResponseId);
         break;
       case RealtimeMessageType.audioTruncated:
+        _boardSync.cancelResponse(_responseIdFromPayload(message.payload));
         unawaited(_audioPlayback.interrupt(
           interruptedResponseId: _responseIdFromPayload(message.payload),
           keepNewer: true,
@@ -631,6 +665,7 @@ class _LiveScreenState extends State<LiveScreen>
         }
         break;
       case RealtimeMessageType.sessionInterrupted:
+        _boardSync.cancelAllPending();
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
         _micContinuous = false;
         _ptt.lock();
@@ -707,6 +742,7 @@ class _LiveScreenState extends State<LiveScreen>
   void _applyBoardEnvelope(Map<String, dynamic> envelope) {
     try {
       final doc = BoardDocument.fromSnapshotEnvelope(envelope);
+      _boardSync.resetForSnapshot(doc.lastSequence);
       _boardController.loadSnapshot(doc);
       // A restored snapshot replaces element revisions at the same ids. Drop
       // the old pan/zoom and stale measurements so the restored board starts
@@ -721,6 +757,29 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
+  /// Coordinator sink: a synchronized reveal has reached its spoken anchor
+  /// (or the event needs no synchronization). Only now does the event enter
+  /// the blackboard controller's ordered queue and chalk animation.
+  void _releaseBoardEventToController(BoardEvent event) {
+    _boardController.enqueue(event);
+    if (_isFullBoardClear(event)) _recycleViewportAfterClear();
+  }
+
+  /// Tutor transcript progression feeds the reveal coordinator's local
+  /// phrase resolution (fallback when no server manifest offset exists).
+  void _applyTranscriptEntry(Map<String, dynamic> payload) {
+    final raw = payload['entry'];
+    if (raw is! Map) return;
+    final entry = Map<String, dynamic>.from(raw);
+    if (entry['speaker']?.toString() != 'tutor') return;
+    _boardSync.onTranscript(
+      responseId: entry['response_id']?.toString() ??
+          _responseIdFromPayload(payload),
+      text: entry['text']?.toString() ?? '',
+      isFinal: entry['is_final'] == true,
+    );
+  }
+
   void _applyBoardEvent(Map<String, dynamic> payload) {
     final raw = payload['event'] ?? payload;
     if (raw is! Map) return;
@@ -728,10 +787,9 @@ class _LiveScreenState extends State<LiveScreen>
       final event = BoardEvent.fromJson(Map<String, dynamic>.from(raw));
       debugPrint(
           '[LiveScreen] board event received type=${event.type} seq=${event.sequence} id=${event.eventId}');
-      _boardController.enqueue(event);
+      _boardSync.enqueue(event);
       debugPrint(
-          '[LiveScreen] board event enqueued/applied seq=${event.sequence}');
-      if (_isFullBoardClear(event)) _recycleViewportAfterClear();
+          '[LiveScreen] board event synced/held seq=${event.sequence}');
     } catch (e, st) {
       debugPrint('[LiveScreen] Failed to apply board event: $e\n$st');
     }
@@ -751,8 +809,9 @@ class _LiveScreenState extends State<LiveScreen>
       }
     }
     if (events.isNotEmpty) {
-      _boardController.enqueueAll(events);
-      if (events.any(_isFullBoardClear)) _recycleViewportAfterClear();
+      // Replay/backfill batches are history: reveal coordinator passes them
+      // through immediately (through its release sink, so clears recycle).
+      _boardSync.enqueueBackfill(events);
     }
   }
 
@@ -1088,7 +1147,9 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _logMic('Push-to-talk pressed', extra: activation.requestId);
     // Barge-in: stop tutor speech locally and cancel the server response,
-    // keeping the student turn window open for capture.
+    // keeping the student turn window open for capture. Pending synchronized
+    // board reveals for the interrupted response are dropped with it.
+    _boardSync.cancelResponse(_audioPlayback.activeResponseId);
     await _audioPlayback.interrupt(keepNewer: false);
     await widget.client.interrupt(keepMicUnlocked: true);
     await _startListening(

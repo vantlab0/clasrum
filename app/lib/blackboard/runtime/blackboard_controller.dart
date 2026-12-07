@@ -221,6 +221,19 @@ class BlackboardController extends ChangeNotifier {
     _pump();
   }
 
+  /// Skips every buffered event up to [sequence] without rendering it.
+  ///
+  /// Used when speech-synchronized reveals are cancelled (student barge-in /
+  /// response cancelled): the held events belong to speech the student will
+  /// never hear, so they are dropped, while already-committed board content
+  /// is untouched. The queue watermark advances so later sequences stay live.
+  void skipSequencesUpTo(int sequence) {
+    if (_disposed || sequence <= 0) return;
+    if (_queue.discardUpTo(sequence)) {
+      _pump();
+    }
+  }
+
   /// A foreign-session event is a reducer no-op. Filtering it before the queue
   /// keeps `queue.appliedSequence` in lockstep with the document: otherwise a
   /// valid event sharing its sequence would be rejected forever.

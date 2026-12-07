@@ -7,6 +7,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 
 import 'ai_pcm_player.dart';
+import 'playback_clock.dart';
 
 /// Playback lifecycle for incoming AI (tutor) audio.
 enum AiPlaybackState {
@@ -17,6 +18,16 @@ enum AiPlaybackState {
   interrupted,
   completed,
   error,
+}
+
+/// One merged slice handed to the native player, with the exact sample
+/// count attributed to each response (a slice can span a response tail and
+/// the next response's head while the previous turn is still draining).
+class _MergedFeed {
+  const _MergedFeed({required this.samples, required this.byResponse});
+
+  final Int16List samples;
+  final Map<String, int> byResponse;
 }
 
 class _AudioChunk {
@@ -54,6 +65,39 @@ class AiAudioPlaybackController extends ChangeNotifier {
   final int prebufferMs;
 
   final AiPcmPlayer _player = AiPcmPlayer();
+
+  /// Actual-playback progress (fed samples + native remaining reports +
+  /// wall-clock extrapolation). Pure observer: it never gates feeding.
+  final Stopwatch _clockStopwatch = Stopwatch()..start();
+  late final PlaybackClock _playbackClock =
+      PlaybackClock(nowMicros: () => _clockStopwatch.elapsedMicroseconds);
+
+  /// Optional sink for playback-progress snapshots (board synchronization).
+  /// Invoked on feed callbacks, feeds, and playback state changes. Never
+  /// invoked after dispose.
+  void Function(PlaybackSnapshot snapshot)? onPlaybackProgress;
+
+  /// Current actual-playback snapshot for the active tutor response.
+  PlaybackSnapshot playbackSnapshot() => _playbackClock.snapshotFor(
+        _activeResponseId,
+        isPaused: _userPaused || _state == AiPlaybackState.paused,
+      );
+
+  void _emitPlaybackProgress() {
+    final callback = onPlaybackProgress;
+    if (callback == null || _disposed) return;
+    callback(playbackSnapshot());
+  }
+
+  void _syncClockAdvancing() {
+    _playbackClock.setAdvancing(
+      _playbackEnabled &&
+          !_userPaused &&
+          _feedingStartedForResponse &&
+          (_state == AiPlaybackState.playing ||
+              _state == AiPlaybackState.buffering),
+    );
+  }
 
   AiPlaybackState _state = AiPlaybackState.idle;
   AiPlaybackState get state => _state;
@@ -156,6 +200,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
         feedThresholdFrames: thresholdFrames,
       );
       _setup = true;
+      _playbackClock.setSampleRate(_sampleRate);
       _lastError = null;
     } catch (e) {
       _setup = false;
@@ -200,6 +245,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
         debugPrint(
             '[AiAudioPlayback] new response $responseId (previous=$_activeResponseId)');
         _activeResponseId = responseId;
+        _playbackClock.noteActiveResponse(responseId);
         _lastEnqueuedSequence = -1;
         _chunksPlayed = 0;
         _responseDone = false;
@@ -244,6 +290,10 @@ class AiAudioPlaybackController extends ChangeNotifier {
         responseId: responseId ?? _activeResponseId,
         sequence: seq,
       ));
+      _playbackClock.noteEnqueued(
+        responseId ?? _activeResponseId,
+        samples.length,
+      );
 
       // Tutor audio auto-plays, but never overrides an explicit pause().
       _playbackEnabled = !_userPaused;
@@ -270,6 +320,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
       return; // stale done for an older response
     }
     _responseDone = true;
+    _playbackClock.markDone(responseId ?? _activeResponseId);
+    _emitPlaybackProgress();
     if (_playbackEnabled &&
         _queue.isEmpty &&
         _nativeDrained &&
@@ -288,6 +340,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _userPaused = true;
     _playbackEnabled = false;
     _playbackLevel = 0.0;
+    _playbackClock.setAdvancing(false);
     if (_queue.isNotEmpty ||
         _state == AiPlaybackState.playing ||
         _state == AiPlaybackState.buffering) {
@@ -295,6 +348,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     } else {
       _setState(AiPlaybackState.paused);
     }
+    _emitPlaybackProgress();
   }
 
   /// Resumes playback, enabling feed for buffered and future incoming audio.
@@ -312,6 +366,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     // boundary. Keep the current playback state stable across gaps so the UI
     // does not emit a start/drain pair for every incoming chunk. Completion is
     // decided only by audio.done plus native buffer drainage.
+    _syncClockAdvancing();
+    _emitPlaybackProgress();
   }
 
   /// Stops playback for the current (interrupted) response and clears only its
@@ -348,6 +404,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
 
     _activeResponseId = _queue.isNotEmpty ? _queue.last.responseId : null;
+    _playbackClock.interruptResponse(staleId);
+    _playbackClock.noteActiveResponse(_activeResponseId);
     _playbackLevel = 0.0;
     try {
       await _player.stop();
@@ -373,6 +431,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _lastSequenceByResponse.clear();
     _queue.clear();
     _activeResponseId = null;
+    _playbackClock.reset();
     _playbackLevel = 0.0;
     try {
       await _player.stop();
@@ -392,6 +451,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
   void _onFeedCallback(int remainingFrames) {
     if (_disposed) return;
+    _playbackClock.noteRemainingFrames(remainingFrames);
+    _emitPlaybackProgress();
     _lastRemainingFrames = remainingFrames;
     // remainingFrames == 0 means native buffer drained.
     if (remainingFrames == 0) {
@@ -458,11 +519,14 @@ class AiAudioPlaybackController extends ChangeNotifier {
     try {
       // Feed one threshold-sized slice; further slices are pumped by the
       // native feed callback as the buffer drains.
-      final merged = _takeMergedChunks(maxSamples: _feedThresholdFrames);
-      if (merged == null || merged.isEmpty) return;
+      final mergedFeed = _takeMergedChunks(maxSamples: _feedThresholdFrames);
+      if (mergedFeed == null || mergedFeed.samples.isEmpty) return;
+      final merged = mergedFeed.samples;
       _feedingStartedForResponse = true;
       await _player.feed(merged);
       if (_disposed) return;
+      _playbackClock.noteFed(mergedFeed.byResponse);
+      _emitPlaybackProgress();
       _nativeDrained = false;
       _lastRemainingFrames += merged.length;
       // Lip-sync source: level of audio just handed to the player.
@@ -485,7 +549,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
-  Int16List? _takeMergedChunks({required int maxSamples}) {
+  _MergedFeed? _takeMergedChunks({required int maxSamples}) {
     if (_queue.isEmpty) return null;
     var total = 0;
     final taken = <_AudioChunk>[];
@@ -499,14 +563,23 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
     if (taken.isEmpty) return null;
     _activeResponseId ??= taken.first.responseId;
-    if (taken.length == 1) return taken.first.samples;
+    final byResponse = <String, int>{};
+    for (final c in taken) {
+      final rid = c.responseId ?? _activeResponseId ?? '';
+      if (rid.isNotEmpty) {
+        byResponse[rid] = (byResponse[rid] ?? 0) + c.samples.length;
+      }
+    }
+    if (taken.length == 1) {
+      return _MergedFeed(samples: taken.first.samples, byResponse: byResponse);
+    }
     final out = Int16List(total);
     var offset = 0;
     for (final c in taken) {
       out.setRange(offset, offset + c.samples.length, c.samples);
       offset += c.samples.length;
     }
-    return out;
+    return _MergedFeed(samples: out, byResponse: byResponse);
   }
 
   /// Playback-only completion: the model turn is already finished
@@ -521,6 +594,17 @@ class AiAudioPlaybackController extends ChangeNotifier {
         'chunks=$_chunksPlayed',
       );
       _playbackEnabled = true; // ready for next tutor response
+      final completingResponseId = _activeResponseId;
+      _playbackClock.markDone(completingResponseId);
+      _playbackClock.noteRemainingFrames(0);
+      if (completingResponseId != null) {
+        onPlaybackProgress?.call(
+          _playbackClock.snapshotFor(
+            completingResponseId,
+            isPaused: _userPaused,
+          ),
+        );
+      }
       _activeResponseId = null;
       _responseDone = false;
       _chunksPlayed = 0;
@@ -539,6 +623,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
   void _setState(AiPlaybackState next) {
     if (_disposed || _state == next) return;
     _state = next;
+    _syncClockAdvancing();
+    _emitPlaybackProgress();
     notifyListeners();
   }
 
@@ -580,6 +666,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    onPlaybackProgress = null;
     _playbackEnabled = false;
     _queue.clear();
     if (_setup) {

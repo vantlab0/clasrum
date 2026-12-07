@@ -1018,6 +1018,9 @@ class BoardEvent {
     this.source,
     this.groupId,
     this.parentId,
+    this.syncResponseId,
+    this.syncAnchorPhrase,
+    this.syncMode,
     BoardEventType? kind,
     BoardPayload? parsedPayload,
     List<String> warnings = const <String>[],
@@ -1060,6 +1063,11 @@ class BoardEvent {
           json['groupId'] ?? rawPayload['group_id'] ?? rawPayload['groupId']),
       parentId: _str(json['parent_id'] ??
           json['parentId'] ?? rawPayload['parent_id'] ?? rawPayload['parentId']),
+      // Speech-sync metadata (live envelope `sync`, or payload `_sync`/`sync`
+      // on forward-compatible senders). Absent on replay/snapshot events.
+      syncResponseId: _syncField(json, rawPayload, 'response_id'),
+      syncAnchorPhrase: _syncField(json, rawPayload, 'anchor_phrase'),
+      syncMode: _syncField(json, rawPayload, 'synchronization_mode'),
       kind: kind,
       parsedPayload: _parsePayload(kind, payload),
       warnings: warnings,
@@ -1084,6 +1092,17 @@ class BoardEvent {
   /// intentional and must not be treated as unrelated collisions.
   final String? groupId;
   final String? parentId;
+
+  /// Speech-synchronized reveal metadata (phrase-level): the Qwen response
+  /// that owns this event, the spoken phrase it belongs to, and the
+  /// synchronization mode. Null on replay/snapshot/system events, which
+  /// reveal immediately.
+  final String? syncResponseId;
+  final String? syncAnchorPhrase;
+  final String? syncMode;
+
+  bool get hasSyncMetadata =>
+      syncResponseId != null && syncResponseId!.isNotEmpty;
 
   /// Parsed enum form of [type].
   final BoardEventType kind;
@@ -1194,6 +1213,14 @@ class BoardEvent {
         'depends_on': dependsOn,
         if (source != null) 'source': source,
         'animate': animate,
+        if (hasSyncMetadata)
+          'sync': <String, dynamic>{
+            'response_id': syncResponseId,
+            if (syncAnchorPhrase != null) 'anchor_phrase': syncAnchorPhrase,
+            if (syncMode != null) 'synchronization_mode': syncMode,
+            'event_id': eventId,
+            'event_sequence': sequence,
+          },
       };
 
   @override
@@ -1281,6 +1308,20 @@ int _headingLevelValue(Object? raw, {int fallback = 2}) {
     }
   }
   return (asDouble(raw)?.round() ?? fallback).clamp(2, 6);
+}
+
+/// Reads one speech-sync field from the envelope `sync` map, falling back to
+/// a payload-carried `_sync`/`sync` map (forward-compatible senders).
+String? _syncField(
+  Map<String, dynamic> json,
+  Map<String, dynamic> rawPayload,
+  String key,
+) {
+  final envelopeSync = _map(json['sync']);
+  final direct = _str(envelopeSync?[key]);
+  if (direct != null) return direct;
+  final payloadSync = _map(rawPayload['_sync']) ?? _map(rawPayload['sync']);
+  return _str(payloadSync?[key]);
 }
 
 Map<String, dynamic>? _map(Object? value) {

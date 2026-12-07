@@ -1,0 +1,285 @@
+"""Hub-level speech/board synchronization: sync tagging + board.sync manifest.
+
+End-to-end over the real registry and board service with scripted Qwen
+events: board events arrive while audio is still gated (the premature-dump
+bug), and the hub must (a) tag each board event with its response + spoken
+anchor and (b) emit a board.sync manifest whose reveal samples increase
+with the spoken anchors, before the first audio delta is released.
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+from typing import Any
+
+import pytest
+
+from app.board.service import BoardService
+from app.db.models import Lesson, User
+from app.db.session import session_scope
+from app.realtime.hub import (
+    MSG_AUDIO_DELTA,
+    MSG_AUDIO_TRUNCATED,
+    MSG_BOARD_EVENT,
+    MSG_BOARD_SYNC,
+    LessonRealtimeHub,
+    LessonSocket,
+)
+
+# 1200 samples per delta; 20 deltas == 48000 samples == 2s at 24 kHz.
+DELTA_B64 = base64.b64encode(b"\x01\x00" * 1200).decode()
+DELTA_COUNT = 20
+TOTAL_SAMPLES = 1200 * DELTA_COUNT
+
+TRANSCRIPT = (
+    "Today we study photosynthesis. Photosynthesis is the process by which "
+    "green plants manufacture their food using sunlight."
+)
+# word indices: photosynthesis(3) study photosynthesis -> 2, using sunlight -> second last
+
+
+class FakeWs:
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        self.sent.append(payload)
+
+    async def close(self, code: int = 1000) -> None:
+        return None
+
+    def of_type(self, msg_type: str) -> list[dict[str, Any]]:
+        return [m for m in self.sent if m.get("type") == msg_type]
+
+
+class ScriptedQwen:
+    def __init__(self) -> None:
+        self.function_outputs: list[tuple[str, str]] = []
+        self.prompt_texts: list[str] = []
+        self._queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def connect(self, instructions: str, tools: list[dict]) -> None:
+        return None
+
+    async def append_audio(self, payload_b64: str) -> None:
+        return None
+
+    async def append_image(self, payload_b64: str) -> None:
+        return None
+
+    async def commit_audio(self) -> None:
+        return None
+
+    async def clear_audio(self) -> None:
+        return None
+
+    async def create_response(self) -> None:
+        return None
+
+    async def cancel_response(self) -> None:
+        return None
+
+    async def update_turn_detection(self, turn_detection: Any) -> None:
+        return None
+
+    async def function_call_output(self, call_id: str, output: str, *, continue_response: bool = False) -> None:
+        self.function_outputs.append((call_id, output))
+
+    async def prompt_text(self, text: str) -> None:
+        self.prompt_texts.append(text)
+
+    async def iterate(self):
+        while True:
+            item = await self._queue.get()
+            if item is None:
+                return
+            yield item
+
+    async def aclose(self) -> None:
+        await self._queue.put(None)
+
+    def push(self, event: dict) -> None:
+        self._queue.put_nowait(event)
+
+
+async def _setup() -> tuple[LessonRealtimeHub, LessonSocket, FakeWs, ScriptedQwen, str]:
+    async with session_scope() as db:
+        user = await db.get(User, "student-1")
+        if user is None:
+            user = User(
+                id="student-1",
+                email="student-1@example.com",
+                password_hash="x",
+                display_name="Student 1",
+            )
+            db.add(user)
+            await db.flush()
+        lesson = Lesson(
+            student_id=user.id,
+            topic="Photosynthesis",
+            subject="Biology",
+            learning_level="beginner",
+            duration_minutes=20,
+            status="live",
+        )
+        db.add(lesson)
+        await db.flush()
+        lesson_id = lesson.id
+
+    hub = LessonRealtimeHub()
+    hub.set_board_service(BoardService())
+    ws = FakeWs()
+    qwen = ScriptedQwen()
+    socket = LessonSocket(
+        websocket=ws,
+        lesson_id=lesson_id,
+        student_id="student-1",
+        lease_id="lease-1",
+        qwen=qwen,
+        startup_has_board_event=True,
+        startup_has_visual_event=True,
+    )
+    async with hub._lock:
+        hub._sockets[lesson_id] = socket
+        hub._all.setdefault(lesson_id, set()).add(socket)
+    return hub, socket, ws, qwen, lesson_id
+
+
+def _tool_call(call_id: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "type": "response.function_call_arguments.done",
+        "response_id": "r1",
+        "call_id": call_id,
+        "name": "write_on_board",
+        "arguments": json.dumps(arguments),
+    }
+
+
+async def _push_audio(qwen: ScriptedQwen) -> None:
+    for seq in range(DELTA_COUNT):
+        qwen.push(
+            {
+                "type": "response.audio.delta",
+                "response_id": "r1",
+                "delta": DELTA_B64,
+                "sequence": seq,
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_board_events_tagged_and_manifest_precedes_audio() -> None:
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    await _push_audio(qwen)
+    qwen.push(_tool_call("c1", {"text": "Photosynthesis", "style": "h2", "anchor_phrase": "study photosynthesis"}))
+    qwen.push(
+        _tool_call(
+            "c2",
+            {
+                "text": "Photosynthesis is the process by which green plants manufacture food using sunlight.",
+                "style": "definition",
+                "anchor_phrase": "using sunlight",
+            },
+        )
+    )
+    qwen.push(
+        {
+            "type": "response.audio_transcript.done",
+            "response_id": "r1",
+            "speaker": "tutor",
+            "transcript": TRANSCRIPT,
+        }
+    )
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+
+    # Wait for the gated audio flush, then end the stream.
+    for _ in range(300):
+        if ws.of_type(MSG_AUDIO_DELTA):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    # Board events are published promptly (persistence path unchanged) but
+    # now carry the owning response + spoken anchor.
+    board_events = ws.of_type(MSG_BOARD_EVENT)
+    assert len(board_events) == 2
+    syncs = [msg["event"]["sync"] for msg in board_events]
+    assert [s["response_id"] for s in syncs] == ["r1", "r1"]
+    assert [s["anchor_phrase"] for s in syncs] == ["study photosynthesis", "using sunlight"]
+    assert all(s["synchronization_mode"] == "phrase_anchor" for s in syncs)
+
+    # Manifest: totals + increasing reveal samples matching anchor order.
+    manifests = ws.of_type(MSG_BOARD_SYNC)
+    assert len(manifests) == 1
+    manifest = manifests[0]
+    assert manifest["response_id"] == "r1"
+    assert manifest["total_samples"] == TOTAL_SAMPLES
+    entries = manifest["events"]
+    assert len(entries) == 2
+    words = TRANSCRIPT.lower().replace(".", " ").split()
+    assert entries[0]["anchor_word_index"] == 2
+    assert entries[1]["anchor_word_index"] == len(words) - 2
+    assert entries[0]["reveal_sample"] < entries[1]["reveal_sample"]
+    assert all(0 <= e["reveal_sample"] <= TOTAL_SAMPLES for e in entries)
+
+    # Manifest precedes the first released audio delta.
+    first_audio = ws.of_type(MSG_AUDIO_DELTA)[0]
+    assert ws.sent.index(manifest) < ws.sent.index(first_audio)
+    assert len(ws.of_type(MSG_AUDIO_DELTA)) == DELTA_COUNT
+
+
+@pytest.mark.asyncio
+async def test_missing_transcript_manifest_uses_sequential_fallback() -> None:
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    await _push_audio(qwen)
+    qwen.push(_tool_call("c1", {"text": "Gravity", "style": "h2"}))
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+
+    for _ in range(300):
+        if ws.of_type(MSG_AUDIO_DELTA):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    manifests = ws.of_type(MSG_BOARD_SYNC)
+    assert len(manifests) == 1
+    entries = manifests[0]["events"]
+    assert len(entries) == 1
+    assert entries[0]["synchronization_mode"] == "sequential_fallback"
+    assert entries[0]["anchor_word_index"] is None
+    assert 0 <= entries[0]["reveal_sample"] <= TOTAL_SAMPLES
+
+
+@pytest.mark.asyncio
+async def test_cancelled_response_sends_truncated_and_no_audio() -> None:
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    await _push_audio(qwen)
+    qwen.push(_tool_call("c1", {"text": "Photosynthesis", "style": "h2"}))
+    qwen.push({"type": "response.cancelled", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "cancelled"}})
+
+    for _ in range(300):
+        if ws.of_type(MSG_AUDIO_TRUNCATED):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    assert ws.of_type(MSG_AUDIO_TRUNCATED)
+    assert ws.of_type(MSG_AUDIO_DELTA) == []
+    # No manifest for a cancelled response: nothing was ever released.
+    assert ws.of_type(MSG_BOARD_SYNC) == []

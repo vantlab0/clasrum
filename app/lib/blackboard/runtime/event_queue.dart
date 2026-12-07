@@ -244,6 +244,35 @@ class BoardEventQueue {
     _syncGapState();
   }
 
+  /// Discards every buffered event with `sequence <= [sequence]` and
+  /// advances the applied watermark past them. Used by the speech-sync
+  /// reveal coordinator when a response is cancelled: its held events must
+  /// never render, but the strict sequence stream must still advance or
+  /// every later event would gap forever. Discarded ids are remembered as
+  /// applied so `depends_on` checks stay satisfied. Returns true on change.
+  bool discardUpTo(int sequence) {
+    if (sequence <= 0) return false;
+    var changed = false;
+    final doomed = _buffered.keys.where((s) => s <= sequence).toList();
+    for (final s in doomed) {
+      final dropped = _buffered.remove(s);
+      _dependencyHeldSince.remove(s);
+      _dependencyHeldNotified.remove(s);
+      if (dropped != null) {
+        _rememberApplied(dropped.eventId);
+        changed = true;
+      }
+    }
+    if (sequence > _appliedSequence) {
+      _appliedSequence = sequence;
+      changed = true;
+      _dependencyHeldSince
+          .removeWhere((heldSequence, _) => heldSequence <= sequence);
+    }
+    if (changed) _syncGapState();
+    return changed;
+  }
+
   /// Clears buffered events (does not change the applied sequence).
   void clearPending() {
     _buffered.clear();

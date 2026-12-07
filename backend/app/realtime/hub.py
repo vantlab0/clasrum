@@ -70,6 +70,15 @@ from app.graph.state import (
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.lessons.transcripts import append_transcript_entry
+from app.realtime.board_sync import (
+    MODE_PHRASE_ANCHOR,
+    MODE_SEQUENTIAL_FALLBACK,
+    ResponseBoardSync,
+    ResponseBoardSyncRegistry,
+    current_response_id as _sync_response_id_var,
+    derive_anchor_phrase,
+    pcm16_samples_from_b64,
+)
 from app.realtime.qwen_adapter import build_turn_detection
 from app.realtime.transcript_triggers import TranscriptTriggerSystem
 
@@ -102,7 +111,9 @@ AUTO_CONTINUE_INSTRUCTION = (
     "or repeat the student's name as if they had just spoken. Do not restart, "
     "re-summarise, or comment on your own previous turn. Go straight to the next "
     "small teaching step: write the content with the board tool first when needed, "
-    "then explain it aloud in short, natural speech. Pause with wait_for_student "
+    "then explain it aloud in short, natural speech, saying the key term as you "
+    "teach it (the board reveals in sync with your spoken words, so keep speaking "
+    "naturally and never wait in silence for the board). Pause with wait_for_student "
     "only when you genuinely need the student's answer."
 )
 
@@ -168,6 +179,7 @@ BOARD_TOOL_NAMES = frozenset({
 # WS message types (docs/CONTRACTS.md §6).
 MSG_SESSION_READY = "session.ready"
 MSG_BOARD_EVENT = "board.event"
+MSG_BOARD_SYNC = "board.sync"
 MSG_DRAWING_LIFECYCLE = "drawing.lifecycle"
 MSG_BOARD_EVENTS = "board.events"
 MSG_BOARD_SNAPSHOT = "board.snapshot"
@@ -499,6 +511,9 @@ class LessonSocket:
     last_viewport_cleared_sequence: int = -1
     last_manual_clear_sequence: int = -1
     viewport_clear_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Per-response speech/board synchronization trackers (phrase anchors,
+    # transcript accumulation, response audio sample totals). Bounded.
+    board_syncs: ResponseBoardSyncRegistry = field(default_factory=ResponseBoardSyncRegistry)
 
 
 class LessonRealtimeHub:
@@ -564,6 +579,69 @@ class LessonRealtimeHub:
 
     # -- BoardEventPublisher / LessonStatePublisher ----------------------
 
+    def _board_sync_tracker(
+        self, socket: LessonSocket, response_id: str | None
+    ) -> ResponseBoardSync | None:
+        return socket.board_syncs.get_or_create(response_id or "")
+
+    def _register_board_sync_event(
+        self, socket: LessonSocket, event: dict[str, Any]
+    ) -> ResponseBoardSync | None:
+        """Tag a live board envelope with speech-sync metadata and register it.
+
+        The registry already tags realtime tool events with response_id +
+        anchor; events from other paths (intent handler, background visuals,
+        system erases) get the socket's active response and a derived anchor
+        here. Registration is deduped by event_id. Returns the tracker when
+        the event belongs to a tracked response.
+        """
+        if event.get("transient") is True:
+            return None
+        sync = dict(event.get("sync") or {})
+        response_id = str(
+            sync.get("response_id") or socket.active_response_id or ""
+        )
+        if not response_id:
+            return None
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        anchor = sync.get("anchor_phrase") or derive_anchor_phrase(
+            str(event.get("type") or ""), payload
+        )
+        sync["response_id"] = response_id
+        sync["anchor_phrase"] = anchor
+        sync["event_id"] = event.get("event_id")
+        sync["event_sequence"] = event.get("sequence")
+        sync.setdefault(
+            "synchronization_mode",
+            MODE_PHRASE_ANCHOR if anchor else MODE_SEQUENTIAL_FALLBACK,
+        )
+        event["sync"] = sync
+        tracker = self._board_sync_tracker(socket, response_id)
+        if tracker is not None:
+            tracker.register_event(
+                {
+                    "event_id": event.get("event_id"),
+                    "sequence": event.get("sequence"),
+                    "type": event.get("type"),
+                    "anchor_phrase": anchor,
+                }
+            )
+        return tracker
+
+    async def _send_board_sync_manifest(
+        self,
+        socket: LessonSocket,
+        tracker: ResponseBoardSync,
+        *,
+        records: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Send one ``board.sync`` manifest (best-effort; never blocks audio)."""
+        try:
+            manifest = tracker.build_manifest(records)
+            await socket.websocket.send_json({MSG_TYPE: MSG_BOARD_SYNC, **manifest})
+        except Exception:  # pragma: no cover - transport teardown
+            logger.debug("board.sync send failed lesson=%s", socket.lesson_id, exc_info=True)
+
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         """Publish a committed board event to the live socket (best-effort)."""
         socket = await self._active_socket(lesson_id)
@@ -587,9 +665,26 @@ class LessonRealtimeHub:
                     {MSG_TYPE: MSG_DRAWING_LIFECYCLE, "event": event}
                 )
                 return
+            event = dict(event)
+            tracker = self._register_board_sync_event(socket, event)
             await socket.websocket.send_json(
                 {MSG_TYPE: MSG_BOARD_EVENT, "event": event}
             )
+            if tracker is not None and tracker.flushed:
+                # Late completion for an already-released response (e.g. a
+                # background illustration): send a single-event manifest so
+                # the client can place it without waiting for playback.
+                await self._send_board_sync_manifest(
+                    socket,
+                    tracker,
+                    records=[
+                        {
+                            "event_id": event.get("event_id"),
+                            "sequence": event.get("sequence"),
+                            "anchor_phrase": (event.get("sync") or {}).get("anchor_phrase"),
+                        }
+                    ],
+                )
             socket.last_board_event_at = time.monotonic()
             socket.startup_has_board_event = True
             socket.startup_phase = LessonStartupPhase.BOARD_EVENT_PERSISTED
@@ -2696,6 +2791,16 @@ class LessonRealtimeHub:
                         )
                         await self._persist_transcript(lesson_id, entry)
                         await socket.websocket.send_json({MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
+                        if str(entry.get("speaker")) == "tutor" and response_id:
+                            sync_tracker = self._board_sync_tracker(socket, response_id)
+                            if sync_tracker is not None:
+                                if etype in {
+                                    "response.audio_transcript.done",
+                                    "response.output_audio_transcript.done",
+                                }:
+                                    sync_tracker.set_transcript_done(str(entry.get("text") or ""))
+                                else:
+                                    sync_tracker.add_transcript_delta(str(entry.get("text") or ""))
                         if self._trigger_system is not None:
                             try:
                                 is_final = etype in {
@@ -3283,7 +3388,31 @@ class LessonRealtimeHub:
         event: dict[str, Any],
         response_id: str | None = None,
     ) -> dict[str, Any] | None:
-        """Execute a Qwen tool call via the registry and return the result."""
+        """Execute a Qwen tool call via the registry and return the result.
+
+        Publishes the owning response id in the sync contextvar so board
+        events produced by this call (including nested intent-handler calls
+        and background visual tasks created from this call) are tagged for
+        speech-synchronized reveal on the client.
+        """
+        resolved_response_id = str(
+            response_id or event.get("response_id") or socket.active_response_id or ""
+        )
+        token = _sync_response_id_var.set(resolved_response_id or None)
+        try:
+            return await self._execute_qwen_tool_call_inner(
+                socket, lesson_id, event, response_id=response_id
+            )
+        finally:
+            _sync_response_id_var.reset(token)
+
+    async def _execute_qwen_tool_call_inner(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        event: dict[str, Any],
+        response_id: str | None = None,
+    ) -> dict[str, Any] | None:
         import time as _time
 
         from app.board.registry import ToolRegistry
@@ -4197,6 +4326,10 @@ class LessonRealtimeHub:
         }
         gate.had_audio = True
         gate.buffer.append((order_sequence, len(gate.buffer), payload))
+        # Count response audio samples for phrase->sample reveal estimates.
+        tracker = self._board_sync_tracker(socket, response_id)
+        if tracker is not None:
+            tracker.add_audio_samples(pcm16_samples_from_b64(event.get("delta", "")))
         self._schedule_audio_grace(socket, gate)
 
     async def _flush_audio_buffer(
@@ -4210,6 +4343,15 @@ class LessonRealtimeHub:
         if gate.grace_task is not None:
             gate.grace_task.cancel()
             gate.grace_task = None
+        # Speech-sync manifest first: the client holds board events until
+        # actual playback reaches their anchor, so it needs each event's
+        # estimated reveal sample before audio starts. Sent only when this
+        # response produced board events; audio is never delayed by it
+        # beyond this one best-effort frame.
+        tracker = socket.board_syncs.get(gate.response_id)
+        if tracker is not None and tracker.events:
+            await self._send_board_sync_manifest(socket, tracker)
+            tracker.flushed = True
         if gate.buffer:
             entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
             gate.buffer.clear()
@@ -4304,6 +4446,9 @@ class LessonRealtimeHub:
                     )
                 except Exception:  # pragma: no cover - teardown
                     logger.debug("audio.truncated send failed lesson=%s", socket.lesson_id, exc_info=True)
+            # Client drops this response's pending synchronized reveals on
+            # audio.truncated; backend tracking for it is finished.
+            socket.board_syncs.discard(gate.response_id)
 
     async def _abandon_tool_task(
         self, socket: LessonSocket, key: str, *, reason: str
@@ -5553,6 +5698,15 @@ class LessonRealtimeHub:
             "text": text,
             "started_at": now.isoformat(),
             "ended_at": now.isoformat(),
+            # Correlation for client-side speech/board synchronization:
+            # which response spoke this, and whether it is the final text.
+            "response_id": event.get("response_id"),
+            "is_final": etype
+            in {
+                "conversation.item.input_audio_transcription.completed",
+                "response.audio_transcript.done",
+                "response.output_audio_transcript.done",
+            },
         }
 
     async def _persist_transcript(self, lesson_id: str, entry: dict[str, Any]) -> None:
@@ -5860,6 +6014,9 @@ def _transcript_entry_from_qwen(event: dict[str, Any]) -> dict[str, Any] | None:
         "speaker": speaker,
         "text": text,
         "started_at": datetime.now(timezone.utc).isoformat(),
+        "response_id": event.get("response_id"),
+        "is_final": etype
+        in {"response.audio_transcript.done", "response.output_audio_transcript.done"},
     }
 
 

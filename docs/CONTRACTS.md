@@ -338,6 +338,7 @@ Server→client (JSON text frames unless noted):
 | `board.event` | `{event: BoardEvent}` |
 | `board.events` | `{events: [BoardEvent], from_sequence, to_sequence}` (replay/backfill) |
 | `board.snapshot` | `{board: BoardSnapshotEnvelope}` (periodic compaction / on request) |
+| `board.sync` | `{response_id, total_words, total_samples, events:[{event_id, sequence, anchor_phrase, anchor_word_index, reveal_sample, synchronization_mode}]}` speech-sync manifest sent just before a response's gated audio is released (and singly for late completions) |
 | `audio.delta` | `{data: "<base64 pcm16>", sample_rate: 24000, sequence}` tutor speech chunk |
 | `audio.done` | `{response_id}` end of a tutor utterance |
 | `audio.truncated` | `{response_id, played_ms}` echo of interruption truncation |
@@ -427,6 +428,33 @@ optional learning-context description; none of these create a text turn.
   backend→client instruction with the client-measured `played_ms`, not a Qwen
   call.
 * The API key never leaves the backend.
+
+### Speech-synchronized board reveal (phrase-level)
+
+Board events are published to the client as soon as their tool call commits,
+but visibility is synchronized with speech on the client:
+
+* Live `board.event` envelopes may carry `sync: {response_id, anchor_phrase,
+  synchronization_mode, event_id, event_sequence}` (transient — never
+  persisted in the event payload; replay/snapshot events have no `sync` and
+  reveal immediately). `anchor_phrase` is the exact short phrase the tutor
+  says as the content is taught (model-supplied via the optional
+  `anchor_phrase` tool argument, else derived server-side from the term /
+  heading / opening words).
+* At audio release the hub sends `board.sync` resolving each anchor against
+  the completed response transcript: `reveal_sample ≈ anchor_word_index /
+  total_words × total_samples` (`synchronization_mode: "phrase_anchor"`), or
+  a proportional sequential position when no anchor resolves
+  (`"sequential_fallback"`). Qwen exposes transcript deltas/done and
+  sequenced audio but **no word-level timestamps** — this is phrase-level
+  alignment under a uniform-speaking-rate assumption, not provider timing.
+* The client holds synced events until its actual played-sample count
+  (native remaining-frames reports + playback clock, never network arrival)
+  reaches `reveal_sample`, releasing strictly in board-sequence order.
+  Interruption/cancel (`audio.truncated`, local barge-in) drops the held
+  events of that response and skips their sequences; already-revealed
+  content is preserved. `transcript.entry` entries carry `response_id` and
+  `is_final` for client-side fallback resolution.
 
 Reliability:
 * `audio.delta.sequence` is the Qwen audio chunk order; client may drop late

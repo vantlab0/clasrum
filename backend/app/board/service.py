@@ -296,6 +296,11 @@ class BoardEventRecord:
     depends_on: list[str] = field(default_factory=list)
     source: str = BoardEventSource.QWEN_TOOL
     animate: bool = True
+    #: Transient speech-sync metadata (response_id / anchor_phrase / mode).
+    #: Deliberately NOT persisted in the payload: replayed/snapshotted events
+    #: are history and must reveal immediately, so sync only rides the live
+    #: publish envelope (CONTRACTS §6 board.sync manifest carries offsets).
+    sync: dict[str, Any] | None = None
 
     @classmethod
     def from_row(cls, row: LessonBoardEvent) -> "BoardEventRecord":
@@ -326,6 +331,7 @@ class BoardEventRecord:
             "depends_on": list(self.depends_on),
             "source": self.source,
             "animate": self.animate,
+            **({"sync": dict(self.sync)} if self.sync else {}),
         }
 
     def to_tool_result(self) -> dict[str, Any]:
@@ -867,6 +873,7 @@ class BoardService:
         animate: bool = True,
         event_id: str | None = None,
         allowed_element_types: tuple[str, ...] | frozenset[str] | None = None,
+        sync: dict[str, Any] | None = None,
     ) -> BoardEventRecord:
         """Validate, persist and publish exactly one board event.
 
@@ -921,6 +928,27 @@ class BoardService:
                     await db.refresh(row)
                 await db.commit()
                 record = BoardEventRecord.from_row(row)
+                if sync:
+                    # Live-envelope-only speech-sync metadata; event identity
+                    # is known only after sequence allocation, so fill it in
+                    # here for the publish path (never persisted).
+                    enriched_sync = dict(sync)
+                    enriched_sync.setdefault("event_id", record.event_id)
+                    enriched_sync.setdefault("event_sequence", record.sequence)
+                    record = BoardEventRecord(
+                        event_id=record.event_id,
+                        session_id=record.session_id,
+                        sequence=record.sequence,
+                        type=record.type,
+                        element_id=record.element_id,
+                        payload=record.payload,
+                        created_at=record.created_at,
+                        board_revision=record.board_revision,
+                        depends_on=record.depends_on,
+                        source=record.source,
+                        animate=record.animate,
+                        sync=enriched_sync,
+                    )
                 logger.info(
                     "board event persisted lesson=%s seq=%s type=%s event_id=%s element_id=%s source=%s",
                     lesson_id,

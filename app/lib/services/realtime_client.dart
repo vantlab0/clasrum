@@ -18,6 +18,7 @@ enum RealtimeMessageType {
   boardEvent,
   boardEvents,
   boardSnapshot,
+  boardSync,
   drawingLifecycle,
   audioDelta,
   audioDone,
@@ -55,6 +56,15 @@ class RealtimeMessage {
       : null;
   List<dynamic>? get boardEvents => payload['events'] is List
       ? List<dynamic>.from(payload['events'] as List)
+      : null;
+
+  /// Speech-sync manifest fields (`board.sync`): per-event reveal samples
+  /// estimated by the backend from anchor phrases + response totals.
+  int? get syncTotalSamples => payload['total_samples'] is num
+      ? (payload['total_samples'] as num).toInt()
+      : null;
+  int? get syncTotalWords => payload['total_words'] is num
+      ? (payload['total_words'] as num).toInt()
       : null;
   String? get audioData => payload['data'] as String?;
 
@@ -701,6 +711,8 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.boardEvents;
       case 'board.snapshot':
         return RealtimeMessageType.boardSnapshot;
+      case 'board.sync':
+        return RealtimeMessageType.boardSync;
       case 'drawing.lifecycle':
         return RealtimeMessageType.drawingLifecycle;
       case 'audio.delta':

@@ -971,6 +971,15 @@ class WriteOnBoardArgs(StrictModel):
     related_concept: IdText | None = Field(
         default=None, description="Optional lesson concept identifier."
     )
+    anchor_phrase: Annotated[str, Field(min_length=1, max_length=160)] | None = Field(
+        default=None,
+        description=(
+            "The exact short phrase you are about to SAY aloud as this content "
+            "should appear (e.g. the key term or the first words of its "
+            "explanation). The board reveal is synchronized to your speech at "
+            "this phrase; omit it and the server derives an anchor from the text."
+        ),
+    )
     side_preference: Literal["auto", "left", "right"] = Field(
         default="auto",
         description="Preferred horizontal side when space allows. 'auto' lets layout decide.",
@@ -1047,6 +1056,14 @@ class IllustrateOnBoardArgs(StrictModel):
         description="Optional extra context (region_hint, focus).",
     )
     related_concept: IdText | None = Field(default=None)
+    anchor_phrase: Annotated[str, Field(min_length=1, max_length=160)] | None = Field(
+        default=None,
+        description=(
+            "The exact short phrase you are about to SAY aloud as this visual "
+            "should appear (its spoken introduction). The reveal is synchronized "
+            "to your speech at this phrase; omit it to derive one from the brief."
+        ),
+    )
     # Legacy fields accepted for backward compatibility (ignored by SVG pipeline).
     visual_type: str | None = Field(default=None, exclude=True)
     instruction: str | None = Field(default=None, exclude=True)

@@ -53,6 +53,12 @@ from app.board.service import (
     EVENT_PLOT_FUNCTION,
 )
 from app.db.constants import BoardEventSource
+from app.realtime.board_sync import (
+    MODE_PHRASE_ANCHOR,
+    MODE_SEQUENTIAL_FALLBACK,
+    current_response_id as _sync_response_id_var,
+    derive_anchor_phrase,
+)
 from app.realtime.transcript_triggers import TranscriptTriggerSystem
 
 logger = logging.getLogger(__name__)
@@ -271,6 +277,7 @@ class ToolRegistry:
         *,
         source: str = BoardEventSource.QWEN_TOOL,
         animate: bool = True,
+        response_id: str | None = None,
     ) -> str:
         """Validate + execute one tool call; always returns compact JSON."""
         try:
@@ -281,6 +288,7 @@ class ToolRegistry:
                 arguments,
                 source=source,
                 animate=animate,
+                response_id=response_id,
             )
         except BoardError as exc:
             logger.warning(
@@ -310,10 +318,12 @@ class ToolRegistry:
         *,
         source: str = BoardEventSource.QWEN_TOOL,
         animate: bool = True,
+        response_id: str | None = None,
     ) -> dict[str, Any]:
         """Same as :meth:`execute` but returns the result dict (used by tests/hub)."""
         raw = await self.execute(
-            db, lesson_id, name, arguments, source=source, animate=animate
+            db, lesson_id, name, arguments, source=source, animate=animate,
+            response_id=response_id,
         )
         return json.loads(raw)
 
@@ -326,7 +336,12 @@ class ToolRegistry:
         *,
         source: str,
         animate: bool,
+        response_id: str | None = None,
     ) -> dict[str, Any]:
+        # The hub's contextvar is the fallback owner response when callers
+        # (intent handlers, transcript triggers) do not thread one through.
+        if not response_id:
+            response_id = _sync_response_id_var.get()
         alias = {
             "board_write_on_board": "write_on_board",
         }
@@ -384,7 +399,8 @@ class ToolRegistry:
 
         if spec.kind == "board":
             return await self._execute_board(
-                db, lesson_id, spec, args, source=source, animate=animate
+                db, lesson_id, spec, args, source=source, animate=animate,
+                response_id=response_id,
             )
         return await self._execute_lesson(db, lesson_id, spec, args)
 
@@ -857,10 +873,13 @@ class ToolRegistry:
         *,
         source: str,
         animate: bool,
+        response_id: str | None = None,
     ) -> dict[str, Any]:
         event_type = spec.event_type
         assert event_type is not None  # board specs always map to an event type
         payload = args.build_payload()
+        if not response_id:
+            response_id = _sync_response_id_var.get()
         element_id = getattr(args, "element_id", None)
 
         from app.board.layout import (
@@ -947,6 +966,23 @@ class ToolRegistry:
             if event_type == EVENT_PLOT_FUNCTION:
                 payload = await self._prepare_plot_function(db, lesson_id, args, payload)
 
+            # Speech-sync tag: which spoken phrase this board content belongs
+            # to. Live-envelope only (never persisted); the hub resolves the
+            # anchor against the completed response transcript at flush time
+            # and the client reveals at actual playback position.
+            sync_meta: dict[str, Any] | None = None
+            anchor_phrase = derive_anchor_phrase(
+                event_type, payload, explicit=getattr(args, "anchor_phrase", None)
+            )
+            if response_id or anchor_phrase:
+                sync_meta = {
+                    "response_id": response_id,
+                    "anchor_phrase": anchor_phrase,
+                    "synchronization_mode": (
+                        MODE_PHRASE_ANCHOR if anchor_phrase else MODE_SEQUENTIAL_FALLBACK
+                    ),
+                }
+
             record = await self._board.append_event(
                 db,
                 lesson_id,
@@ -956,6 +992,7 @@ class ToolRegistry:
                 source=source,
                 animate=animate,
                 allowed_element_types=spec.allowed_element_types or None,
+                sync=sync_meta,
             )
         return record.to_tool_result()
 
