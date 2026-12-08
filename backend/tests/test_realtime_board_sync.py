@@ -411,6 +411,50 @@ async def test_transcript_delta_field_drives_causal_manifest() -> None:
     assert any("study photosynthesis" in str(m.get("entry", {}).get("text") or "") for m in entries_ws)
 
 
+async def test_unresolved_anchor_speaking_response_still_sends_manifest() -> None:
+    """Board must never stay blank just because the spoken words do not
+    match a derived anchor verbatim: a sequential-fallback manifest is
+    sent for every audio-bearing response and playback still gates it."""
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    qwen.push(_tool_call("c1", {"text": "d/dx(10) = 0", "style": "equation"}))
+    for seq in range(DELTA_COUNT):
+        qwen.push({"type": "response.audio.delta", "response_id": "r1", "delta": DELTA_B64, "sequence": seq})
+        if seq == 6:
+            # Tutor says the idea in different words than the board text.
+            qwen.push({
+                "type": "response.output_audio_transcript.delta",
+                "response_id": "r1",
+                "delta": "The derivative of a constant is zero. ",
+            })
+    qwen.push({
+        "type": "response.audio_transcript.done",
+        "response_id": "r1",
+        "speaker": "tutor",
+        "transcript": "The derivative of a constant is zero.",
+    })
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+
+    for _ in range(1000):
+        if ws.of_type(MSG_BOARD_SYNC):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    manifests = ws.of_type(MSG_BOARD_SYNC)
+    assert len(manifests) == 1, "audio response must always carry a board manifest"
+    entry = manifests[0]["events"][0]
+    assert entry["synchronization_mode"] == "sequential_fallback"
+    assert entry["confidence"] == "low"
+    assert entry["anchor_word_index"] is None
+    assert 0 <= entry["reveal_sample"] <= TOTAL_SAMPLES
+    assert ws.sent.index(manifests[0]) < ws.sent.index(ws.of_type(MSG_AUDIO_DELTA)[0])
+
+
 async def test_page_transition_request_dedupes_and_rejects_stale() -> None:
     hub, socket, ws, qwen, lesson_id = await _setup()
     async with session_scope() as db:

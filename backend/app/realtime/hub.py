@@ -2293,7 +2293,12 @@ class LessonRealtimeHub:
                 message = await socket.websocket.receive()
             except WebSocketDisconnect:
                 break
-            except Exception:  # pragma: no cover - transport error
+            except Exception as exc:  # pragma: no cover - transport error
+                # Starlette raises WebSocketDisconnected (not WebSocketDisconnect)
+                # once a disconnect message has been consumed; a normal browser
+                # teardown must not leave a traceback in production logs.
+                if type(exc).__name__ in {"WebSocketDisconnected", "ClientDisconnect"}:
+                    break
                 logger.warning("client receive failed lesson=%s", lesson_id, exc_info=True)
                 break
 
@@ -4561,23 +4566,16 @@ class LessonRealtimeHub:
         # response produced board events; audio is never delayed by it
         # beyond this one best-effort frame.
         tracker = socket.board_syncs.get(gate.response_id)
-        if (
-            tracker is not None
-            and tracker.events
-            and gate.had_audio
-            and (tracker.has_resolved_anchor() or not tracker.effective_transcript().strip())
-        ):
+        if tracker is not None and tracker.events and gate.had_audio:
+            # ALWAYS manifest an audio-bearing response. When an anchor
+            # does not resolve verbatim in the spoken transcript the
+            # manifest carries a low-confidence sequential placement —
+            # still gated by actual playback. Deferring here leaves the
+            # client holding every event forever (blank board), and
+            # passing the tracker to a later continuation only compounds
+            # the stall across response ids.
             await self._send_board_sync_manifest(socket, tracker)
             tracker.flushed = True
-        elif tracker is not None and tracker.events and gate.had_audio:
-            # No anchor resolved in this response's transcript: the spoken
-            # explanation belongs to the continuation response. Defer the
-            # manifest; the tracker is adopted there (see board_sync).
-            tracker.deferred = True
-            logger.info(
-                "board sync deferred (unresolved anchors) lesson=%s response_id=%s events=%s",
-                socket.lesson_id, gate.response_id, len(tracker.events),
-            )
         elif tracker is not None and tracker.events:
             # Tool-only response (no audio): the spoken explanation arrives
             # in the continuation response. Defer the manifest; the tracker

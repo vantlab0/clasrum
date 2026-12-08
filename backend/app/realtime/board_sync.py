@@ -284,10 +284,6 @@ class ResponseBoardSync:
     #: segment start for delta word i.
     word_sample_marks: list[int] = field(default_factory=list)
     _segment_start_samples: int = 0
-    #: Set when the hub deferred this tracker's manifest because no anchor
-    #: resolved in its own transcript (explanation belongs to the next
-    #: speaking continuation, which adopts the events).
-    deferred: bool = False
     _event_ids: set[str] = field(default_factory=set, repr=False)
     flushed: bool = False
 
@@ -361,16 +357,6 @@ class ResponseBoardSync:
         if total > 0 and spread < 0.05 * total and prefix_len >= 8:
             return False
         return True
-
-    def has_resolved_anchor(self) -> bool:
-        """True when at least one registered anchor occurs in the transcript."""
-        words = normalize_to_words(self.effective_transcript())
-        if not words:
-            return False
-        return any(
-            find_phrase_word_index(words, record.get("anchor_phrase")) is not None
-            for record in self.events
-        )
 
     def sample_for_word(self, word_index: int, total_words: int) -> tuple[int | None, str, str, int | None]:
         """Resolve a spoken word index to (reveal_sample, mode, confidence, segment_end).
@@ -590,12 +576,7 @@ class ResponseBoardSyncRegistry:
         for source_id, source in list(self._by_response.items()):
             if source_id == target_id:
                 continue
-            if not source.events or source.flushed:
-                continue
-            # Silent tool-only trackers, plus trackers whose manifest the
-            # hub deferred because no anchor resolved in their own
-            # transcript (their explanation is this speaking response).
-            if source.audio_samples > 0 and not source.deferred:
+            if not source.events or source.flushed or source.audio_samples > 0:
                 continue
             for record in source.events:
                 target.register_event(record)
