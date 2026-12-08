@@ -57,6 +57,25 @@ class _LiveScreenState extends State<LiveScreen>
 
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _audioStreamSub;
+
+  /// Serializes every mic start/stop behind one chain. Concurrent
+  /// unawaited stop calls (error handler, lifecycle, dispose, submit)
+  /// previously raced the recorder: double stop() reaches the browser
+  /// worklet twice and throws uncaught flush errors. [_micGeneration]
+  /// invalidates stream/amplitude callbacks the moment a stop begins,
+  /// so no callback can fire into a torn-down session.
+  Future<void> _micOpChain = Future<void>.value();
+  int _micGeneration = 0;
+
+  Future<void> _enqueueMicOp(Future<void> Function() op) {
+    final run = _micOpChain.then((_) => op()).catchError(
+      (Object error, StackTrace stack) {
+        debugPrint('[LiveScreen] mic lifecycle op failed: $error\n$stack');
+      },
+    );
+    _micOpChain = run;
+    return run;
+  }
   StreamSubscription<Amplitude>? _amplitudeSub;
   bool _speechDetected = false;
   // Manual-turn mic: an answer window opens when the backend sends mic.unlock
@@ -138,6 +157,7 @@ class _LiveScreenState extends State<LiveScreen>
   final Set<String> _ackedTransitionIds = <String>{};
 
   Size? _lastViewportSize;
+  BoardRect? _avatarExclusionRect;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
   double _gestureBaseScale = 1.0;
@@ -813,6 +833,10 @@ class _LiveScreenState extends State<LiveScreen>
   }
 
   void _applySessionReady(Map<String, dynamic> payload) {
+    final exclusion = _avatarExclusionRect;
+    if (exclusion != null) {
+      unawaited(widget.client.sendLayoutContext(avatarRect: exclusion));
+    }
     final audio = payload['audio'];
     if (audio is Map) {
       final td = audio['turn_detection']?.toString();
@@ -1326,7 +1350,20 @@ class _LiveScreenState extends State<LiveScreen>
   Future<void> _startListening({
     int? turnGeneration,
     bool permissionVerified = false,
+  }) {
+    return _enqueueMicOp(
+      () => _startListeningNow(
+        turnGeneration: turnGeneration,
+        permissionVerified: permissionVerified,
+      ),
+    );
+  }
+
+  Future<void> _startListeningNow({
+    int? turnGeneration,
+    bool permissionVerified = false,
   }) async {
+    final micGen = ++_micGeneration;
     final requestId = _activeMicRequestId;
     final generation = turnGeneration ?? _ptt.generation;
     if (_lessonId == null ||
@@ -1419,7 +1456,9 @@ class _LiveScreenState extends State<LiveScreen>
         requestId: requestId,
         reason: _micBargeInTurn ? 'barge_in' : 'answer',
       );
-      final stream = await _recorder.startStream(
+      Stream<Uint8List> stream;
+      try {
+        stream = await _recorder.startStream(
         RecordConfig(
           encoder: AudioEncoder.pcm16bits,
           sampleRate: 16000,
@@ -1436,12 +1475,39 @@ class _LiveScreenState extends State<LiveScreen>
             audioManagerMode: AudioManagerMode.modeInCommunication,
           ),
         ),
-      );
+        );
+      } catch (error, stack) {
+        // Recorder failed to start (permission revoked, device busy,
+        // worklet error): tear the half-open turn down cleanly instead
+        // of escaping as an uncaught async error, and let the student
+        // retry. The server was told audio.start, so close that turn.
+        debugPrint('[LiveScreen] microphone start failed: $error\n$stack');
+        _ptt.cancelTurn();
+        _pendingSubmitOnListening = false;
+        await _stopMicNow(discard: true, silent: true);
+        if (mounted) {
+          setState(() {
+            _micPhase = _MicPhase.idle;
+            _error = 'Microphone could not start. Tap the mic to retry.';
+          });
+        }
+        return;
+      }
       _logMic('Microphone capture started');
 
       _audioStreamSub = stream.listen(
         (chunk) {
-          if (!mounted || _micPhase != _MicPhase.listening) return;
+          if (!mounted ||
+              micGen != _micGeneration ||
+              _micPhase != _MicPhase.listening) {
+            return;
+          }
+          // PCM16 frames must be even-length; drop a stray trailing byte
+          // from worklet chunking instead of forwarding a corrupt frame.
+          if (chunk.isEmpty) return;
+          if (chunk.length.isOdd) {
+            chunk = Uint8List.sublistView(chunk, 0, chunk.length - 1);
+          }
           // Avelut policy: single gate decides whether frames reach Qwen.
           final now = DateTime.now();
           final tutorActive = _isAiPlaybackActive ||
@@ -1460,6 +1526,7 @@ class _LiveScreenState extends State<LiveScreen>
           _updateWaveformFromPcm(chunk);
         },
         onError: (_) {
+          if (micGen != _micGeneration) return; // stale session error
           _micContinuous = false;
           // Keep the answer window open for a retry: only reset the stuck
           // push-to-talk activation. Destroying the window here left the
@@ -1480,7 +1547,11 @@ class _LiveScreenState extends State<LiveScreen>
       _amplitudeSub = _recorder
           .onAmplitudeChanged(const Duration(milliseconds: 120))
           .listen((amp) {
-        if (!mounted || _micPhase != _MicPhase.listening) return;
+        if (!mounted ||
+            micGen != _micGeneration ||
+            _micPhase != _MicPhase.listening) {
+          return;
+        }
         final now = DateTime.now();
         _micGate.micUnlocked = _micUnlockedForQuestion;
         _micGate.captureSuspended = _micCaptureSuspended;
@@ -1740,6 +1811,24 @@ class _LiveScreenState extends State<LiveScreen>
     required bool discard,
     required bool silent,
     bool notifyServer = true,
+  }) {
+    // Invalidate callbacks synchronously, then run the teardown inside
+    // the serialized mic queue so recorder stop() can never race a
+    // concurrent start/stop (the browser worklet flush failure).
+    _micGeneration++;
+    return _enqueueMicOp(
+      () => _stopMicNow(
+        discard: discard,
+        silent: silent,
+        notifyServer: notifyServer,
+      ),
+    );
+  }
+
+  Future<void> _stopMicNow({
+    required bool discard,
+    required bool silent,
+    bool notifyServer = true,
   }) async {
     _vadTimer?.cancel();
     _vadTimer = null;
@@ -1899,10 +1988,16 @@ class _LiveScreenState extends State<LiveScreen>
   Widget build(BuildContext context) {
     // Report viewport size to the controller for mobile-first auto-pan decisions.
     final viewportSize = MediaQuery.of(context).size;
+    final avatarExclusion = BoardVerticalLayout.avatarExclusionFor(
+      screenSize: viewportSize,
+      bottomPadding: MediaQuery.of(context).padding.bottom,
+    );
+    _avatarExclusionRect = avatarExclusion;
     if (_lastViewportSize != viewportSize) {
       _lastViewportSize = viewportSize;
       _viewportController.onViewportSizeChanged(viewportSize);
       _scheduleBoardBoundsSync();
+      unawaited(widget.client.sendLayoutContext(avatarRect: avatarExclusion));
     }
 
     return Scaffold(
@@ -1948,6 +2043,7 @@ class _LiveScreenState extends State<LiveScreen>
                 child: BlackboardView(
                   controller: _boardController,
                   viewportController: _viewportController,
+                  avatarExclusion: avatarExclusion,
                 ),
               ),
               builder: (context, child) {
@@ -1965,7 +2061,10 @@ class _LiveScreenState extends State<LiveScreen>
                     Positioned.fill(
                       child: Transform.translate(
                         offset: Offset(-w * eased, 0),
-                        child: BlackboardView(controller: oldPage),
+                        child: BlackboardView(
+                          controller: oldPage,
+                          avatarExclusion: avatarExclusion,
+                        ),
                       ),
                     ),
                     Positioned.fill(

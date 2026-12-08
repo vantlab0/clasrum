@@ -349,8 +349,10 @@ class BoardRevealCoordinator {
         } else {
           previous.cancelled = true;
           for (final item in _pending) {
-            if (item.responseId == previousId ||
-                item.event.syncResponseId == previousId) {
+            // Only items still owned by the superseded response drop.
+            // Items re-associated to a speaking continuation by a
+            // manifest keep their new owner and must survive.
+            if (item.responseId == previousId) {
               item.cancelled = true;
             }
           }

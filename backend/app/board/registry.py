@@ -479,14 +479,46 @@ class ToolRegistry:
                     height=RESERVED_DRAWING_HEIGHT,
                     preferred=str(region_hint) if region_hint else None,
                 )
-            except LayoutNoSpaceError as exc:
-                logger.warning("illustrate_on_board no_space lesson=%s", lesson_id)
-                return {
-                    "ok": False,
-                    "error": exc.code,
-                    "message": str(exc),
-                    "retryable": True,
-                }
+            except LayoutNoSpaceError:
+                # Fresh page before giving up: probe an empty page first so
+                # a transition is never burned on content that cannot fit
+                # anywhere, then reserve once on the new page.
+                active_page = int(document.get("active_page") or 0)
+                try:
+                    layout.BlackboardLayoutManager(
+                        {"elements": [], "active_page": active_page + 1}
+                    ).find_region_for_visual(
+                        width=RESERVED_DRAWING_WIDTH,
+                        height=RESERVED_DRAWING_HEIGHT,
+                        preferred=str(region_hint) if region_hint else None,
+                    )
+                except LayoutNoSpaceError as exc:
+                    logger.warning("illustrate_on_board no_space lesson=%s", lesson_id)
+                    return {
+                        "ok": False,
+                        "error": exc.code,
+                        "message": str(exc),
+                        "retryable": True,
+                    }
+                await self._append_page_transition(
+                    db, lesson_id, active_page, reason="visual_full"
+                )
+                document = await self._board.reconstruct_document(db, lesson_id)
+                manager = layout.BlackboardLayoutManager(document)
+                try:
+                    _, region_rect = manager.find_region_for_visual(
+                        width=RESERVED_DRAWING_WIDTH,
+                        height=RESERVED_DRAWING_HEIGHT,
+                        preferred=str(region_hint) if region_hint else None,
+                    )
+                except LayoutNoSpaceError as exc:
+                    logger.warning("illustrate_on_board no_space after fresh page lesson=%s", lesson_id)
+                    return {
+                        "ok": False,
+                        "error": exc.code,
+                        "message": str(exc),
+                        "retryable": True,
+                    }
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
         t_lock = _time.perf_counter()
         logger.info(
@@ -866,6 +898,34 @@ class ToolRegistry:
             return None
         return parsed
 
+    async def _append_page_transition(
+        self, db: AsyncSession, lesson_id: str, active_page: int, *, reason: str
+    ) -> int:
+        """Persist one fresh-page transition event; returns the new page index."""
+        to_page = active_page + 1
+        transition_id = "page_" + uuid.uuid4().hex[:24]
+        await self._board.append_event(
+            db,
+            lesson_id,
+            EVENT_CLEAR,
+            {
+                "scope": "all",
+                "page_transition": True,
+                "from_page": active_page,
+                "to_page": to_page,
+                "page_id": f"page_{to_page}",
+                "transition_id": transition_id,
+                "reason": reason,
+            },
+            source=BoardEventSource.SYSTEM,
+            animate=False,
+        )
+        logger.info(
+            "board page transition lesson=%s from_page=%s to_page=%s transition_id=%s reason=%s",
+            lesson_id, active_page, to_page, transition_id, reason,
+        )
+        return to_page
+
     async def _execute_board(
         self,
         db: AsyncSession,
@@ -931,30 +991,12 @@ class ToolRegistry:
                             "continue teaching without writing it",
                             retryable=True,
                         ) from None
-                    transition_id = "page_" + uuid.uuid4().hex[:24]
-                    await self._board.append_event(
-                        db,
-                        lesson_id,
-                        EVENT_CLEAR,
-                        {
-                            "scope": "all",
-                            "page_transition": True,
-                            "from_page": active_page,
-                            "to_page": to_page,
-                            "page_id": f"page_{to_page}",
-                            "transition_id": transition_id,
-                            "reason": "layout_full",
-                        },
-                        source=BoardEventSource.SYSTEM,
-                        animate=False,
+                    await self._append_page_transition(
+                        db, lesson_id, active_page, reason="layout_full"
                     )
                     document = await self._board.reconstruct_document(db, lesson_id)
                     payload = BlackboardLayoutManager(document).place_text(original_payload)
                     active_page = int(document.get("active_page") or to_page)
-                    logger.info(
-                        "board page transition lesson=%s from_page=%s to_page=%s transition_id=%s",
-                        lesson_id, to_page - 1, to_page, transition_id,
-                    )
                 payload["page_index"] = active_page
                 payload["page_id"] = f"page_{active_page}"
 

@@ -88,3 +88,58 @@ async def test_board_write_allocates_fresh_pages_and_keeps_everything(seeded_stu
     ]
     assert "Teaching line 39" in live_texts
     assert [page["page_index"] for page in document["pages"]] == list(range(active_page + 1))
+
+
+@pytest.mark.asyncio
+async def test_illustration_reservation_allocates_fresh_page_when_full(seeded_student, make_lesson):
+    """A visual that cannot fit the active page gets a fresh page instead
+    of a silent no_space failure (same page-fit system as text)."""
+    from types import SimpleNamespace
+
+    lesson = await make_lesson(seeded_student, topic="Geometry", subject="Mathematics")
+    registry = ToolRegistry(board=BoardService())
+
+    async with session_scope() as db:
+        for index in range(40):
+            result = await registry.execute_structured(
+                db,
+                lesson["id"],
+                "write_on_board",
+                {
+                    "text": f"Filler line {index} for a full page",
+                    "style": "body",
+                    "position": "next_line",
+                    "writing_style": "instant",
+                },
+                source="qwen_tool",
+            )
+            assert result["ok"] is True, result
+        transitions_before = len([
+            e for e in await BoardService().get_events(db, lesson["id"])
+            if e.type == "clear" and (e.payload or {}).get("page_transition") is True
+        ])
+
+        reservation = await registry.prepare_board_visual(
+            db,
+            lesson["id"],
+            SimpleNamespace(visual_brief="a labelled right-angle triangle", context={}),
+            source="qwen_tool",
+            animate=True,
+            format="svg",
+        )
+        # prepare_board_visual returns a VisualReservation on success (not
+        # an ok:false dict); the region must sit on a page with room.
+        assert not (isinstance(reservation, dict) and reservation.get("ok") is False), reservation
+        region = reservation.region  # type: ignore[attr-defined]
+        assert region[2] > 0 and region[3] > 0
+
+        events = await BoardService().get_events(db, lesson["id"])
+        document = await BoardService().reconstruct_document(db, lesson["id"])
+    transitions = [
+        e for e in events
+        if e.type == "clear" and (e.payload or {}).get("page_transition") is True
+    ]
+    # At least the transition(s) from filling the page exist; crucially the
+    # reservation succeeded rather than returning no_space.
+    assert len(transitions) >= transitions_before >= 1
+    assert int(document.get("active_page") or 0) >= 1

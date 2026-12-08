@@ -407,6 +407,15 @@ class RealtimeClient extends ChangeNotifier {
     });
   }
 
+  /// Report the avatar exclusion rect (normalized board coords) so the
+  /// backend layout engine never places content under the tutor avatar.
+  Future<void> sendLayoutContext({required BoardRect avatarRect}) async {
+    await _send(<String, dynamic>{
+      'type': 'board.layout_context',
+      'avatar_rect': avatarRect.toJson(),
+    });
+  }
+
   /// Request backfill of events after [afterSequence] (used on reconnect/gap).
   Future<void> backfill({required int afterSequence}) async {
     await _send({'type': 'board.backfill', 'after_sequence': afterSequence});

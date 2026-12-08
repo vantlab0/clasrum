@@ -1,5 +1,6 @@
 import 'board_event.dart';
 import 'board_geometry.dart';
+import 'board_text_segments.dart';
 
 /// Immutable board element DTO (CONTRACTS §5).
 ///
@@ -92,6 +93,24 @@ class BoardElement {
   final Map<String, dynamic> animation;
 
   BoardEventType get kind => BoardEventType.fromWire(type);
+
+  /// Structured segments of this element's written text (inline/display
+  /// math, bold, highlight, plain). Empty for non-textual elements.
+  List<BoardTextSegment> get textSegments {
+    final raw = payload['text'];
+    if (raw is String && raw.isNotEmpty) return parseBoardTextSegments(raw);
+    final items = payload['items'];
+    if (items is List && items.isNotEmpty) {
+      final joined = items.map((item) => '• $item').join('\n');
+      return parseBoardTextSegments(joined);
+    }
+    return const <BoardTextSegment>[];
+  }
+
+  /// True when the widget overlay (not the canvas) must paint this element:
+  /// whole-element LaTeX, or prose containing inline math/emphasis markup.
+  bool get hasRichText =>
+      textSegments.any((s) => s.kind != BoardSegmentKind.text);
 
   bool get isVisible => removedAtSequence == null;
 

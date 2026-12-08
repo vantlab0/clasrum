@@ -928,7 +928,11 @@ class WriteOnBoardArgs(StrictModel):
         description=(
             "Teaching content to write on the board. May be a heading, paragraph, "
             "definition, bullet/numbered list, plain text, or a LaTeX formula. "
-            "Write real teaching content (not meta narration)."
+            "Write real teaching content (not meta narration). Inside sentences, "
+            "put short mathematics in \\(...\\) (e.g. \\(x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\)), "
+            "important formulas as $$...$$ display blocks, **bold** only the key term being "
+            "taught, and ==highlight== only the one phrase students must remember. "
+            "Use markup sparingly and purposefully; ordinary explanation stays plain text."
         )
     )
     style: Literal[

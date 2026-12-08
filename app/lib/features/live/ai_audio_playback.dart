@@ -90,12 +90,15 @@ class AiAudioPlaybackController extends ChangeNotifier {
   }
 
   void _syncClockAdvancing() {
+    // The playback clock may only advance while audio is actually
+    // playing out of the native player — never while merely buffering
+    // (fed slices still sitting in the player buffer are not yet heard,
+    // so extrapolating them would reveal board content early).
     _playbackClock.setAdvancing(
       _playbackEnabled &&
           !_userPaused &&
           _feedingStartedForResponse &&
-          (_state == AiPlaybackState.playing ||
-              _state == AiPlaybackState.buffering),
+          _state == AiPlaybackState.playing,
     );
   }
 

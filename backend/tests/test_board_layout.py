@@ -306,3 +306,29 @@ def test_same_group_overlaps_are_allowed_but_other_groups_are_not():
     assert manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id=None)
     assert not manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id="diagram_1")
     assert manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id="other_group")
+
+
+def test_avatar_exclusion_zone_never_receives_content():
+    exclusion = Rect(0.04, 0.68, 0.30, 0.275)
+    config = LayoutConfig(exclusion_rect=exclusion)
+    manager = BlackboardLayoutManager({"elements": []}, config=config)
+    placed = []
+    for index in range(24):
+        try:
+            element = _write(manager, "body", f"Teaching line {index} with enough words to wrap a little")
+        except LayoutNoSpaceError:
+            break
+        rect = Rect(element["position"]["x"], element["position"]["y"], element["size"]["w"], element["size"]["h"])
+        placed.append(rect)
+        assert not rect.intersects(exclusion), (index, element)
+    assert placed, "expected some content to be placed"
+
+
+def test_avatar_side_switch_uses_space_right_of_exclusion_before_failing():
+    exclusion = Rect(0.04, 0.055, 0.40, 0.90)
+    config = LayoutConfig(exclusion_rect=exclusion)
+    manager = BlackboardLayoutManager({"elements": []}, config=config)
+    element = _write(manager, "body", "Content beside the avatar")
+    rect = Rect(element["position"]["x"], element["position"]["y"], element["size"]["w"], element["size"]["h"])
+    assert not rect.intersects(exclusion)
+    assert rect.x >= exclusion.x2 - 0.001

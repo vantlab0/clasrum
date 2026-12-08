@@ -54,6 +54,18 @@ void main() {
     expect(liveScreen, isNot(contains('idleWaveLevels')));
   });
 
+  test('mic lifecycle is serialized with generation-invalidated callbacks', () {
+    // Concurrent stop/start races reached the browser worklet twice
+    // (flush/process uncaught errors). Start/stop now run through one
+    // queue and stream callbacks carry a generation token.
+    expect(liveScreen, contains('_enqueueMicOp'));
+    expect(liveScreen, contains('_micGeneration'));
+    expect(liveScreen, contains('micGen != _micGeneration'));
+    expect(liveScreen, contains('Future<void> _stopMicNow('));
+    expect(liveScreen, contains('microphone start failed'));
+    expect(liveScreen, contains('chunk.length.isOdd'));
+  });
+
   test('silent release is discarded instead of committing rejected audio', () {
     expect(liveScreen, contains('_micGate.peakLevel < 0.08'));
     expect(liveScreen, contains('Silent release discarded'));

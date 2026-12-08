@@ -207,6 +207,7 @@ CLIENT_BOARD_VIEWPORT_FULL = "board.viewport_full"
 CLIENT_BOARD_CLEAR = "board.clear"
 CLIENT_BOARD_PAGE_TRANSITION_REQUEST = "board.page_transition_request"
 CLIENT_BOARD_PAGE_TRANSITION_ACK = "board.page_transition_ack"
+CLIENT_BOARD_LAYOUT_CONTEXT = "board.layout_context"
 MSG_BOARD_PAGE_TRANSITION = "board.page_transition"
 CLIENT_PING = "ping"
 
@@ -518,6 +519,9 @@ class LessonSocket:
     # (for idempotent retry resends), plus the head sequence a transition
     # was last allocated at (stale-request rejection) and the last ack.
     page_transition_envelopes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Client-reported avatar exclusion rect (normalized x/y/w/h) used by
+    # the layout engine while executing this socket's board tools.
+    layout_exclusion_rect: tuple[float, float, float, float] | None = None
     last_page_transition_at_sequence: int = -1
     last_page_transition_ack_id: str = ""
     last_page_transition_ack_sequence: int = -1
@@ -2616,6 +2620,17 @@ class LessonRealtimeHub:
             await self._handle_page_transition_ack(socket, lesson_id, envelope)
             return
 
+        if msg_type == CLIENT_BOARD_LAYOUT_CONTEXT:
+            rect = envelope.get("avatar_rect")
+            if isinstance(rect, dict):
+                try:
+                    values = tuple(float(rect.get(k) or 0) for k in ("x", "y", "w", "h"))
+                except (TypeError, ValueError):
+                    values = None
+                if values is not None and all(0.0 <= v <= 1.0 for v in values) and values[2] > 0:
+                    socket.layout_exclusion_rect = values  # type: ignore[assignment]
+            return
+
         if msg_type == CLIENT_BOARD_BACKFILL:
             after_sequence = int(envelope.get("after_sequence") or 0)
             try:
@@ -3591,12 +3606,16 @@ class LessonRealtimeHub:
         resolved_response_id = str(
             response_id or event.get("response_id") or socket.active_response_id or ""
         )
+        from app.board.layout import current_exclusion_rect as _exclusion_var
+
         token = _sync_response_id_var.set(resolved_response_id or None)
+        exclusion_token = _exclusion_var.set(socket.layout_exclusion_rect)
         try:
             return await self._execute_qwen_tool_call_inner(
                 socket, lesson_id, event, response_id=response_id
             )
         finally:
+            _exclusion_var.reset(exclusion_token)
             _sync_response_id_var.reset(token)
 
     async def _execute_qwen_tool_call_inner(
@@ -4542,9 +4561,23 @@ class LessonRealtimeHub:
         # response produced board events; audio is never delayed by it
         # beyond this one best-effort frame.
         tracker = socket.board_syncs.get(gate.response_id)
-        if tracker is not None and tracker.events and gate.had_audio:
+        if (
+            tracker is not None
+            and tracker.events
+            and gate.had_audio
+            and (tracker.has_resolved_anchor() or not tracker.effective_transcript().strip())
+        ):
             await self._send_board_sync_manifest(socket, tracker)
             tracker.flushed = True
+        elif tracker is not None and tracker.events and gate.had_audio:
+            # No anchor resolved in this response's transcript: the spoken
+            # explanation belongs to the continuation response. Defer the
+            # manifest; the tracker is adopted there (see board_sync).
+            tracker.deferred = True
+            logger.info(
+                "board sync deferred (unresolved anchors) lesson=%s response_id=%s events=%s",
+                socket.lesson_id, gate.response_id, len(tracker.events),
+            )
         elif tracker is not None and tracker.events:
             # Tool-only response (no audio): the spoken explanation arrives
             # in the continuation response. Defer the manifest; the tracker

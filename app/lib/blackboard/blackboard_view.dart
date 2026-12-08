@@ -11,6 +11,7 @@ import 'model/board_element.dart';
 import 'model/board_event.dart';
 import 'model/board_geometry.dart';
 import 'model/board_metrics.dart';
+import 'model/board_text_segments.dart';
 import 'model/board_transform.dart';
 import 'model/chalk_palette.dart';
 import 'model/drawing_plan.dart';
@@ -174,11 +175,16 @@ class BlackboardView extends StatelessWidget {
     required this.controller,
     this.interactive = true,
     this.viewportController,
+    this.avatarExclusion,
   });
 
   final BlackboardController controller;
   final bool interactive;
   final BoardViewportController? viewportController;
+
+  /// Normalized rect occupied by the tutor avatar overlay. Narrow-screen
+  /// reflow keeps content out of it (right-side switch, else below it).
+  final BoardRect? avatarExclusion;
 
   /// Elements actually sent to a canvas in the most recent paint. Exposed for
   /// culling regressions without depending on the private painter type.
@@ -222,6 +228,7 @@ class BlackboardView extends StatelessWidget {
             final reflow = BoardVerticalLayout.positions(
               document: document,
               narrow: narrow,
+              exclusionRect: avatarExclusion,
               boundsOf: (element) => _boundsForVerticalReflow(
                 element: element,
                 transform: transform,
@@ -378,7 +385,8 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   @override
   Widget build(BuildContext context) {
     final document = widget.controller.document;
-    final equations = document.elementsInPaintOrder.where((e) => e.isLatex);
+    final equations = document.elementsInPaintOrder
+        .where((e) => e.isLatex || e.hasRichText);
     return IgnorePointer(
       child: Stack(
         clipBehavior: Clip.hardEdge,
@@ -390,6 +398,9 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   }
 
   Widget _equation(BoardElement element) {
+    if (!element.isLatex && element.hasRichText) {
+      return _richElement(element);
+    }
     final expression = (element.latex ?? element.payload['text']?.toString() ?? '')
         .trim();
     if (expression.isEmpty) return const SizedBox.shrink();
@@ -459,7 +470,167 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     );
   }
 
-  Widget _mathWidget(String expression, double fontSize, Color color) {
+  /// Mixed prose with inline math / emphasis segments, painted as widgets
+  /// over the canvas (which only publishes bounds for this element).
+  Widget _richElement(BoardElement element) {
+    final position = widget.controller.animations.resolvedPosition(
+      element.elementId,
+      widget.reflow[element.elementId] ??
+          element.position ??
+          BoardPoint.zero,
+    );
+    final estimated = BoardBoundsEstimator.estimate(element);
+    final maxWidthNorm = (element.payload['max_width'] as num?)?.toDouble();
+    final widthNorm = element.size?.w ??
+        maxWidthNorm ??
+        estimated?.w ??
+        0.5;
+    final widthPx = math.max(
+      24.0,
+      widthNorm * widget.transform.width * widget.transform.viewportScale,
+    );
+    final progress = widget.controller.animations
+        .progress(element.elementId)
+        .clamp(0.0, 1.0);
+    final color = ChalkPalette.resolve(element.color);
+    final fontScale = (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
+    final spec = ChalkTextStyleSpec.forName(
+      element.style ?? element.payload['style']?.toString(),
+      headingLevel: _headingLevel(element),
+      definitionTerm:
+          element.type == BoardEventType.writeDefinition.wireName,
+    );
+    final fontSize =
+        widget.transform.fontPixels(spec.heightFraction, fontScale: fontScale);
+    final left = widget.transform.sx(position.x);
+    final top = widget.transform.sy(position.y);
+
+    final segments = <BoardTextSegment>[
+      if (element.payload['term'] is String &&
+          (element.payload['term'] as String).isNotEmpty)
+        BoardTextSegment(
+          BoardSegmentKind.bold,
+          '${element.payload['term']}: ',
+        ),
+      ...element.textSegments,
+    ];
+
+    final baseStyle = TextStyle(
+      fontSize: fontSize,
+      height: spec.lineHeight,
+      color: color,
+      fontFamily: ChalkFonts.script,
+      fontFamilyFallback: ChalkFonts.fallback,
+      decoration: TextDecoration.none,
+    );
+
+    // Split into paragraph blocks around display-math segments.
+    final blocks = <Widget>[];
+    var inlineRun = <BoardTextSegment>[];
+    void flushInline() {
+      if (inlineRun.isEmpty) return;
+      final run = inlineRun;
+      inlineRun = <BoardTextSegment>[];
+      blocks.add(
+        RichText(
+          text: TextSpan(
+            style: baseStyle,
+            children: <InlineSpan>[
+              for (final segment in run) _segmentSpan(segment, baseStyle, color),
+            ],
+          ),
+        ),
+      );
+    }
+
+    for (final segment in segments) {
+      if (segment.kind == BoardSegmentKind.mathDisplay) {
+        flushInline();
+        blocks.add(
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: _mathWidget(segment.text, fontSize * 1.05, color,
+                    displayMode: true),
+              ),
+            ),
+          ),
+        );
+      } else {
+        inlineRun.add(segment);
+      }
+    }
+    flushInline();
+
+    return Positioned(
+      left: left,
+      top: top,
+      width: widthPx,
+      child: ClipRect(
+        clipper: _ProgressiveRevealClipper(progress),
+        child: _MeasuredEquation(
+          key: ValueKey<String>(element.elementId),
+          onMeasured: (measured) {
+            if (measured.width <= 0 || measured.height <= 0) return;
+            widget.controller.renderCache.bounds.put(
+              element.elementId,
+              widget.transform.normalizedRect(
+                ui.Rect.fromLTWH(
+                  left,
+                  top,
+                  math.min(measured.width, widthPx),
+                  measured.height,
+                ),
+              ),
+            );
+          },
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: blocks,
+          ),
+        ),
+      ),
+    );
+  }
+
+  InlineSpan _segmentSpan(
+    BoardTextSegment segment,
+    TextStyle base,
+    Color color,
+  ) {
+    switch (segment.kind) {
+      case BoardSegmentKind.bold:
+        return TextSpan(
+          text: segment.text,
+          style: base.copyWith(fontWeight: FontWeight.w700),
+        );
+      case BoardSegmentKind.highlight:
+        return TextSpan(
+          text: segment.text,
+          style: base.copyWith(
+            fontWeight: FontWeight.w600,
+            backgroundColor: const Color(0x59FFC93C),
+          ),
+        );
+      case BoardSegmentKind.mathInline:
+        return WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: _mathWidget(segment.text, base.fontSize ?? 16, color),
+        );
+      case BoardSegmentKind.text:
+      case BoardSegmentKind.mathDisplay:
+        return TextSpan(text: segment.text, style: base);
+    }
+  }
+
+  Widget _mathWidget(String expression, double fontSize, Color color,
+      {bool displayMode = false}) {
     final textStyle = TextStyle(
       fontSize: fontSize,
       color: color,
@@ -470,7 +641,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     if (ast != null) {
       return Math(
         ast: ast,
-        mathStyle: MathStyle.text,
+        mathStyle: displayMode ? MathStyle.display : MathStyle.text,
         textStyle: textStyle,
         textScaleFactor: 1.0,
       );
@@ -479,7 +650,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     // board; Math.tex owns ParseException handling.
     return Math.tex(
       expression,
-      mathStyle: MathStyle.text,
+      mathStyle: displayMode ? MathStyle.display : MathStyle.text,
       textStyle: textStyle,
       textScaleFactor: 1.0,
       onErrorFallback: (error) => Text(
@@ -742,8 +913,9 @@ class _BoardPainter extends CustomPainter {
       case BoardEventType.writeBulletList:
       case BoardEventType.updateText:
         // Direct board writes with style=equation travel as write_text. Route
-        // them to the LaTeX painter instead of drawing raw markup as prose.
-        if (element.isLatex) {
+        // them (and prose with inline math/emphasis markup) to the widget
+        // overlay instead of drawing raw markup as prose.
+        if (element.isLatex || element.hasRichText) {
           _paintEquationElement(canvas, element, resolvedPosition, progress, color);
         } else {
           _paintTextElement(canvas, element, resolvedPosition, progress, color);

@@ -26,9 +26,10 @@ Design rules
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import math
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, Mapping
 
 EPS = 1e-6
@@ -45,6 +46,15 @@ def board_layout_lock(lesson_id: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _layout_locks[lesson_id] = lock
     return lock
+
+
+#: Avatar exclusion rect (normalized x/y/w/h) published by the realtime hub
+#: for the connected client while it executes a board tool call. The
+#: layout manager folds it into its config so placement never enters the
+#: avatar area. None (default) = no exclusion (tests/legacy clients).
+current_exclusion_rect: contextvars.ContextVar[tuple[float, float, float, float] | None] = (
+    contextvars.ContextVar("clasrum_board_exclusion_rect", default=None)
+)
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -66,6 +76,10 @@ class LayoutConfig:
     min_height: float = 0.028
     step_x: float = 0.01
     step_y: float = 0.01
+    #: Normalized rect occupied by the tutor avatar overlay (client
+    #: reported). Placement treats it as a permanent obstacle and may
+    #: switch the writing region to its right before giving up space.
+    exclusion_rect: "Rect | None" = None
 
     @property
     def safe(self) -> "Rect":
@@ -471,6 +485,9 @@ def _derived_flow_cursors(
 
 def build_layout_state(document: Mapping[str, Any] | None, config: LayoutConfig = DEFAULT_CONFIG) -> LayoutState:
     state = LayoutState(config=config)
+    if config.exclusion_rect is not None:
+        # The avatar overlay area is never writable space.
+        state.add(config.exclusion_rect, kind="avatar_exclusion")
     if not document:
         return state
     # Only the active page's elements are obstacles on the page being
@@ -749,7 +766,14 @@ class BlackboardLayoutManager:
     """
 
     def __init__(self, document: Mapping[str, Any] | None = None, config: LayoutConfig | None = None):
-        self.config = config or DEFAULT_CONFIG
+        if config is None:
+            exclusion = current_exclusion_rect.get()
+            config = (
+                replace(DEFAULT_CONFIG, exclusion_rect=Rect(*exclusion))
+                if exclusion is not None
+                else DEFAULT_CONFIG
+            )
+        self.config = config
         self._lock = threading.RLock()
         self.refresh(document)
 
@@ -826,6 +850,26 @@ class BlackboardLayoutManager:
                     single_column=is_text,
                 )
             )
+            # 4b. Avatar side switch: when the normal flow reaches the
+            # avatar band, the writing region can move to the free space
+            # immediately right of the exclusion zone instead of failing
+            # to a fresh page. Tried only after the flow candidate.
+            if self.config.exclusion_rect is not None:
+                ex = self.config.exclusion_rect
+                right_x = ex.x2 + self.config.element_gap
+                safe = self.config.safe
+                if right_x + self.config.min_width <= safe.x2:
+                    candidates.append(
+                        (
+                            "right_of_avatar",
+                            Rect(
+                                right_x,
+                                ex.y,
+                                max(0.0, safe.x2 - right_x),
+                                max(0.0, ex.h),
+                            ),
+                        )
+                    )
             # 5. Any remaining region, in priority order. Text never uses these:
             # they start at the top of the board and would put a new line above
             # an older one. A full text column fails cleanly so the caller can

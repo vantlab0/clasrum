@@ -30,12 +30,36 @@ class BoardVerticalLayout {
   static bool isNarrow(Size size) =>
       size.height > 0 && size.width / size.height < aspectRatioThreshold;
 
+  /// Normalized rect (board coordinates) occupied by the tutor avatar
+  /// overlay: [avatarSize] square at the left edge, [bottomGap] above the
+  /// safe-area bottom. Board content must never be placed inside it.
+  static BoardRect avatarExclusionFor({
+    required Size screenSize,
+    required double bottomPadding,
+    double avatarSize = 172,
+    double left = 4,
+    double bottomGap = 48,
+  }) {
+    if (screenSize.width <= 0 || screenSize.height <= 0) {
+      return const BoardRect(0, 0, 0, 0);
+    }
+    final bottomPx = bottomPadding + bottomGap + avatarSize;
+    final y = (screenSize.height - bottomPx) / screenSize.height;
+    return BoardRect(
+      left / screenSize.width,
+      y.clamp(-1.0, 1.0),
+      avatarSize / screenSize.width,
+      avatarSize / screenSize.height,
+    );
+  }
+
   /// Returns normalized target positions keyed by element id. An empty map means
   /// "use the authoritative position" (desktop or nothing to reflow).
   static Map<String, BoardPoint> positions({
     required BoardDocument document,
     required BoardMeasuredBounds boundsOf,
     required bool narrow,
+    BoardRect? exclusionRect,
   }) {
     if (!narrow) return const <String, BoardPoint>{};
 
@@ -43,14 +67,14 @@ class BoardVerticalLayout {
     for (final element in document.visibleElements) {
       if (!_isBlockContent(element)) continue;
       final parentId = element.parentId;
-      final parent = (parentId == null || parentId.isEmpty)
-          ? null
-          : document[parentId];
+      final parent =
+          (parentId == null || parentId.isEmpty) ? null : document[parentId];
       final groupId = element.groupId ?? '';
       // Child labels/ticks follow their parent's block displacement. Members of
       // a *different* group keep their group placement instead of being pulled
       // away by an ungrouped parent.
-      if (parent != null && (groupId.isEmpty || groupId == (parent.groupId ?? ''))) {
+      if (parent != null &&
+          (groupId.isEmpty || groupId == (parent.groupId ?? ''))) {
         continue;
       }
       candidates.add(element);
@@ -88,6 +112,21 @@ class BoardVerticalLayout {
         x = sideMargin;
       } else {
         x = x.clamp(sideMargin, 1.0 - sideMargin - width);
+      }
+      // Avatar exclusion: a block that would land under the avatar first
+      // tries the free space immediately right of it (side switch); if
+      // that cannot fit its width, it drops below the exclusion zone.
+      if (exclusionRect != null && !exclusionRect.isEmpty) {
+        final ex = exclusionRect;
+        final blockRect = BoardRect(x, cursor, width, block.height);
+        if (blockRect.intersects(ex)) {
+          final rightX = ex.right + 0.014;
+          if (rightX + width <= 1.0 - sideMargin) {
+            x = rightX;
+          } else {
+            cursor = ex.bottom + 0.014;
+          }
+        }
       }
       final dx = x - block.left;
       final dy = cursor - block.top;
