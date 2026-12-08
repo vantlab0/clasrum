@@ -23,8 +23,7 @@ Object? _canonicalValue(Object? value) {
     final keys = value.keys.map((dynamic key) => key.toString()).toList()
       ..sort();
     return <String, Object?>{
-      for (final key in keys)
-        key: _canonicalValue(value[key]),
+      for (final key in keys) key: _canonicalValue(value[key]),
     };
   }
   if (value is List) {
@@ -91,8 +90,13 @@ class BoardDocument {
     Set<String>? appliedFingerprints,
     this.createdAt,
     this.updatedAt,
+    this.activePage = 0,
+    Map<int, String>? pageIds,
     List<String> warnings = const <String>[],
-  })  : _elements = Map<String, BoardElement>.unmodifiable(
+  })  : _pageIds = Map<int, String>.unmodifiable(
+          pageIds ?? const <int, String>{0: 'page_0'},
+        ),
+        _elements = Map<String, BoardElement>.unmodifiable(
           elements ?? const <String, BoardElement>{},
         ),
         _appliedEventIds = Set<String>.unmodifiable(
@@ -168,8 +172,24 @@ class BoardDocument {
     final rawFingerprints = json['applied_fingerprints'];
     if (rawFingerprints is List) {
       for (final fingerprint in rawFingerprints) {
-        if (fingerprint != null) appliedFingerprints.add(fingerprint.toString());
+        if (fingerprint != null)
+          appliedFingerprints.add(fingerprint.toString());
       }
+    }
+    final pageIds = <int, String>{0: 'page_0'};
+    final rawPages = json['pages'];
+    if (rawPages is List) {
+      for (final raw in rawPages) {
+        if (raw is! Map) continue;
+        final index = asDouble(raw['page_index'])?.round();
+        if (index == null || index < 0) continue;
+        pageIds[index] = raw['page_id']?.toString() ?? 'page_$index';
+      }
+    }
+    var activePage = asDouble(json['active_page'])?.round() ?? 0;
+    if (activePage < 0) activePage = 0;
+    for (final element in elements.values) {
+      pageIds.putIfAbsent(element.pageIndex, () => 'page_${element.pageIndex}');
     }
     return BoardDocument(
       sessionId: sessionId,
@@ -180,6 +200,8 @@ class BoardDocument {
       appliedFingerprints: appliedFingerprints,
       createdAt: _parseDate(json['created_at']),
       updatedAt: _parseDate(json['updated_at']),
+      activePage: activePage,
+      pageIds: pageIds,
     );
   }
 
@@ -239,6 +261,55 @@ class BoardDocument {
   final DateTime? createdAt;
   final DateTime? updatedAt;
 
+  /// Page currently being written/displayed (0-based). Elements on other
+  /// pages are retained in [elements] for history but are not visible.
+  final int activePage;
+
+  final Map<int, String> _pageIds;
+
+  bool isOnActivePage(BoardElement element) =>
+      element.isVisible && element.pageIndex == activePage;
+
+  /// Page id for [pageIndex] (defaults to `page_<index>`).
+  String pageIdFor(int pageIndex) => _pageIds[pageIndex] ?? 'page_$pageIndex';
+
+  /// Highest page index reached (from transitions or element stamps).
+  int get maxPage {
+    var max = activePage;
+    for (final index in _pageIds.keys) {
+      if (index > max) max = index;
+    }
+    for (final element in _elements.values) {
+      if (element.pageIndex > max) max = element.pageIndex;
+    }
+    return max;
+  }
+
+  int get pageCount => maxPage + 1;
+
+  List<int> get pageIndexes =>
+      List<int>.generate(pageCount, (i) => i, growable: false);
+
+  /// Live (non-erased) elements of [page], regardless of [activePage].
+  Iterable<BoardElement> elementsOnPage(int page) =>
+      _elements.values.where((e) => e.isVisible && e.pageIndex == page);
+
+  /// A copy of this document displaying [page] (history viewing). Sequence
+  /// state is unchanged; the copy is for rendering/preview only.
+  BoardDocument documentForPage(int page) => BoardDocument(
+        sessionId: sessionId,
+        revision: revision,
+        lastSequence: lastSequence,
+        elements: _elements,
+        appliedEventIds: _appliedEventIds,
+        appliedFingerprints: _appliedFingerprints,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        activePage: page.clamp(0, maxPage),
+        pageIds: _pageIds,
+        warnings: _warnings,
+      );
+
   Map<String, BoardElement> get elements => _elements;
 
   Set<String> get appliedEventIds => _appliedEventIds;
@@ -250,21 +321,23 @@ class BoardDocument {
 
   bool get isEmpty => _elements.isEmpty;
 
-  bool get hasVisibleElements => _elements.values.any((e) => e.isVisible);
+  bool get hasVisibleElements => _elements.values.any(isOnActivePage);
 
-  /// All overlaps in the current document, including intentional ones.
+  /// All overlaps on the active page, including intentional ones.
   List<BoardCollision> get collisions =>
-      BoardCollisionDetector.detect(_elements.values);
+      BoardCollisionDetector.detect(visibleElements);
 
   /// Only genuine layout defects: same-group, parent/child, annotation-target
   /// and same-event overlaps are excluded.
   List<BoardCollision> get unrelatedCollisions =>
-      BoardCollisionDetector.unrelated(_elements.values);
+      BoardCollisionDetector.unrelated(visibleElements);
 
   BoardElement? operator [](String elementId) => _elements[elementId];
 
+  /// Elements actually displayed: live elements of the active page.
+  /// (Previous-page elements remain in [elements] for history.)
   Iterable<BoardElement> get visibleElements =>
-      _elements.values.where((e) => e.isVisible);
+      _elements.values.where(isOnActivePage);
 
   /// Paint order: level ascending, then insertion order within the level.
   List<BoardElement> get elementsInPaintOrder {
@@ -272,7 +345,7 @@ class BoardDocument {
     final visible = <MapEntry<int, BoardElement>>[];
     var index = 0;
     for (final entry in entries) {
-      if (entry.value.isVisible) {
+      if (isOnActivePage(entry.value)) {
         visible.add(MapEntry<int, BoardElement>(index, entry.value));
       }
       index++;
@@ -289,7 +362,8 @@ class BoardDocument {
   List<BoardElement> elementsForLayer(int layer) {
     final result = <BoardElement>[];
     for (final element in _elements.values) {
-      if (element.isVisible && element.level == layer) result.add(element);
+      if (isOnActivePage(element) && element.level == layer)
+        result.add(element);
     }
     return result;
   }
@@ -331,7 +405,7 @@ class BoardDocument {
     bool clampToExtent = true,
   }) {
     final element = _elements[id];
-    if (element == null || !element.isVisible) return null;
+    if (element == null || !isOnActivePage(element)) return null;
     BoardRect? fit(BoardRect rect) =>
         clampToExtent ? rect.clampToExtent(verticalExtent) : rect;
     // Renderer measurements take precedence for every element kind: equations,
@@ -496,6 +570,11 @@ class BoardDocument {
         'last_sequence': lastSequence,
         'elements':
             _elements.values.map((element) => element.toJson()).toList(),
+        'active_page': activePage,
+        'pages': <Map<String, dynamic>>[
+          for (var i = 0; i <= maxPage; i++)
+            <String, dynamic>{'page_index': i, 'page_id': pageIdFor(i)},
+        ],
         if (_appliedEventIds.isNotEmpty)
           'applied_event_ids': _appliedEventIds.toList(growable: false),
         if (_appliedFingerprints.isNotEmpty)
@@ -515,6 +594,8 @@ class BoardDocument {
         appliedFingerprints: _appliedFingerprints,
         createdAt: createdAt,
         updatedAt: updatedAt,
+        activePage: activePage,
+        pageIds: _pageIds,
         warnings: _warnings,
       );
 
@@ -527,6 +608,8 @@ class BoardDocument {
         appliedFingerprints: _appliedFingerprints,
         createdAt: createdAt,
         updatedAt: updatedAt,
+        activePage: activePage,
+        pageIds: _pageIds,
         warnings: _appendWarning(_warnings, message),
       );
 
@@ -583,7 +666,9 @@ class BoardDocument {
       element = element.copyWith(size: const BoardSize(0.2, 0.14));
     } else if (event.kind == BoardEventType.drawPlan) {
       final parsed = event.payloadParsed;
-      final plan = parsed is DrawPlanPayload ? parsed.plan : DrawingPlan.tryParse(event.payload);
+      final plan = parsed is DrawPlanPayload
+          ? parsed.plan
+          : DrawingPlan.tryParse(event.payload);
       if (plan != null) {
         final bounds = plan.elementBounds;
         BoardRect? union;
@@ -604,6 +689,16 @@ class BoardDocument {
         );
       }
     }
+    // Page assignment: explicit payload stamp wins, otherwise the page
+    // active at this event's sequence (mirrors the backend reducer).
+    final explicitPage = asDouble(event.payload['page_index'])?.round();
+    element = element.copyWith(
+      pageIndex: (explicitPage ?? builder.activePage).clamp(0, 100000),
+    );
+    builder.pageIds.putIfAbsent(
+      element.pageIndex,
+      () => 'page_${element.pageIndex}',
+    );
     builder.elements[id] = element;
   }
 
@@ -648,7 +743,8 @@ class BoardDocument {
         }
       }
       final appended = <Map<String, dynamic>>[];
-      if (existingElements is List) appended.addAll(List<Map<String, dynamic>>.from(existingElements));
+      if (existingElements is List)
+        appended.addAll(List<Map<String, dynamic>>.from(existingElements));
       for (final element in incomingElements) {
         final elementIdValue = element['id'];
         if (elementIdValue == null) continue;
@@ -665,7 +761,8 @@ class BoardDocument {
       if (existingStages is List) {
         for (final stage in existingStages) {
           if (stage is Map && stage['stage'] is num) {
-            stageByNum[stage['stage'] as int] = Map<String, dynamic>.from(stage);
+            stageByNum[stage['stage'] as int] =
+                Map<String, dynamic>.from(stage);
           }
         }
       }
@@ -674,7 +771,8 @@ class BoardDocument {
         if (stageNumRaw == null || stageNumRaw is! num) continue;
         final stageNum = stageNumRaw.toInt();
         final mergedStage = <String, dynamic>{};
-        if (stageByNum.containsKey(stageNum)) mergedStage.addAll(stageByNum[stageNum]!);
+        if (stageByNum.containsKey(stageNum))
+          mergedStage.addAll(stageByNum[stageNum]!);
         mergedStage.addAll(stage);
         final oldIds = stageByNum[stageNum]?['element_ids'] as List<dynamic>?;
         final newIds = stage['element_ids'] as List<dynamic>?;
@@ -702,14 +800,17 @@ class BoardDocument {
       if (existingTriggers is List) {
         for (final t in existingTriggers) {
           if (t is Map) {
-            seen.add('${t['phrase'] ?? ''}|${t['target'] ?? ''}|${t['action'] ?? ''}');
+            seen.add(
+                '${t['phrase'] ?? ''}|${t['target'] ?? ''}|${t['action'] ?? ''}');
           }
         }
       }
       final appended = <Map<String, dynamic>>[];
-      if (existingTriggers is List) appended.addAll(List<Map<String, dynamic>>.from(existingTriggers));
+      if (existingTriggers is List)
+        appended.addAll(List<Map<String, dynamic>>.from(existingTriggers));
       for (final trigger in payload.triggers) {
-        final key = '${trigger['phrase'] ?? ''}|${trigger['target'] ?? ''}|${trigger['action'] ?? ''}';
+        final key =
+            '${trigger['phrase'] ?? ''}|${trigger['target'] ?? ''}|${trigger['action'] ?? ''}';
         if (seen.contains(key)) continue;
         seen.add(key);
         appended.add(trigger);
@@ -719,7 +820,8 @@ class BoardDocument {
     if (payload.batchId != null) {
       final batchMeta = <Map<String, dynamic>>[];
       final existingBatches = merged['batches'];
-      if (existingBatches is List) batchMeta.addAll(List<Map<String, dynamic>>.from(existingBatches));
+      if (existingBatches is List)
+        batchMeta.addAll(List<Map<String, dynamic>>.from(existingBatches));
       if (!batchMeta.any((b) => b['batch_id'] == payload.batchId)) {
         batchMeta.add(<String, dynamic>{
           'batch_id': payload.batchId,
@@ -862,6 +964,9 @@ class BoardDocument {
       size: csSize,
       style: event.style,
       color: event.color,
+      pageIndex:
+          (asDouble(event.payload['page_index'])?.round() ?? builder.activePage)
+              .clamp(0, 100000),
       createdSequence: event.sequence,
     );
     if (!event.payloadParsed.isValid) {
@@ -880,7 +985,8 @@ class BoardDocument {
     }
     final annotationPayload = Map<String, dynamic>.of(event.payload);
     annotationPayload['target_ids'] = targets;
-    final style = (annotationPayload['style'] ?? event.style ?? 'box').toString();
+    final style =
+        (annotationPayload['style'] ?? event.style ?? 'box').toString();
     if (style == 'reveal') {
       // A cue-gated draw_plan stage is not an annotation: its targets are plan
       // element ids and may not have been painted yet. Keep the event so the
@@ -895,6 +1001,7 @@ class BoardDocument {
         payload: Map<String, dynamic>.unmodifiable(annotationPayload),
         style: 'reveal',
         color: event.color,
+        pageIndex: builder.activePage,
         createdSequence: event.sequence,
         animation: rawDuration == null
             ? const <String, dynamic>{}
@@ -923,6 +1030,7 @@ class BoardDocument {
       size: BoardSize(bounds.w, bounds.h),
       style: event.style,
       color: event.color,
+      pageIndex: builder.activePage,
       createdSequence: event.sequence,
     );
   }
@@ -973,6 +1081,7 @@ class BoardDocument {
       size: BoardSize(bounds.w, bounds.h),
       style: style,
       color: event.color,
+      pageIndex: builder.activePage,
       createdSequence: event.sequence,
     );
   }
@@ -1019,6 +1128,21 @@ class BoardDocument {
   }
 
   static void _applyClear(_DocumentBuilder builder, BoardEvent event) {
+    if (event.payload['page_transition'] == true) {
+      // Fresh page: keep every previous page intact, just advance the
+      // active-page pointer. New content lands on the new page.
+      final toPage = (asDouble(event.payload['to_page'])?.round() ??
+              builder.activePage + 1)
+          .clamp(builder.activePage, 100000);
+      builder.activePage = toPage;
+      final pageId = event.payload['page_id']?.toString();
+      if (pageId != null && pageId.isNotEmpty) {
+        builder.pageIds[toPage] = pageId;
+      } else {
+        builder.pageIds.putIfAbsent(toPage, () => 'page_$toPage');
+      }
+      return;
+    }
     builder.removeAll(event.sequence);
   }
 
@@ -1054,9 +1178,13 @@ class BoardDocument {
 /// Mutable scratch space for one reducer step. Copies the element map lazily so
 /// no-op events do not allocate a new map.
 class _DocumentBuilder {
-  _DocumentBuilder(this.document);
+  _DocumentBuilder(this.document)
+      : activePage = document.activePage,
+        pageIds = Map<int, String>.of(document._pageIds);
 
   final BoardDocument document;
+  int activePage;
+  final Map<int, String> pageIds;
   Map<String, BoardElement>? _elements;
   final List<String> _warnings = <String>[];
 
@@ -1068,9 +1196,12 @@ class _DocumentBuilder {
   }
 
   void removeAll(int sequence) {
+    // Legacy clear/erase-all acts on the page being displayed; history
+    // pages are never destroyed by it.
     var any = false;
     for (final entry in elements.entries.toList(growable: false)) {
-      if (!entry.value.isVisible) continue;
+      if (!entry.value.isVisible || entry.value.pageIndex != activePage)
+        continue;
       elements[entry.key] = entry.value.copyWith(removedAtSequence: sequence);
       any = true;
     }
@@ -1122,7 +1253,8 @@ class _DocumentBuilder {
         ),
       );
     if (fingerprints.length > 2048) {
-      fingerprints.removeAll(fingerprints.take(fingerprints.length - 2048).toList());
+      fingerprints
+          .removeAll(fingerprints.take(fingerprints.length - 2048).toList());
     }
     final newRevision = event.boardRevision > document.revision
         ? event.boardRevision
@@ -1139,6 +1271,8 @@ class _DocumentBuilder {
       appliedFingerprints: fingerprints,
       createdAt: document.createdAt ?? event.createdAt,
       updatedAt: event.createdAt,
+      activePage: activePage,
+      pageIds: pageIds,
       warnings: warnings,
     );
   }

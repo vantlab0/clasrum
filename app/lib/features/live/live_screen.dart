@@ -122,6 +122,21 @@ class _LiveScreenState extends State<LiveScreen>
   bool _boardShiftClearApplied = false;
   Timer? _boardShiftTimeoutTimer;
 
+  /// Frozen snapshot of the outgoing page, rendered sliding left during a
+  /// page transition while the fresh page slides in from the right.
+  BlackboardController? _transitionOldPageController;
+
+  /// Blank controller rendered on the right until the transition lands.
+  late final BlackboardController _blankTransitionController;
+
+  /// Client-initiated page-transition handshake state (idempotent id).
+  String? _pendingTransitionId;
+  int _pendingTransitionAtSequence = -1;
+  bool _pendingTransitionClientInitiated = false;
+  int _transitionRetryCount = 0;
+  int _transitionExpectedToPage = -1;
+  final Set<String> _ackedTransitionIds = <String>{};
+
   Size? _lastViewportSize;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
@@ -159,6 +174,7 @@ class _LiveScreenState extends State<LiveScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _boardController = BlackboardController();
+    _blankTransitionController = BlackboardController();
     _viewportController = BoardViewportController(tickerProvider: this);
     // Track board content bounds so the viewport can clamp panning.
     _boardController.addListener(() {
@@ -211,6 +227,8 @@ class _LiveScreenState extends State<LiveScreen>
           state == ConnectionState.error ||
           state == ConnectionState.interrupted) {
         _boardSync.cancelAllPending();
+        if (_shiftingBoard) _finishBoardShift(clearApplied: false);
+        _boardController.setPreviewDocument(null);
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
       }
       setState(() {
@@ -278,6 +296,8 @@ class _LiveScreenState extends State<LiveScreen>
     _boardSync.dispose();
     _pulseController.dispose();
     _boardShiftController.dispose();
+    _transitionOldPageController?.dispose();
+    _blankTransitionController.dispose();
     _viewportController.removeListener(_recheckBoardFullness);
     _boardController.renderCache.bounds.onChanged = null;
     _boardController.dispose();
@@ -432,6 +452,7 @@ class _LiveScreenState extends State<LiveScreen>
       _syncBoardViewportBounds();
       _recheckBoardFullness();
       if (shouldFollow &&
+          !_boardController.isPreviewingPage &&
           _viewportController.followLatest &&
           !_viewportController.isManuallyInteracting) {
         unawaited(
@@ -450,6 +471,8 @@ class _LiveScreenState extends State<LiveScreen>
   void _recheckBoardFullness() {
     if (!mounted ||
         _connecting ||
+        _shiftingBoard ||
+        _boardController.isPreviewingPage ||
         _boardController.isAnimating ||
         _viewportController.isManuallyInteracting) {
       return;
@@ -499,50 +522,118 @@ class _LiveScreenState extends State<LiveScreen>
       contentExtent: extent,
       reason: 'scroll_bottom',
     ));
-    // Automatic fresh board: text has reached the end of the visible
-    // screen, so slide the current contents left off-screen and clear to a
-    // blank board for the next teaching content (server-owned wipe).
-    _shiftBoardToFreshPage(snapshot.sequence);
+    // Automatic fresh board: ask the server (owner of the persisted page
+    // state) for a fresh page. The transition event it commits drives the
+    // two-page slide; nothing is cleared locally on a guess. Keyed by a
+    // stable transition id so a retry never allocates a second page.
+    _requestFreshPage(snapshot.sequence);
   }
 
-  /// Slide the board left and request the server-owned clear, producing a
-  /// fresh blank board. Idempotent per full-board sequence (the fullness
-  /// dedup above plus the server's per-sequence clear guard).
-  void _shiftBoardToFreshPage(int sequence) {
-    if (_shiftingBoard || sequence <= 0 || !mounted) return;
-    _shiftingBoard = true;
-    _boardShiftClearApplied = false;
-    _boardShiftTimeoutTimer?.cancel();
+  void _requestFreshPage(int sequence) {
+    if (!mounted || _shiftingBoard) return;
+    final live = _boardController.liveDocument;
+    final transitionId = _pendingTransitionId ??
+        'pt_${live.activePage}_${sequence}_${DateTime.now().microsecondsSinceEpoch}';
+    final isNew = _pendingTransitionId == null;
+    _pendingTransitionId = transitionId;
+    _pendingTransitionAtSequence = sequence;
+    _pendingTransitionClientInitiated = true;
+    if (isNew) _transitionRetryCount = 0;
     debugPrint(
-        '[LiveScreen] board full: shifting left to fresh board seq=$sequence');
-    _logMic('Board shifting to fresh page', extra: 'seq=$sequence');
-    _boardShiftController.forward(from: 0);
-    unawaited(widget.client.requestBoardClear(sequence: sequence));
+        '[LiveScreen] board full: requesting fresh page id=$transitionId seq=$sequence');
+    unawaited(widget.client.requestPageTransition(
+      transitionId: transitionId,
+      atSequence: sequence,
+      currentPage: live.activePage,
+    ));
+  }
+
+  bool _isPageTransitionEvent(BoardEvent event) =>
+      event.kind == BoardEventType.clear &&
+      event.payload['page_transition'] == true;
+
+  /// Begin the two-page slide for a committed server transition: freeze
+  /// the outgoing page, slide it left while the fresh page (applied by
+  /// the caller right after this) slides in from the right.
+  void _beginBoardPageShift(BoardEvent event) {
+    if (!mounted) return;
+    final toPage = (event.payload['to_page'] as num?)?.round();
+    if (!_shiftingBoard) {
+      _shiftingBoard = true;
+      _transitionRetryCount = 0;
+      final live = _boardController.liveDocument;
+      _transitionOldPageController?.dispose();
+      _transitionOldPageController = BlackboardController(
+        initialDocument: live.documentForPage(live.activePage),
+      );
+      _boardShiftController.forward(from: 0);
+      debugPrint(
+          '[LiveScreen] page transition slide start toPage=$toPage seq=${event.sequence}');
+    }
+    _boardShiftClearApplied = false;
+    _transitionExpectedToPage = toPage ?? _transitionExpectedToPage;
+    final transitionId = event.payload['transition_id']?.toString();
+    if (transitionId != null && transitionId.isNotEmpty) {
+      _pendingTransitionId = transitionId;
+    }
+    _boardShiftTimeoutTimer?.cancel();
   }
 
   void _onBoardShiftStatus(AnimationStatus status) {
     if (status != AnimationStatus.completed) return;
-    if (!_shiftingBoard || _boardShiftClearApplied) return;
-    // Slide-out finished but the clear event has not landed/applied yet:
-    // hold the board off-screen briefly, then reveal it again (the clear
-    // was rejected/stale) instead of hiding content forever.
+    if (!_shiftingBoard) return;
+    if (_boardShiftClearApplied) {
+      _finishBoardShift(clearApplied: true);
+      return;
+    }
+    // Slide finished but the transition event has not applied yet (can
+    // only happen for a client-requested transition still in flight):
+    // hold, retry the same idempotent request, then roll back visibly
+    // instead of hiding the board forever.
     _boardShiftTimeoutTimer?.cancel();
     _boardShiftTimeoutTimer = Timer(
       const Duration(milliseconds: 1500),
       () {
         if (!mounted || !_shiftingBoard || _boardShiftClearApplied) return;
-        debugPrint('[LiveScreen] board shift clear timed out; revealing board');
+        if (_pendingTransitionClientInitiated &&
+            _pendingTransitionId != null &&
+            _transitionRetryCount < 2) {
+          _transitionRetryCount++;
+          debugPrint(
+              '[LiveScreen] page transition retry $_transitionRetryCount id=$_pendingTransitionId');
+          unawaited(widget.client.requestPageTransition(
+            transitionId: _pendingTransitionId!,
+            atSequence: _pendingTransitionAtSequence,
+            currentPage: _boardController.liveDocument.activePage,
+          ));
+          _onBoardShiftStatus(AnimationStatus.completed);
+          return;
+        }
+        debugPrint(
+            '[LiveScreen] page transition timed out; revealing current board');
         _finishBoardShift(clearApplied: false);
       },
     );
   }
 
-  /// Called when the server clear event recycles the viewport, and from the
-  /// board listener as queued clear events drain.
+  /// Called when a transition event recycles the viewport, and from the
+  /// board listener whenever the document changes.
   void _maybeFinishBoardShiftAfterClear() {
     if (!_shiftingBoard || !_boardShiftClearApplied || !mounted) return;
-    if (_boardController.document.visibleElements.isNotEmpty) return;
-    if (_boardController.isAnimating) return;
+    final active = _boardController.liveDocument.activePage;
+    if (_transitionExpectedToPage >= 0 && active < _transitionExpectedToPage) {
+      return;
+    }
+    // The transition is genuinely applied now: complete the protocol.
+    final transitionId = _pendingTransitionId;
+    if (transitionId != null &&
+        transitionId.isNotEmpty &&
+        _ackedTransitionIds.add(transitionId)) {
+      unawaited(widget.client.ackPageTransition(
+        transitionId: transitionId,
+        sequence: _boardController.liveDocument.lastSequence,
+      ));
+    }
     _finishBoardShift(clearApplied: true);
   }
 
@@ -551,9 +642,17 @@ class _LiveScreenState extends State<LiveScreen>
     _boardShiftTimeoutTimer = null;
     _shiftingBoard = false;
     _boardShiftClearApplied = clearApplied;
+    _transitionExpectedToPage = -1;
+    if (clearApplied) {
+      _pendingTransitionId = null;
+      _pendingTransitionClientInitiated = false;
+      _transitionRetryCount = 0;
+    }
     if (_boardShiftController.value != 0) {
       _boardShiftController.reset();
     }
+    _transitionOldPageController?.dispose();
+    _transitionOldPageController = null;
   }
 
   void _handleMessage(RealtimeMessage message) {
@@ -761,8 +860,15 @@ class _LiveScreenState extends State<LiveScreen>
   /// (or the event needs no synchronization). Only now does the event enter
   /// the blackboard controller's ordered queue and chalk animation.
   void _releaseBoardEventToController(BoardEvent event) {
+    final isTransition = _isPageTransitionEvent(event);
+    if (isTransition) {
+      // Freeze the outgoing page and start the slide BEFORE applying the
+      // transition, so the old page is captured intact.
+      _beginBoardPageShift(event);
+    }
     _boardController.enqueue(event);
     if (_isFullBoardClear(event)) _recycleViewportAfterClear();
+    if (isTransition && mounted) setState(() {});
   }
 
   /// Tutor transcript progression feeds the reveal coordinator's local
@@ -773,8 +879,8 @@ class _LiveScreenState extends State<LiveScreen>
     final entry = Map<String, dynamic>.from(raw);
     if (entry['speaker']?.toString() != 'tutor') return;
     _boardSync.onTranscript(
-      responseId: entry['response_id']?.toString() ??
-          _responseIdFromPayload(payload),
+      responseId:
+          entry['response_id']?.toString() ?? _responseIdFromPayload(payload),
       text: entry['text']?.toString() ?? '',
       isFinal: entry['is_final'] == true,
     );
@@ -788,8 +894,7 @@ class _LiveScreenState extends State<LiveScreen>
       debugPrint(
           '[LiveScreen] board event received type=${event.type} seq=${event.sequence} id=${event.eventId}');
       _boardSync.enqueue(event);
-      debugPrint(
-          '[LiveScreen] board event synced/held seq=${event.sequence}');
+      debugPrint('[LiveScreen] board event synced/held seq=${event.sequence}');
     } catch (e, st) {
       debugPrint('[LiveScreen] Failed to apply board event: $e\n$st');
     }
@@ -1846,12 +1951,108 @@ class _LiveScreenState extends State<LiveScreen>
                 ),
               ),
               builder: (context, child) {
+                final oldPage = _transitionOldPageController;
+                if (!_shiftingBoard || oldPage == null) return child!;
                 final v = _boardShiftController.value;
-                if (v <= 0) return child!;
-                final eased = 1 - math.pow(1 - v, 3);
-                return Transform.translate(
-                  offset: Offset(-viewportSize.width * eased, 0),
-                  child: child,
+                final eased = (1 - math.pow(1 - v, 3)).toDouble();
+                final w = viewportSize.width;
+                // Two-page slide: the frozen outgoing page exits left
+                // while the fresh page (blank until the transition
+                // lands, then the live board) enters from the right.
+                return Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    Positioned.fill(
+                      child: Transform.translate(
+                        offset: Offset(-w * eased, 0),
+                        child: BlackboardView(controller: oldPage),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: Transform.translate(
+                        offset: Offset(w * (1 - eased), 0),
+                        child: _boardShiftClearApplied
+                            ? child!
+                            : BlackboardView(
+                                controller: _blankTransitionController,
+                              ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+
+          Positioned(
+            top: MediaQuery.of(context).padding.top + 12,
+            right: 12,
+            child: ListenableBuilder(
+              listenable: _boardController,
+              builder: (context, _) {
+                final live = _boardController.liveDocument;
+                if (live.pageCount <= 1) return const SizedBox.shrink();
+                final viewing = _boardController.document.activePage;
+                final livePage = live.activePage;
+                return Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.55),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: AppColors.border.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: const Icon(Icons.chevron_left,
+                            size: 18, color: AppColors.white),
+                        tooltip: 'Previous board page',
+                        onPressed: viewing > 0
+                            ? () => _boardController.setPreviewDocument(
+                                  live.documentForPage(viewing - 1),
+                                )
+                            : null,
+                      ),
+                      Text(
+                        viewing == livePage
+                            ? 'Page ${viewing + 1}/${live.pageCount}'
+                            : 'Page ${viewing + 1}/${live.pageCount} · history',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppColors.white,
+                        ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        padding: EdgeInsets.zero,
+                        constraints:
+                            const BoxConstraints(minWidth: 28, minHeight: 28),
+                        icon: const Icon(Icons.chevron_right,
+                            size: 18, color: AppColors.white),
+                        tooltip: viewing < livePage
+                            ? 'Next board page'
+                            : 'Current page',
+                        onPressed: viewing < livePage
+                            ? () {
+                                final next = viewing + 1;
+                                _boardController.setPreviewDocument(
+                                  next >= livePage
+                                      ? null
+                                      : live.documentForPage(next),
+                                );
+                              }
+                            : null,
+                      ),
+                    ],
+                  ),
                 );
               },
             ),

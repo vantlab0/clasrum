@@ -362,6 +362,51 @@ class RealtimeClient extends ChangeNotifier {
         'sequence': sequence < 0 ? 0 : sequence,
       };
 
+  /// Ask the server to allocate a fresh board page (old page slides away
+  /// and stays in lesson history). Idempotent by [transitionId]: retries
+  /// with the same id resend the originally committed transition.
+  Future<void> requestPageTransition({
+    required String transitionId,
+    required int atSequence,
+    int? currentPage,
+    String reason = 'client_full',
+  }) async {
+    await _send(pageTransitionRequestPayload(
+      transitionId: transitionId,
+      atSequence: atSequence,
+      currentPage: currentPage,
+      reason: reason,
+    ));
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> pageTransitionRequestPayload({
+    required String transitionId,
+    required int atSequence,
+    int? currentPage,
+    String reason = 'client_full',
+  }) =>
+      <String, dynamic>{
+        'type': 'board.page_transition_request',
+        'transition_id': transitionId,
+        'at_sequence': atSequence < 0 ? 0 : atSequence,
+        if (currentPage != null) 'current_page': currentPage,
+        'reason': reason,
+      };
+
+  /// Confirm a page-transition event was applied locally (completion half
+  /// of the transition protocol).
+  Future<void> ackPageTransition({
+    required String transitionId,
+    required int sequence,
+  }) async {
+    await _send(<String, dynamic>{
+      'type': 'board.page_transition_ack',
+      'transition_id': transitionId,
+      'sequence': sequence,
+    });
+  }
+
   /// Request backfill of events after [afterSequence] (used on reconnect/gap).
   Future<void> backfill({required int afterSequence}) async {
     await _send({'type': 'board.backfill', 'after_sequence': afterSequence});

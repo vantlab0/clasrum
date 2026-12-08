@@ -20,9 +20,11 @@ Execution contract (:meth:`ToolRegistry.execute`):
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import re
+import uuid
 from collections.abc import Mapping
 from typing import Any, Protocol, runtime_checkable
 
@@ -48,8 +50,8 @@ from app.board.service import (
     BoardError,
     BoardService,
     BoardValidationError,
+    EVENT_CLEAR,
     EVENT_CREATE_COORDINATE_SYSTEM,
-    EVENT_ERASE_ELEMENT,
     EVENT_PLOT_FUNCTION,
 )
 from app.db.constants import BoardEventSource
@@ -904,64 +906,57 @@ class ToolRegistry:
                         return duplicate
 
                 manager = BlackboardLayoutManager(document)
+                active_page = int(document.get("active_page") or 0)
                 try:
                     payload = manager.place_text(payload)
                 except LayoutNoSpaceError as exc:
                     if spec.name != "write_on_board":
                         raise BoardValidationError(exc.code, str(exc), retryable=True) from None
-                    # Smart erasing: the text column is full, so remove the
-                    # oldest non-important elements one at a time (never a
-                    # whole-board clear). Headings, definitions, equations,
-                    # highlighted and bold text are preserved. Each erase is a
-                    # server-owned event so replay, snapshots and the live
-                    # client all agree.
-                    import copy as _copy
-
-                    original_payload = _copy.deepcopy(payload)
-                    placed = False
-                    erased = 0
-                    while erased < 64:
-                        try:
-                            document = await self._board.reconstruct_document(db, lesson_id)
-                        except Exception:
-                            document = {"elements": []}
-                        candidate = _smart_erase_candidate(document)
-                        if candidate is None:
-                            break
-                        await self._board.append_event(
-                            db,
-                            lesson_id,
-                            EVENT_ERASE_ELEMENT,
-                            {},
-                            element_id=str(candidate.get("element_id") or ""),
-                            source=BoardEventSource.SYSTEM,
-                            animate=False,
-                        )
-                        erased += 1
-                        try:
-                            document = await self._board.reconstruct_document(db, lesson_id)
-                        except Exception:
-                            document = {"elements": []}
-                        manager = BlackboardLayoutManager(document)
-                        try:
-                            payload = manager.place_text(_copy.deepcopy(original_payload))
-                            placed = True
-                            break
-                        except LayoutNoSpaceError:
-                            continue
-                    logger.info(
-                        "smart erasing lesson=%s erased=%d placed=%s",
-                        lesson_id, erased, placed,
-                    )
-                    if not placed:
-                        # Only important content remains: never wipe the whole
-                        # board just because it is full.
+                    # Fresh page, never erasure: the next block does not fit
+                    # the active page's remaining writing area, so allocate
+                    # the next page (a persisted page_transition clear event)
+                    # and place the block there. Previous pages are kept
+                    # intact and remain revisitable. The element must fit an
+                    # empty page first -- otherwise no transition is burned.
+                    original_payload = copy.deepcopy(payload)
+                    to_page = active_page + 1
+                    try:
+                        BlackboardLayoutManager(
+                            {"elements": [], "active_page": to_page}
+                        ).place_text(copy.deepcopy(original_payload))
+                    except LayoutNoSpaceError:
                         raise BoardValidationError(
                             exc.code,
-                            "board full of definitions, formulas and headings; "
-                            "continue teaching without writing new text",
+                            "board content does not fit even on a fresh page; "
+                            "continue teaching without writing it",
                             retryable=True,
                         ) from None
+                    transition_id = "page_" + uuid.uuid4().hex[:24]
+                    await self._board.append_event(
+                        db,
+                        lesson_id,
+                        EVENT_CLEAR,
+                        {
+                            "scope": "all",
+                            "page_transition": True,
+                            "from_page": active_page,
+                            "to_page": to_page,
+                            "page_id": f"page_{to_page}",
+                            "transition_id": transition_id,
+                            "reason": "layout_full",
+                        },
+                        source=BoardEventSource.SYSTEM,
+                        animate=False,
+                    )
+                    document = await self._board.reconstruct_document(db, lesson_id)
+                    payload = BlackboardLayoutManager(document).place_text(original_payload)
+                    active_page = int(document.get("active_page") or to_page)
+                    logger.info(
+                        "board page transition lesson=%s from_page=%s to_page=%s transition_id=%s",
+                        lesson_id, to_page - 1, to_page, transition_id,
+                    )
+                payload["page_index"] = active_page
+                payload["page_id"] = f"page_{active_page}"
 
             if event_type == EVENT_PLOT_FUNCTION:
                 payload = await self._prepare_plot_function(db, lesson_id, args, payload)

@@ -355,6 +355,8 @@ def empty_document(lesson_id: str) -> dict[str, Any]:
         "revision": 0,
         "last_sequence": 0,
         "elements": [],
+        "active_page": 0,
+        "pages": [{"page_index": 0, "page_id": "page_0"}],
         "created_at": now,
         "updated_at": now,
     }
@@ -373,9 +375,22 @@ def _copy_document(document: dict[str, Any]) -> dict[str, Any]:
             }
             for element in (document.get("elements") or [])
         ],
+        "active_page": int(document.get("active_page") or 0),
+        "pages": [dict(page) for page in (document.get("pages") or []) if isinstance(page, dict)],
         "created_at": document.get("created_at"),
         "updated_at": document.get("updated_at"),
     }
+
+
+def document_page_index(element: dict[str, Any], default: int = 0) -> int:
+    """Page an element belongs to (element field wins, then payload)."""
+    raw = element.get("page_index")
+    if raw is None:
+        raw = (element.get("payload") or {}).get("page_index")
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return default
 
 
 def _element_index(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -402,10 +417,19 @@ def _element_bounds(element: dict[str, Any]) -> tuple[float, float, float, float
     return None
 
 
-def _new_element(event_type: str, event: dict[str, Any]) -> dict[str, Any]:
+def _new_element(
+    event_type: str, event: dict[str, Any], document: dict[str, Any] | None = None
+) -> dict[str, Any]:
     payload = dict(event.get("payload") or {})
     position = payload.get("position")
     size = payload.get("size")
+    # Page assignment: explicit payload stamp wins; otherwise the element
+    # belongs to the page active at its creation sequence. This keeps
+    # every write path (visuals, intents) on the right page without each
+    # caller having to stamp it.
+    page_index = document_page_index(
+        {"payload": payload}, default=int((document or {}).get("active_page") or 0)
+    )
     return {
         "element_id": event.get("element_id"),
         "type": event_type,
@@ -415,6 +439,8 @@ def _new_element(event_type: str, event: dict[str, Any]) -> dict[str, Any]:
         "size": dict(size) if isinstance(size, dict) else None,
         "style": payload.get("style"),
         "color": payload.get("color"),
+        "page_index": page_index,
+        "page_id": payload.get("page_id") or f"page_{page_index}",
         "created_sequence": int(event["sequence"]),
         "updated_sequence": None,
         "removed_at_sequence": None,
@@ -445,7 +471,7 @@ def apply_event_to_document(
     target = index.get(element_id) if element_id else None
 
     if event_type in NEW_ELEMENT_EVENTS:
-        _upsert_element(document, _new_element(event_type, event))
+        _upsert_element(document, _new_element(event_type, event, document))
     elif event_type == EVENT_EXTEND_DRAW_PLAN:
         if target is not None and target.get("type") == EVENT_DRAW_PLAN:
             target_payload = dict(target.get("payload") or {})
@@ -600,8 +626,32 @@ def apply_event_to_document(
                 if bounds[0] <= rx + rw and bounds[2] >= rx and bounds[1] <= ry + rh and bounds[3] >= ry:
                     element["removed_at_sequence"] = sequence
     elif event_type == EVENT_CLEAR:
-        for element in document["elements"]:
-            element["removed_at_sequence"] = element["removed_at_sequence"] or sequence
+        if payload.get("page_transition") is True:
+            # Fresh-page transition: previous pages stay intact (never
+            # removed); only the active page pointer advances. Legacy
+            # clears (no marker) keep their remove-everything meaning.
+            active = int(document.get("active_page") or 0)
+            try:
+                to_page = int(payload.get("to_page"))
+            except (TypeError, ValueError):
+                to_page = active + 1
+            to_page = max(active, to_page)
+            document["active_page"] = to_page
+            pages = document.setdefault("pages", [])
+            if not any(int(p.get("page_index") or -1) == to_page for p in pages if isinstance(p, dict)):
+                pages.append(
+                    {
+                        "page_index": to_page,
+                        "page_id": str(payload.get("page_id") or f"page_{to_page}"),
+                        "transition_id": payload.get("transition_id"),
+                        "from_page": int(payload.get("from_page") or active),
+                        "sequence": sequence,
+                    }
+                )
+            document["pages"] = sorted(pages, key=lambda p: int(p.get("page_index") or 0))
+        else:
+            for element in document["elements"]:
+                element["removed_at_sequence"] = element["removed_at_sequence"] or sequence
     else:  # pragma: no cover - event types are validated before persisting
         raise BoardValidationError("unknown_event_type", f"unsupported event type {event_type!r}", retryable=False)
 
@@ -1038,6 +1088,14 @@ class BoardService:
                 f"element id {element_id!r} was erased and can no longer be modified",
                 retryable=True,
             )
+        active_page = int(document.get("active_page") or 0)
+        if document_page_index(element) != active_page:
+            raise BoardValidationError(
+                "unknown_element",
+                f"element id {element_id!r} belongs to a previous board page "
+                "and can no longer be modified",
+                retryable=True,
+            )
         return element
 
     def _require_coordinate_system(self, document: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -1047,7 +1105,11 @@ class BoardService:
                 "invalid_arguments", "coordinate_system_id is required", retryable=True
             )
         element = _element_index(document).get(str(coordinate_system_id))
-        if element is None or element.get("removed_at_sequence") is not None:
+        if (
+            element is None
+            or element.get("removed_at_sequence") is not None
+            or document_page_index(element) != int(document.get("active_page") or 0)
+        ):
             raise UnknownElementError(str(coordinate_system_id), EVENT_CREATE_COORDINATE_SYSTEM)
         if element["type"] != EVENT_CREATE_COORDINATE_SYSTEM:
             raise BoardValidationError(

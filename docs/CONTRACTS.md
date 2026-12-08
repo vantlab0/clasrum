@@ -442,19 +442,52 @@ but visibility is synchronized with speech on the client:
   `anchor_phrase` tool argument, else derived server-side from the term /
   heading / opening words).
 * At audio release the hub sends `board.sync` resolving each anchor against
-  the completed response transcript: `reveal_sample ≈ anchor_word_index /
-  total_words × total_samples` (`synchronization_mode: "phrase_anchor"`), or
-  a proportional sequential position when no anchor resolves
-  (`"sequential_fallback"`). Qwen exposes transcript deltas/done and
-  sequenced audio but **no word-level timestamps** — this is phrase-level
-  alignment under a uniform-speaking-rate assumption, not provider timing.
+  the response transcript. Reveal samples come from *causal segment marks*:
+  transcript deltas (wire field `delta`) interleave with audio deltas in
+  generation order, so each word is marked with the cumulative audio samples
+  received when its delta first appeared (`synchronization_mode:
+  "causal_segment"`, with `segment_start_sample`/`segment_end_sample` and
+  `confidence`). Words past the delta-covered prefix interpolate only inside
+  the final segment (`"segment_interpolated"`); with no causal evidence the
+  manifest uses sequential placement (`"sequential_fallback"`, low
+  confidence). Anchor occurrences resolve in teaching order (a repeated
+  anchor binds to the next occurrence). Qwen exposes transcript
+  deltas/done and sequenced audio but **no word-level timestamps** — this is
+  measured segment alignment, not provider word timing, and never a
+  whole-response word-count proportion presented as alignment.
 * The client holds synced events until its actual played-sample count
   (native remaining-frames reports + playback clock, never network arrival)
   reaches `reveal_sample`, releasing strictly in board-sequence order.
-  Interruption/cancel (`audio.truncated`, local barge-in) drops the held
-  events of that response and skips their sequences; already-revealed
-  content is preserved. `transcript.entry` entries carry `response_id` and
-  `is_final` for client-side fallback resolution.
+  Without a manifest sample the client holds until the response completes
+  rather than guessing an offset. Interruption/cancel (`audio.truncated`,
+  local barge-in) drops the held events of that response and skips their
+  sequences; already-revealed content is preserved. `transcript.entry`
+  entries carry `response_id` and `is_final`; delta fragments are forwarded
+  to the client (not persisted as transcript rows).
+
+### Board pages (fresh-page transitions)
+
+* The board is a multi-page document. Every element belongs to a page
+  (`page_index`/`page_id`, assigned by the backend reducer from the payload
+  stamp or the page active at its creation sequence; snapshots carry
+  `active_page` + `pages`). No schema change was needed: page identity
+  persists inside the append-only event payloads and snapshot documents.
+* When the next block cannot fit the active page's remaining writing area,
+  the layout engine allocates a fresh page: a persisted `clear` event with
+  `payload.page_transition = true` (`from_page`, `to_page`, `page_id`,
+  `transition_id`) advances the active page without removing anything.
+  Previous pages stay intact and revisitable. Nothing is erased to make
+  room. Legacy `clear` events (no marker) keep their remove-all meaning
+  for the displayed page.
+* Client protocol: `board.page_transition_request {transition_id,
+  at_sequence, current_page}` -> the committed transition `board.event`;
+  the client applies it, slides the frozen outgoing page left while the
+  fresh page enters from the right, then sends
+  `board.page_transition_ack {transition_id, sequence}`. Requests are
+  idempotent by `transition_id` (retries resend the committed envelope)
+  and stale requests (already covered by an allocated transition) are
+  rejected. `board.viewport_full` remains telemetry only; `board.clear`
+  (student) routes through the same allocator.
 
 Reliability:
 * `audio.delta.sequence` is the Qwen audio chunk order; client may drop late

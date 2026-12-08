@@ -101,6 +101,28 @@ void main() {
       expect(RealtimeClient.boardClearPayload(sequence: -1)['sequence'], 0);
     });
 
+    test('page transition request carries idempotent transition id', () {
+      final payload = RealtimeClient.pageTransitionRequestPayload(
+        transitionId: 'pt-9',
+        atSequence: 42,
+        currentPage: 1,
+      );
+      expect(payload, <String, dynamic>{
+        'type': 'board.page_transition_request',
+        'transition_id': 'pt-9',
+        'at_sequence': 42,
+        'current_page': 1,
+        'reason': 'client_full',
+      });
+      expect(
+        RealtimeClient.pageTransitionRequestPayload(
+          transitionId: 'pt-9',
+          atSequence: -2,
+        )['at_sequence'],
+        0,
+      );
+    });
+
     test('viewport_full report is clamped and carries measured rect', () {
       final payload = RealtimeClient.viewportFullPayload(
         sequence: -3,

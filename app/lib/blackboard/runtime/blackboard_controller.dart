@@ -49,6 +49,11 @@ class BlackboardController extends ChangeNotifier {
   final BoardRenderCache renderCache = BoardRenderCache();
 
   BoardDocument _document;
+
+  /// History-page preview: when set, [document] (rendering/bounds) shows
+  /// this page instead of the live document, while sequence application
+  /// continues against [_document] untouched.
+  BoardDocument? _previewDocument;
   BoardEvent? _currentEvent;
   String? _waitingPenElementId;
   BoardRect? _waitingPenRegion;
@@ -71,8 +76,26 @@ class BlackboardController extends ChangeNotifier {
 
   final List<String> _warnings = <String>[];
 
-  /// Current immutable board document.
-  BoardDocument get document => _document;
+  /// Current immutable board document (the preview page when one is set).
+  BoardDocument get document => _previewDocument ?? _document;
+
+  /// The live document behind any history preview.
+  BoardDocument get liveDocument => _document;
+
+  /// History page currently being previewed, or null when following live.
+  BoardDocument? get previewDocument => _previewDocument;
+
+  bool get isPreviewingPage => _previewDocument != null;
+
+  /// Shows [page] (a [BoardDocument.documentForPage] copy) without touching
+  /// live sequence state. Pass null to return to the live page.
+  void setPreviewDocument(BoardDocument? page) {
+    if (_disposed) return;
+    if (identical(_previewDocument, page)) return;
+    _previewDocument = page;
+    _scheduler.notifyFrame();
+    notifyListeners();
+  }
 
   /// Union of live element bounds, preferring real TextPainter measurements.
   ///
@@ -82,8 +105,7 @@ class BlackboardController extends ChangeNotifier {
     double verticalExtent = 1.0,
     bool clampToExtent = true,
   }) {
-    final aliveIds =
-        document.visibleElements.map((e) => e.elementId).toSet();
+    final aliveIds = document.visibleElements.map((e) => e.elementId).toSet();
     renderCache.bounds.retainOnly(aliveIds);
     final measured = Map<String, BoardRect>.fromEntries(
       renderCache.bounds.entries,
@@ -183,6 +205,7 @@ class BlackboardController extends ChangeNotifier {
     _clearWaitingPen();
     _writingPenElementId = null;
     _document = base;
+    _previewDocument = null;
     _queue.reset(base.lastSequence);
     _instantEventIds.clear();
     // Restored snapshots replace every element revision at the same ids. Old
@@ -272,7 +295,10 @@ class BlackboardController extends ChangeNotifier {
     while (!_disposed) {
       _pump();
       if (!isAnimating) {
-        if (!hasPendingEvents || hasGap || _queue.paused || _scheduler.isPaused) {
+        if (!hasPendingEvents ||
+            hasGap ||
+            _queue.paused ||
+            _scheduler.isPaused) {
           return;
         }
         // Dependency holds are released by the queue's grace timer; yield so

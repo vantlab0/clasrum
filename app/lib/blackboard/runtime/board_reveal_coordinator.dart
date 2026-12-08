@@ -98,25 +98,29 @@ class _ResponseState {
 /// is actually reached in audio playback:
 ///
 /// * If the server manifest (`board.sync`) supplied a reveal sample, the
-///   event releases when `playedSamples >= revealSample`.
-/// * Otherwise the anchor phrase is located in the accumulated tutor
-///   transcript for that response and mapped proportionally over the
-///   response's total samples (`anchorWord/totalWords * totalSamples`).
-/// * If the anchor never resolves (missing transcript), the event falls
-///   back to a proportional sequential position across the response audio.
-/// * If a response completes playback (or has no audio), its remaining
-///   held events flush in order. If a response is cancelled/interrupted,
-///   its held events are dropped and the board sequence watermark is
-///   advanced via [BoardSequenceSkipSink] so the stream never gaps.
+///   event releases when `playedSamples >= revealSample`. The server
+///   derives that sample from causal transcript/audio interleaving
+///   (measured segment marks), not from word-count proportions.
+/// * Without a manifest sample the event is held until its response
+///   finishes playing -- the client never invents a proportional offset
+///   from transcript word positions, because a speaking pause would
+///   then still reveal future content.
+/// * If a response completes playback (or provably has no audio), its
+///   remaining held events flush in order. If a response is
+///   cancelled/interrupted, its held events are dropped and the board
+///   sequence watermark is advanced via [BoardSequenceSkipSink] so the
+///   stream never gaps.
 ///
 /// Events without sync metadata (snapshot replay, backfill, system events)
 /// pass through immediately, preserving existing behaviour. Release order
 /// is strict board-sequence order; the existing chalk animation scheduler
 /// then paces the visual reveal inside each released event.
 ///
-/// Accuracy is phrase-level, not word-level: Qwen exposes transcript
+/// Accuracy is segment-level, not word-level: Qwen exposes transcript
 /// deltas/done and sequenced audio but no word timestamps, and native
-/// players expose remaining-frames rather than an exact playhead.
+/// players expose remaining-frames rather than an exact playhead. The
+/// server manifest carries measured segment marks (see board_sync.py);
+/// without one, holding until completion is the safe fallback.
 class BoardRevealCoordinator {
   BoardRevealCoordinator({
     required BoardRevealSink onRelease,
@@ -302,12 +306,11 @@ class BoardRevealCoordinator {
     if (_disposed || responseId == null || responseId.isEmpty) return;
     final state = _stateFor(responseId);
     state.audioDone = true;
-    state.totalSamples ??= state.fedSamples > 0
-        ? null // fed < total while more may still arrive; progress decides
-        : 0;
-    if ((state.totalSamples ?? 0) == 0 && state.audioDone) {
-      // A response with no audio at all: nothing will ever play, so its
-      // board content is history as soon as the response completes.
+    // Only a *known* zero total completes the response here. An unknown
+    // total (manifest/progress not seen yet -- audio.done can be handled
+    // before the first audio frame finishes enqueueing) must not flush
+    // held events before playback even starts.
+    if (state.totalSamples == 0) {
       state.playbackCompleted = true;
     }
     _pump();
@@ -332,14 +335,26 @@ class BoardRevealCoordinator {
     }
 
     // A newer response owning the player means the previous response will
-    // never play again. If it was not cancelled, flush it as history
-    // instead of wedging the head of the queue forever (e.g. a silently
-    // discarded gate that never produced audio).
+    // never play again. If its audio was fully received, flush it as
+    // history instead of wedging the head of the queue forever. If its
+    // audio never completed (silently discarded gate), its unrevealed
+    // events belong to speech the student never hears: drop them like a
+    // cancellation rather than dumping them onto the board.
     final previousId = _progressResponseId;
     if (previousId != null && previousId != responseId) {
       final previous = _responses[previousId];
       if (previous != null && !previous.cancelled) {
-        previous.playbackCompleted = true;
+        if (previous.audioDone || previous.playbackCompleted) {
+          previous.playbackCompleted = true;
+        } else {
+          previous.cancelled = true;
+          for (final item in _pending) {
+            if (item.responseId == previousId ||
+                item.event.syncResponseId == previousId) {
+              item.cancelled = true;
+            }
+          }
+        }
       }
     }
     _progressResponseId = responseId;
@@ -490,34 +505,12 @@ class BoardRevealCoordinator {
       return null;
     }
 
-    final totalSamples = state.totalSamples;
-    if (totalSamples == null || totalSamples <= 0) return null;
-
-    final anchorIndex =
-        findPhraseWordIndex(state.transcriptWords, item.event.syncAnchorPhrase);
-    if (anchorIndex != null) {
-      final totalWords = state.transcriptWords.length > state.manifestTotalWords
-          ? state.transcriptWords.length
-          : state.manifestTotalWords;
-      if (totalWords > 0) {
-        return (anchorIndex / totalWords * totalSamples).round();
-      }
-    }
-
-    // Anchor unresolved. Only fall back once the transcript picture is
-    // settled (final transcript, manifest, or audio fully received);
-    // before that the anchor may still resolve and early sequential
-    // placement would be a guess.
-    if (!state.transcriptDone && !state.manifestSeen && !state.audioDone) {
-      return null;
-    }
-    final count = state.manifestEventCount > state.nextOrdinal
-        ? state.manifestEventCount
-        : state.nextOrdinal;
-    if (count <= 0) return null;
-    final fraction = (item.ordinal + 1) / (count + 1);
-    final sample = (fraction * totalSamples).round();
-    return sample.clamp(0, totalSamples);
+    // No server manifest sample for this event. The client deliberately
+    // does NOT invent one from transcript word positions: word-count
+    // proportions assume a uniform speaking rate and reveal future
+    // content during pauses. The event stays held until the response
+    // completes playback, when _isReleasable flushes it in order.
+    return null;
   }
 
   /// Extrapolated played samples for [state] at call time. Between native

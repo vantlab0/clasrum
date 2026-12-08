@@ -121,17 +121,31 @@ def test_pcm16_samples_from_b64() -> None:
 
 def test_tracker_manifest_resolves_anchors_in_order() -> None:
     tracker = ResponseBoardSync("r1")
+    # Interleaved generation: audio chunks and transcript deltas arrive in
+    # spoken order, so marks land in the segment each word was generated in.
+    tracker.add_audio_samples(12000)
+    tracker.add_transcript_delta("Today we study photosynthesis. ")
+    tracker.add_audio_samples(24000)  # long explanation segment (pause)
+    tracker.add_transcript_delta("Photosynthesis is the process by which green plants manufacture their food ")
+    tracker.add_audio_samples(12000)
+    tracker.add_transcript_delta("using sunlight.")
     tracker.set_transcript_done(TRANSCRIPT)
-    tracker.add_audio_samples(48000)
     tracker.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "study photosynthesis"})
     tracker.register_event({"event_id": "e2", "sequence": 2, "anchor_phrase": "using sunlight"})
     manifest = tracker.build_manifest()
     assert manifest["response_id"] == "r1"
     assert manifest["total_samples"] == 48000
     assert manifest["total_words"] == len(normalize_to_words(TRANSCRIPT))
+    assert manifest["alignment_source"] == "causal_delta_interleave"
     entries = manifest["events"]
     assert [e["anchor_word_index"] for e in entries] == [2, len(normalize_to_words(TRANSCRIPT)) - 2]
-    assert all(e["synchronization_mode"] == MODE_PHRASE_ANCHOR for e in entries)
+    assert all(e["synchronization_mode"] == "causal_segment" for e in entries)
+    assert all(e["confidence"] == "high" for e in entries)
+    # e1 was generated in the first 12k segment; e2 only after the long
+    # explanation segment -- measured marks, not word fractions (uniform
+    # proportion would place e2 at ~86% = 41k, causal places it at 48k).
+    assert entries[0]["reveal_sample"] == 12000
+    assert entries[1]["reveal_sample"] == 48000
     assert entries[0]["reveal_sample"] < entries[1]["reveal_sample"]
     assert all(0 <= e["reveal_sample"] <= 48000 for e in entries)
 
@@ -158,6 +172,36 @@ def test_tracker_deltas_and_done_preference() -> None:
     assert tracker.effective_transcript() == TRANSCRIPT
 
 
+def test_tracker_repeated_anchor_resolves_to_next_occurrence() -> None:
+    tracker = ResponseBoardSync("r1")
+    tracker.add_audio_samples(12000)
+    tracker.add_transcript_delta("Today photosynthesis is mentioned. ")
+    tracker.add_audio_samples(12000)
+    tracker.add_transcript_delta("Photosynthesis is the process.")
+    tracker.set_transcript_done(
+        "Today photosynthesis is mentioned. Photosynthesis is the process."
+    )
+    tracker.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "photosynthesis is mentioned"})
+    tracker.register_event({"event_id": "e2", "sequence": 2, "anchor_phrase": "photosynthesis is the process"})
+    entries = tracker.build_manifest()["events"]
+    assert [e["anchor_word_index"] for e in entries] == [1, 4]
+    assert entries[0]["reveal_sample"] == 12000
+    assert entries[1]["reveal_sample"] == 24000
+
+
+def test_tracker_all_text_before_audio_is_not_causal() -> None:
+    # Transcript dumped before any audio arrives carries no timing: marks
+    # must not be trusted as alignment (would reveal everything at 0).
+    tracker = ResponseBoardSync("r1")
+    tracker.add_transcript_delta(TRANSCRIPT)
+    tracker.add_audio_samples(48000)
+    tracker.set_transcript_done(TRANSCRIPT)
+    tracker.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "using sunlight"})
+    entry = tracker.build_manifest()["events"][0]
+    assert entry["synchronization_mode"] == MODE_SEQUENTIAL_FALLBACK
+    assert entry["confidence"] == "low"
+
+
 def test_tracker_register_event_dedupes() -> None:
     tracker = ResponseBoardSync("r1")
     assert tracker.register_event({"event_id": "e1", "sequence": 1}) is True
@@ -171,7 +215,10 @@ def test_registry_adopts_orphans_into_speaking_response() -> None:
     orphan.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "welcome"})
     speaker = registry.get_or_create("speech")
     assert speaker.audio_samples == 0
-    speaker.add_audio_samples(48000)
+    speaker.add_audio_samples(24000)
+    speaker.add_transcript_delta("Welcome to ")
+    speaker.add_audio_samples(24000)
+    speaker.add_transcript_delta("matrices today")
     speaker.set_transcript_done("Welcome to matrices today")
     adopted = registry.adopt_orphans_into("speech")
     assert adopted == ["tool-only"]
@@ -179,7 +226,9 @@ def test_registry_adopts_orphans_into_speaking_response() -> None:
     manifest = registry.get("speech").build_manifest()
     assert manifest["response_id"] == "speech"
     assert manifest["events"][0]["anchor_word_index"] == 0
-    assert manifest["events"][0]["reveal_sample"] == 0
+    # Causal mark: "Welcome" was generated in the first 24k segment.
+    assert manifest["events"][0]["reveal_sample"] == 24000
+    assert manifest["events"][0]["synchronization_mode"] == "causal_segment"
     # A tracker that already spoke (flushed) is never adopted away.
     flushed = registry.get_or_create("done-resp")
     flushed.register_event({"event_id": "e2", "sequence": 2})

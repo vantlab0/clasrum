@@ -407,6 +407,24 @@ def rect_from_element(element: Mapping[str, Any], config: LayoutConfig = DEFAULT
     return rect.clamp_to_board(config) if rect is not None else None
 
 
+def _element_page_index(element: Mapping[str, Any], default: int = 0) -> int:
+    raw = element.get("page_index")
+    if raw is None:
+        payload = element.get("payload") if isinstance(element.get("payload"), Mapping) else {}
+        raw = payload.get("page_index")
+    try:
+        return max(0, int(raw))
+    except (TypeError, ValueError):
+        return default
+
+
+def _active_page_of(document: Mapping[str, Any] | None) -> int:
+    try:
+        return max(0, int((document or {}).get("active_page") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
 def _derived_flow_cursors(
     document: Mapping[str, Any] | None, config: LayoutConfig = DEFAULT_CONFIG
 ) -> dict[str, tuple[float, float]]:
@@ -418,10 +436,13 @@ def _derived_flow_cursors(
     natural reading flow instead of first-fitting into earlier holes.
     """
     cursors: dict[str, tuple[int, float, float]] = {}
+    active_page = _active_page_of(document)
     for element in (document or {}).get("elements", []) or []:
         if not isinstance(element, Mapping) or not _is_text_element(element):
             continue
         if element.get("removed_at_sequence") is not None:
+            continue
+        if _element_page_index(element) != active_page:
             continue
         rect = rect_from_element(element, config)
         if rect is None:
@@ -452,8 +473,13 @@ def build_layout_state(document: Mapping[str, Any] | None, config: LayoutConfig 
     state = LayoutState(config=config)
     if not document:
         return state
+    # Only the active page's elements are obstacles on the page being
+    # written; previous pages are history and must not block placement.
+    active_page = _active_page_of(document)
     for element in document.get("elements", []) or []:
         if not isinstance(element, Mapping):
+            continue
+        if _element_page_index(element) != active_page:
             continue
         rect = rect_from_element(element, config)
         if rect is None:

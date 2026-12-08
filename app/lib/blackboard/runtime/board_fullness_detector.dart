@@ -53,6 +53,97 @@ bool shouldReportViewportFull(
       reportedExtentMillis < (snapshot.contentExtent * 1000).round();
 }
 
+/// Outcome of asking whether one incoming content block fits the writing
+/// space left on the active page. This is the fit question the backend
+/// layout engine answers authoritatively per block; the client mirror is
+/// scale/viewport independent because page coordinates are normalized
+/// (zoom changes pixels, never page geometry).
+class BoardPageFitResult {
+  const BoardPageFitResult({
+    required this.fits,
+    required this.remainingHeight,
+    required this.reason,
+  });
+
+  final bool fits;
+
+  /// Normalized writing height left below the current content (>= 0).
+  final double remainingHeight;
+  final String reason;
+}
+
+class BoardPageFit {
+  const BoardPageFit._();
+
+  /// Usable writing area of one page in normalized coordinates (mirrors
+  /// the backend layout safe rect margins).
+  static const BoardRect usableRect = BoardRect(0.04, 0.045, 0.92, 0.91);
+
+  static const double defaultGap = 0.014;
+
+  /// Whether [incoming] can be written on the active page given the
+  /// [currentBounds] already there. A block fits when it lies inside the
+  /// usable rect and does not collide with existing content (expanded by
+  /// [gap]); blocks below the current content always fit geometrically.
+  static BoardPageFitResult evaluate({
+    required BoardRect? currentBounds,
+    required BoardRect incoming,
+    BoardRect usable = usableRect,
+    double gap = defaultGap,
+  }) {
+    final bottom = currentBounds?.bottom ?? usable.y;
+    final remaining = (usable.bottom - bottom).clamp(0.0, double.infinity);
+    if (incoming.isEmpty) {
+      return BoardPageFitResult(
+        fits: true,
+        remainingHeight: remaining,
+        reason: 'empty incoming bounds',
+      );
+    }
+    final inside = incoming.x >= usable.x - 0.001 &&
+        incoming.y >= usable.y - 0.001 &&
+        incoming.right <= usable.right + 0.001 &&
+        incoming.bottom <= usable.bottom + 0.001;
+    if (!inside) {
+      return BoardPageFitResult(
+        fits: false,
+        remainingHeight: remaining,
+        reason: 'outside usable page area',
+      );
+    }
+    if (currentBounds != null && !currentBounds.isEmpty) {
+      final grown = BoardRect(
+        currentBounds.x - gap,
+        currentBounds.y - gap,
+        currentBounds.w + 2 * gap,
+        currentBounds.h + 2 * gap,
+      );
+      if (_intersects(incoming, grown)) {
+        return BoardPageFitResult(
+          fits: false,
+          remainingHeight: remaining,
+          reason: 'collides with page content',
+        );
+      }
+    }
+    return BoardPageFitResult(
+      fits: true,
+      remainingHeight: remaining,
+      reason: 'fits remaining writing space',
+    );
+  }
+
+  /// Whether [incoming] would fit even on an empty page.
+  static bool fitsOnFreshPage(
+    BoardRect incoming, {
+    BoardRect usable = usableRect,
+  }) =>
+      evaluate(currentBounds: null, incoming: incoming, usable: usable).fits;
+
+  static bool _intersects(BoardRect a, BoardRect b) =>
+      a.x < b.right && b.x < a.right && a.y < b.bottom && b.y < a.bottom;
+}
+
 class BoardFullnessDetector {
   const BoardFullnessDetector._();
 
@@ -74,8 +165,7 @@ class BoardFullnessDetector {
   }) {
     final extent = math.max(1.0, contentExtent);
     final visible = visibleRect.clampToExtent(extent);
-    final reachedBottom =
-        visible.bottom >= extent - 0.001 || extent <= 1.0001;
+    final reachedBottom = visible.bottom >= extent - 0.001 || extent <= 1.0001;
     if (visible.isEmpty) {
       return BoardFullnessSnapshot(
         visibleRect: visible,
@@ -104,8 +194,7 @@ class BoardFullnessDetector {
 
     final coveredArea = _coveredArea(visible, clipped);
     final denom = (visible.w * visible.h);
-    final coverage =
-        denom <= 0 ? 0.0 : (coveredArea / denom).clamp(0.0, 1.0);
+    final coverage = denom <= 0 ? 0.0 : (coveredArea / denom).clamp(0.0, 1.0);
     final enoughElements = clipped.length >= minimumElements;
     final isFull = wasFull
         ? coverage >= releaseThreshold

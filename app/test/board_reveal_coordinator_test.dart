@@ -138,24 +138,27 @@ void main() {
     expect(sequences(), [1], reason: 'anchor already passed during playback');
   });
 
-  test('5. delayed transcript resolves anchor locally without manifest', () {
+  test('5. delayed transcript without manifest never guesses a proportional offset', () {
     coordinator.enqueue(syncEvent(
         sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'using sunlight'));
     coordinator.onPlaybackProgress(progress('r1', played: 47000, fed: 48000, total: 48000));
     expect(released, isEmpty, reason: 'no transcript yet: totals alone must not dump');
-    // 17-word transcript; "using sunlight" starts at word 15 ->
-    // 15/17*48000 ~= 42353 samples, already passed at played=47000.
     coordinator.onTranscript(
       responseId: 'r1',
       text: 'Today we study photosynthesis. Photosynthesis is the process by '
           'which green plants manufacture their food using sunlight.',
       isFinal: true,
     );
-    expect(sequences(), [1],
-        reason: 'delayed transcript resolves the anchor; playback already past it');
+    // A word-fraction estimate (15/17) would release here, but speaking
+    // rate is not uniform: with no measured segment mark the event is
+    // held until the response completes instead of being guessed early.
+    expect(released, isEmpty,
+        reason: 'transcript alone must not invent a proportional reveal sample');
+    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'completion flushes in order');
   });
 
-  test('5b. delayed transcript: release when played reaches computed anchor', () {
+  test('5b. delayed transcript + late manifest releases at measured anchor', () {
     coordinator.enqueue(syncEvent(
         sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'using sunlight'));
     coordinator.onTranscript(
@@ -164,12 +167,22 @@ void main() {
           'which green plants manufacture their food using sunlight.',
       isFinal: true,
     );
-    coordinator.onPlaybackProgress(progress('r1', played: 41000, fed: 48000, total: 48000));
-    expect(released, isEmpty);
-    // Anchor sample is 15/17*48000 ~= 42353.
-    coordinator.onPlaybackProgress(progress('r1', played: 42352, fed: 48000, total: 48000));
-    expect(released, isEmpty);
     coordinator.onPlaybackProgress(progress('r1', played: 42353, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'no measured mark yet');
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 42353});
+    expect(sequences(), [1],
+        reason: 'manifest sample already reached by actual playback');
+  });
+
+  test('5c. audio.done with unknown total does not flush before playback', () {
+    coordinator.enqueue(syncEvent(
+        sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 24000});
+    coordinator.onAudioDone('r1');
+    expect(released, isEmpty, reason: 'audio received is not audio played');
+    coordinator.onPlaybackProgress(progress('r1', played: 1000, fed: 48000, total: 48000));
+    expect(released, isEmpty);
+    coordinator.onPlaybackProgress(progress('r1', played: 24000, fed: 48000, total: 48000));
     expect(sequences(), [1]);
   });
 

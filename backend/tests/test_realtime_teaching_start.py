@@ -378,13 +378,20 @@ async def test_invalid_viewport_full_report_is_rejected_without_clear() -> None:
 
 
 @pytest.mark.asyncio
-async def test_manual_board_clear_wipes_once_without_nudging_tutor() -> None:
+async def test_manual_board_clear_allocates_fresh_page_once_without_nudging_tutor() -> None:
+    from app.board.service import BoardService
+
     lesson_id = await _create_lesson()
     async with session_scope() as db:
-        lesson = await db.get(Lesson, lesson_id)
-        assert lesson is not None
-        lesson.last_board_sequence = 4
-        await db.commit()
+        board = BoardService()
+        await board.append_event(
+            db, lesson_id, "write_text",
+            {"text": "First line", "position": {"x": 0.05, "y": 0.1}, "size": {"w": 0.4, "h": 0.08}},
+        )
+        await board.append_event(
+            db, lesson_id, "write_text",
+            {"text": "Second line", "position": {"x": 0.05, "y": 0.25}, "size": {"w": 0.4, "h": 0.08}},
+        )
 
     hub = LessonRealtimeHub()
     ws = FakeWs()
@@ -399,8 +406,9 @@ async def test_manual_board_clear_wipes_once_without_nudging_tutor() -> None:
     async with hub._lock:
         hub._sockets[lesson_id] = socket
         hub._all.setdefault(lesson_id, set()).add(socket)
+    ws.sent.clear()
 
-    request = json.dumps({"type": CLIENT_BOARD_CLEAR, "sequence": 4})
+    request = json.dumps({"type": CLIENT_BOARD_CLEAR, "sequence": 2})
     await hub._handle_client_text(socket, lesson_id, request)
     clears = [
         m
@@ -408,14 +416,21 @@ async def test_manual_board_clear_wipes_once_without_nudging_tutor() -> None:
         if m.get("type") == "board.event" and m["event"].get("type") == "clear"
     ]
     assert len(clears) == 1
+    # Fresh page, not a destructive wipe: previous page stays in history.
+    assert clears[0]["event"]["payload"]["page_transition"] is True
+    assert clears[0]["event"]["payload"]["to_page"] == 1
     assert qwen.prompt_texts == []
+    async with session_scope() as db:
+        document = await BoardService().reconstruct_document(db, lesson_id)
+    assert int(document["active_page"]) == 1
+    assert len(document["elements"]) == 2
 
-    # Duplicate and stale requests cannot wipe the freshly recycled board.
+    # Duplicate and stale requests cannot allocate another page.
     await hub._handle_client_text(socket, lesson_id, request)
     await hub._handle_client_text(
         socket,
         lesson_id,
-        json.dumps({"type": CLIENT_BOARD_CLEAR, "sequence": 3}),
+        json.dumps({"type": CLIENT_BOARD_CLEAR, "sequence": 1}),
     )
     later_clears = [
         m

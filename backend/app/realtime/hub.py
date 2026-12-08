@@ -205,6 +205,9 @@ CLIENT_BOARD_REQUEST_SNAPSHOT = "board.request_snapshot"
 CLIENT_BOARD_BACKFILL = "board.backfill"
 CLIENT_BOARD_VIEWPORT_FULL = "board.viewport_full"
 CLIENT_BOARD_CLEAR = "board.clear"
+CLIENT_BOARD_PAGE_TRANSITION_REQUEST = "board.page_transition_request"
+CLIENT_BOARD_PAGE_TRANSITION_ACK = "board.page_transition_ack"
+MSG_BOARD_PAGE_TRANSITION = "board.page_transition"
 CLIENT_PING = "ping"
 
 
@@ -511,6 +514,13 @@ class LessonSocket:
     last_viewport_cleared_sequence: int = -1
     last_manual_clear_sequence: int = -1
     viewport_clear_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Page-transition protocol: transition_id -> committed event envelope
+    # (for idempotent retry resends), plus the head sequence a transition
+    # was last allocated at (stale-request rejection) and the last ack.
+    page_transition_envelopes: dict[str, dict[str, Any]] = field(default_factory=dict)
+    last_page_transition_at_sequence: int = -1
+    last_page_transition_ack_id: str = ""
+    last_page_transition_ack_sequence: int = -1
     # Per-response speech/board synchronization trackers (phrase anchors,
     # transcript accumulation, response audio sample totals). Bounded.
     board_syncs: ResponseBoardSyncRegistry = field(default_factory=ResponseBoardSyncRegistry)
@@ -2053,6 +2063,149 @@ class LessonRealtimeHub:
             return False
         return True
 
+    async def _allocate_board_page_transition(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        *,
+        transition_id: str,
+        at_sequence: int,
+        reason: str,
+    ) -> dict[str, Any] | None:
+        """Persist one fresh-page transition event (or return the existing one).
+
+        Idempotent by ``transition_id``: retries resend the originally
+        committed envelope instead of allocating a second page. Stale
+        requests (``at_sequence`` already covered by an allocated
+        transition) and requests while the active page is still empty
+        are rejected, so a delayed report can never wipe or skip content
+        written after it was made -- content written after ``at_sequence``
+        precedes the transition in the event stream and stays on the
+        previous page, intact.
+        """
+        transition_id = (transition_id or "").strip()
+        if not transition_id:
+            return None
+        async with socket.viewport_clear_lock:
+            existing = socket.page_transition_envelopes.get(transition_id)
+            if existing is not None:
+                return existing
+            if 0 <= at_sequence <= socket.last_page_transition_at_sequence:
+                logger.info(
+                    "page transition request stale lesson=%s transition_id=%s at_sequence=%s watermark=%s",
+                    lesson_id, transition_id, at_sequence, socket.last_page_transition_at_sequence,
+                )
+                return None
+            from app.board.layout import board_layout_lock as _layout_lock
+
+            board = self._board or BoardService()
+            board.set_publisher(self)
+            async with _layout_lock(lesson_id):
+                async with session_scope() as db:
+                    document = await board.reconstruct_document(db, lesson_id)
+                    active_page = int(document.get("active_page") or 0)
+                    active_elements = [
+                        element
+                        for element in (document.get("elements") or [])
+                        if element.get("removed_at_sequence") is None
+                        and int(element.get("page_index") or (element.get("payload") or {}).get("page_index") or 0)
+                        == active_page
+                    ]
+                    if not active_elements:
+                        logger.info(
+                            "page transition skipped (active page already fresh) lesson=%s transition_id=%s page=%s",
+                            lesson_id, transition_id, active_page,
+                        )
+                        return None
+                    record = await board.append_event(
+                        db,
+                        lesson_id,
+                        EVENT_CLEAR,
+                        {
+                            "scope": "all",
+                            "page_transition": True,
+                            "from_page": active_page,
+                            "to_page": active_page + 1,
+                            "page_id": f"page_{active_page + 1}",
+                            "transition_id": transition_id,
+                            "reason": reason,
+                            "at_sequence": at_sequence,
+                        },
+                        source=BoardEventSource.SYSTEM,
+                        animate=False,
+                    )
+            envelope = record.to_envelope()
+            socket.page_transition_envelopes[transition_id] = envelope
+            if len(socket.page_transition_envelopes) > 8:
+                for stale_id in list(socket.page_transition_envelopes)[:-8]:
+                    socket.page_transition_envelopes.pop(stale_id, None)
+            socket.last_page_transition_at_sequence = max(
+                socket.last_page_transition_at_sequence, int(record.sequence)
+            )
+            socket.last_viewport_cleared_sequence = max(
+                socket.last_viewport_cleared_sequence, at_sequence
+            )
+            logger.info(
+                "board page transition allocated lesson=%s transition_id=%s from_page=%s to_page=%s sequence=%s reason=%s",
+                lesson_id, transition_id, active_page, active_page + 1, record.sequence, reason,
+            )
+            return envelope
+
+    async def _handle_page_transition_request(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        envelope: dict[str, Any],
+    ) -> None:
+        """Client full-board report -> one fresh page, acked by transition_id."""
+        transition_id = str(envelope.get("transition_id") or "").strip()
+        if not transition_id:
+            await _send_error(socket, "invalid_arguments", "page transition needs a transition_id")
+            return
+        try:
+            at_sequence = int(envelope.get("at_sequence") or envelope.get("sequence") or 0)
+        except (TypeError, ValueError):
+            await _send_error(socket, "invalid_arguments", "invalid page transition request")
+            return
+        already = socket.page_transition_envelopes.get(transition_id)
+        allocated = await self._allocate_board_page_transition(
+            socket,
+            lesson_id,
+            transition_id=transition_id,
+            at_sequence=at_sequence,
+            reason=str(envelope.get("reason") or "client_full"),
+        )
+        if allocated is None:
+            return  # stale or already-fresh page; client re-reports if still full
+        if already is None:
+            return  # append_event already published the committed envelope
+        # Retry of a known transition: resend so a client that missed the
+        # first broadcast can still apply it (client dedupes by event_id).
+        try:
+            await socket.websocket.send_json({MSG_TYPE: MSG_BOARD_EVENT, "event": allocated})
+        except Exception:  # pragma: no cover - transport teardown
+            logger.debug("page transition resend failed lesson=%s", lesson_id, exc_info=True)
+
+    async def _handle_page_transition_ack(
+        self,
+        socket: LessonSocket,
+        lesson_id: str,
+        envelope: dict[str, Any],
+    ) -> None:
+        """Record that the client applied the transition (completion half)."""
+        transition_id = str(envelope.get("transition_id") or "").strip()
+        try:
+            sequence = int(envelope.get("sequence") or 0)
+        except (TypeError, ValueError):
+            sequence = 0
+        if transition_id:
+            socket.last_page_transition_ack_id = transition_id
+            socket.last_page_transition_ack_sequence = sequence
+            logger.info(
+                "board page transition ack lesson=%s transition_id=%s sequence=%s",
+                lesson_id, transition_id, sequence,
+            )
+
     async def _handle_viewport_full(
         self,
         socket: LessonSocket,
@@ -2094,7 +2247,12 @@ class LessonRealtimeHub:
         lesson_id: str,
         envelope: dict[str, Any],
     ) -> None:
-        """Explicit student-initiated clear. Idempotent per board sequence."""
+        """Explicit student-initiated fresh page. Idempotent per sequence.
+
+        Routed through the page-transition allocator: the student gets a
+        clean board while the previous page stays in lesson history
+        (a destructive clear would make earlier pages unrevisitable).
+        """
         try:
             sequence = int(envelope.get("sequence") or 0)
         except (TypeError, ValueError):
@@ -2105,15 +2263,16 @@ class LessonRealtimeHub:
             return
         if sequence <= socket.last_manual_clear_sequence:
             return
-        async with socket.viewport_clear_lock:
-            if sequence <= socket.last_manual_clear_sequence:
-                return
-            if sequence <= socket.last_viewport_cleared_sequence:
-                return
-            socket.last_manual_clear_sequence = sequence
-            if not await self._persist_system_board_clear(socket, lesson_id, sequence):
-                return
-            socket.last_viewport_cleared_sequence = sequence
+        socket.last_manual_clear_sequence = sequence
+        allocated = await self._allocate_board_page_transition(
+            socket,
+            lesson_id,
+            transition_id=f"clear-{sequence}",
+            at_sequence=sequence,
+            reason="student_clear",
+        )
+        if allocated is None:
+            return
             logger.info("student board.clear accepted lesson=%s sequence=%s", lesson_id, sequence)
 
     # -- loops -----------------------------------------------------------
@@ -2449,6 +2608,14 @@ class LessonRealtimeHub:
             await self._handle_board_clear(socket, lesson_id, envelope)
             return
 
+        if msg_type == CLIENT_BOARD_PAGE_TRANSITION_REQUEST:
+            await self._handle_page_transition_request(socket, lesson_id, envelope)
+            return
+
+        if msg_type == CLIENT_BOARD_PAGE_TRANSITION_ACK:
+            await self._handle_page_transition_ack(socket, lesson_id, envelope)
+            return
+
         if msg_type == CLIENT_BOARD_BACKFILL:
             after_sequence = int(envelope.get("after_sequence") or 0)
             try:
@@ -2777,38 +2944,55 @@ class LessonRealtimeHub:
                         and etype != "conversation.item.input_audio_transcription.completed"
                     ):
                         socket.response_lifecycles[response_id].has_text = True
-                    if (
-                        response_id
-                        and response_id == socket.active_response_id
-                        and etype != "conversation.item.input_audio_transcription.completed"
-                    ):
-                        socket.current_tutor_transcript += " " + str(event.get("transcript") or event.get("text") or "")
+                    is_transcript_delta = etype.endswith(".delta")
+                    is_transcript_final = etype in {
+                        "conversation.item.input_audio_transcription.completed",
+                        "response.audio_transcript.done",
+                        "response.output_audio_transcript.done",
+                    }
                     entry = self._transcript_entry_from_qwen(lesson_id, event)
                     if entry is not None:
+                        if (
+                            response_id
+                            and response_id == socket.active_response_id
+                            and str(entry.get("speaker")) == "tutor"
+                        ):
+                            if is_transcript_final:
+                                socket.current_tutor_transcript = str(entry.get("text") or "")
+                            elif is_transcript_delta:
+                                # Delta text carries its own spacing; the
+                                # done event replaces this accumulation.
+                                socket.current_tutor_transcript += str(entry.get("text") or "")
                         if str(entry.get("speaker")) == "student":
                             await self._lock_answer_mic(socket, reason="answer_transcribed")
                             socket.waiting_for_student = False
                             socket.auto_continue_count = 0
                             socket.board_intent_nudge_count = 0
-                        logger.info(
-                            "qwen transcript lesson=%s speaker=%s final=%s chars=%s response_id=%s",
-                            lesson_id,
-                            entry.get("speaker"),
-                            etype in {"conversation.item.input_audio_transcription.completed", "response.audio_transcript.done", "response.output_audio_transcript.done"},
-                            len(str(entry.get("text") or "")),
-                            response_id,
-                        )
-                        await self._persist_transcript(lesson_id, entry)
+                        if not is_transcript_delta:
+                            logger.info(
+                                "qwen transcript lesson=%s speaker=%s final=%s chars=%s response_id=%s",
+                                lesson_id,
+                                entry.get("speaker"),
+                                is_transcript_final,
+                                len(str(entry.get("text") or "")),
+                                response_id,
+                            )
+                        # Delta fragments are sync/trigger signals, not
+                        # persisted transcript rows (the done event persists
+                        # the full spoken text exactly once).
+                        if not is_transcript_delta:
+                            await self._persist_transcript(lesson_id, entry)
                         await socket.websocket.send_json({MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
                         if str(entry.get("speaker")) == "tutor" and response_id:
                             sync_tracker = self._board_sync_tracker(socket, response_id)
                             if sync_tracker is not None:
-                                if etype in {
-                                    "response.audio_transcript.done",
-                                    "response.output_audio_transcript.done",
-                                }:
+                                if is_transcript_final:
                                     sync_tracker.set_transcript_done(str(entry.get("text") or ""))
-                                else:
+                                elif is_transcript_delta:
+                                    # Causal mark: cumulative audio samples
+                                    # received up to this generation moment.
+                                    # Audio deltas are handled by this same
+                                    # loop, so interleaving is preserved.
                                     sync_tracker.add_transcript_delta(str(entry.get("text") or ""))
                         if self._trigger_system is not None:
                             try:
@@ -5688,7 +5872,13 @@ class LessonRealtimeHub:
     def _transcript_entry_from_qwen(
         self, lesson_id: str, event: dict[str, Any]
     ) -> dict[str, Any] | None:
-        text = str(event.get("transcript") or event.get("text") or "").strip()
+        etype_hint = str(event.get("type") or "")
+        # Realtime transcript *delta* events carry the fragment in
+        # ``delta`` (done events carry the full ``transcript``). Reading
+        # only transcript/text silently dropped every delta: board-sync
+        # causal marks and client transcript progression never existed.
+        delta_text = event.get("delta") if etype_hint.endswith(".delta") else None
+        text = str(event.get("transcript") or event.get("text") or delta_text or "").strip()
         if not text:
             return None
         # DashScope's input_audio_transcription events have no `speaker` field.
@@ -5966,9 +6156,11 @@ def _teacher_instructions(
         f"write the real definition, intuition, example, or step content itself. "
         f"(7) Teach in natural turns. Explain one small piece clearly, then pause "
         f"and give the student room to respond. Do not monologue for long. Each new "
-        f"board line is placed below the previous one; when space runs out the "
-        f"server smart-erases only the oldest ordinary lines and keeps definitions, "
-        f"formulas and headings. Do not wait for the student after every rhetorical "
+        f"board line is placed below the previous one; when the next line cannot "
+        f"fit the current board page, the server automatically turns to a fresh "
+        f"empty page (the filled page slides away and remains in lesson history "
+        f"for the student to revisit, definitions, formulas and headings included). "
+        f"Keep teaching and writing on the new page. Do not wait for the student after every rhetorical "
         f"question, but do pause after a real teaching point so the conversation "
         f"feels natural. Call wait_for_student ONLY when you have asked a direct "
         f"question and genuinely need the student's answer; that call unlocks the "

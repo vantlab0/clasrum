@@ -1,7 +1,8 @@
-"""Smart erasing: a full text column removes old ordinary lines only.
+"""Fresh pages: a full text column allocates the next page, never erases.
 
-Definitions, headings, equations, highlighted and bold text are preserved.
-The board is never cleared wholesale just because it is full.
+When the next block cannot fit the active page's remaining writing area,
+the backend persists a page-transition event and writes on the new page.
+Nothing is erased: every previous page stays intact in history.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from app.db.session import session_scope
 
 
 @pytest.mark.asyncio
-async def test_board_write_smart_erases_old_lines_and_keeps_definitions(seeded_student, make_lesson):
+async def test_board_write_allocates_fresh_pages_and_keeps_everything(seeded_student, make_lesson):
     lesson = await make_lesson(seeded_student, topic="Cell Biology", subject="Biology")
     registry = ToolRegistry(board=BoardService())
 
@@ -52,25 +53,38 @@ async def test_board_write_smart_erases_old_lines_and_keeps_definitions(seeded_s
         events = await BoardService().get_events(db, lesson["id"])
         document = await BoardService().reconstruct_document(db, lesson["id"])
 
-    # No whole-board clear: smart erasing used per-element erases instead.
-    assert not [event for event in events if event.type == "clear"]
-    erases = [event for event in events if event.type == EVENT_ERASE_ELEMENT]
-    assert erases, "a full text column must smart-erase oldest ordinary lines"
-    assert all(event.source == BoardEventSource.SYSTEM for event in erases)
+    # A full page allocates a fresh page: page-transition clears only --
+    # no element is ever erased to make room.
+    transitions = [
+        event for event in events
+        if event.type == "clear" and (event.payload or {}).get("page_transition") is True
+    ]
+    assert transitions, "a full text column must allocate a fresh page"
+    assert all(event.source == BoardEventSource.SYSTEM for event in transitions)
+    assert not [event for event in events if event.type == EVENT_ERASE_ELEMENT]
+    assert not [
+        event for event in events
+        if event.type == "clear" and (event.payload or {}).get("page_transition") is not True
+    ]
 
-    # The definition is still live (not erased).
+    # The definition is still live on the first page (nothing was erased).
     live_definitions = [
         element
         for element in document["elements"]
         if element.get("removed_at_sequence") is None
         and (element.get("payload") or {}).get("style") == "definition"
     ]
-    assert live_definitions, "smart erasing must preserve definitions"
+    assert live_definitions, "page transitions must preserve earlier pages"
+    assert live_definitions[0].get("page_index") == 0
 
-    # The newest teaching line made it onto the board.
+    # The newest teaching line made it onto a later page.
+    active_page = int(document.get("active_page") or 0)
+    assert active_page >= 1
     live_texts = [
         (element.get("payload") or {}).get("text")
         for element in document["elements"]
         if element.get("removed_at_sequence") is None
+        and int(element.get("page_index") or 0) == active_page
     ]
     assert "Teaching line 39" in live_texts
+    assert [page["page_index"] for page in document["pages"]] == list(range(active_page + 1))

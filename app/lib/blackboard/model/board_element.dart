@@ -19,6 +19,7 @@ class BoardElement {
     this.color,
     this.groupId,
     this.parentId,
+    this.pageIndex = 0,
     required this.createdSequence,
     this.updatedSequence,
     this.removedAtSequence,
@@ -51,6 +52,10 @@ class BoardElement {
           json['parentId'] ??
           rawPayload['parent_id'] ??
           rawPayload['parentId']),
+      pageIndex:
+          (asDouble(json['page_index'] ?? rawPayload['page_index'])?.round() ??
+                  0)
+              .clamp(0, 100000),
       createdSequence: asDouble(json['created_sequence'])?.round() ?? 0,
       updatedSequence: asDouble(json['updated_sequence'])?.round(),
       removedAtSequence: asDouble(json['removed_at_sequence'])?.round(),
@@ -74,6 +79,10 @@ class BoardElement {
   /// are validation failures, never silently accepted.
   final String? groupId;
   final String? parentId;
+
+  /// 0-based index of the board page this element was written on. Elements
+  /// from before page tracking default to page 0.
+  final int pageIndex;
 
   final int createdSequence;
   final int? updatedSequence;
@@ -99,7 +108,8 @@ class BoardElement {
     if (isEquation) return true;
     final styleName = _str(payload['style'])?.toLowerCase();
     if (styleName == 'equation') return true;
-    if (styleName == 'math' && _str(payload['latex'])?.trim().isNotEmpty == true) {
+    if (styleName == 'math' &&
+        _str(payload['latex'])?.trim().isNotEmpty == true) {
       return true;
     }
     return false;
@@ -163,6 +173,7 @@ class BoardElement {
     bool clearGroupId = false,
     String? parentId,
     bool clearParentId = false,
+    int? pageIndex,
     int? createdSequence,
     int? updatedSequence,
     bool clearUpdatedSequence = false,
@@ -181,6 +192,7 @@ class BoardElement {
       color: clearColor ? null : (color ?? this.color),
       groupId: clearGroupId ? null : (groupId ?? this.groupId),
       parentId: clearParentId ? null : (parentId ?? this.parentId),
+      pageIndex: pageIndex ?? this.pageIndex,
       createdSequence: createdSequence ?? this.createdSequence,
       updatedSequence: clearUpdatedSequence
           ? null
@@ -215,8 +227,10 @@ class BoardElement {
           // Every element of one generated drawing plan is intentionally one
           // composite group, even when the plan expands into several records.
           (event.kind == BoardEventType.drawPlan ? 'plan:$id' : null),
-      parentId: event.parentId ??
-          _str(payload['parent_id'] ?? payload['parentId']),
+      parentId:
+          event.parentId ?? _str(payload['parent_id'] ?? payload['parentId']),
+      pageIndex:
+          (asDouble(payload['page_index'])?.round() ?? 0).clamp(0, 100000),
       createdSequence: sequence,
     );
   }
@@ -232,6 +246,7 @@ class BoardElement {
         if (color != null) 'color': color,
         if (groupId != null) 'group_id': groupId,
         if (parentId != null) 'parent_id': parentId,
+        'page_index': pageIndex,
         'created_sequence': createdSequence,
         if (updatedSequence != null) 'updated_sequence': updatedSequence,
         if (removedAtSequence != null) 'removed_at_sequence': removedAtSequence,

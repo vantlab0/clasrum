@@ -37,11 +37,16 @@ void main() {
   });
 
   test('full board automatically shifts left to a fresh blank board', () {
-    expect(liveScreen, contains('_shiftBoardToFreshPage(snapshot.sequence)'));
-    expect(liveScreen, contains('requestBoardClear(sequence: sequence)'));
+    // Fullness asks the server for a fresh page (idempotent transition id);
+    // the committed transition event drives the two-page slide.
+    expect(liveScreen, contains('_requestFreshPage(snapshot.sequence)'));
+    expect(liveScreen, contains('requestPageTransition('));
+    expect(liveScreen, contains('_beginBoardPageShift(event)'));
+    expect(liveScreen, contains('_transitionOldPageController'));
     expect(liveScreen, contains('_boardShiftController'));
     expect(liveScreen, contains('Transform.translate'));
     expect(liveScreen, contains('_maybeFinishBoardShiftAfterClear'));
+    expect(liveScreen, contains('ackPageTransition('));
   });
 
   test('wave bars show only while listening, mic icon otherwise', () {

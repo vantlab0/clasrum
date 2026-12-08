@@ -199,7 +199,7 @@ async def test_board_events_tagged_and_manifest_precedes_audio() -> None:
 
     # Wait for the gated audio flush, then end the stream.
     for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
-        if ws.of_type(MSG_AUDIO_DELTA):
+        if ws.of_type(MSG_AUDIO_DELTA) and ws.of_type(MSG_BOARD_SYNC):
             break
         await asyncio.sleep(0.01)
     await qwen.aclose()
@@ -268,7 +268,9 @@ async def test_tool_only_response_events_adopted_by_speaking_continuation() -> N
     await asyncio.sleep(0.05)
     assert ws.of_type(MSG_BOARD_SYNC) == [], "no manifest for a silent tool response"
 
-    # r2: the speaking continuation response.
+    # r2: the speaking continuation response. Transcript deltas (``delta``
+    # field, as on the real wire) interleave with audio deltas, so the
+    # hub can causally mark each word's sample segment.
     qwen.push({"type": "response.created", "response": {"id": "r2", "status": "in_progress"}})
     for seq in range(DELTA_COUNT):
         qwen.push(
@@ -279,6 +281,22 @@ async def test_tool_only_response_events_adopted_by_speaking_continuation() -> N
                 "sequence": seq,
             }
         )
+        if seq == 4:
+            qwen.push(
+                {
+                    "type": "response.output_audio_transcript.delta",
+                    "response_id": "r2",
+                    "delta": "Welcome to matrices today. ",
+                }
+            )
+        if seq == 14:
+            qwen.push(
+                {
+                    "type": "response.output_audio_transcript.delta",
+                    "response_id": "r2",
+                    "delta": "A matrix is a grid of numbers.",
+                }
+            )
     qwen.push(
         {
             "type": "response.audio_transcript.done",
@@ -313,7 +331,10 @@ async def test_tool_only_response_events_adopted_by_speaking_continuation() -> N
     entries = manifest["events"]
     assert len(entries) == 1
     assert entries[0]["anchor_word_index"] == 0
-    assert entries[0]["reveal_sample"] == 0
+    # Causal segment: "Welcome" delta arrived after 5 audio chunks
+    # (seq 0..4 == 5 * 1200 samples), not at a word-fraction estimate.
+    assert entries[0]["synchronization_mode"] == "causal_segment"
+    assert entries[0]["reveal_sample"] == 5 * 1200
     first_audio = ws.of_type(MSG_AUDIO_DELTA)[0]
     assert ws.sent.index(manifest) < ws.sent.index(first_audio)
 
@@ -346,6 +367,97 @@ async def test_missing_transcript_manifest_uses_sequential_fallback() -> None:
 
 
 @pytest.mark.asyncio
+async def test_transcript_delta_field_drives_causal_manifest() -> None:
+    """Real wire shape: transcript fragments live in ``delta``, interleaved
+    with audio deltas. The hub must forward them and mark anchors causally
+    (a long silent explanation segment must push later anchors later)."""
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    qwen.push(_tool_call("c1", {"text": "Photosynthesis", "style": "h2", "anchor_phrase": "study photosynthesis"}))
+    qwen.push(_tool_call("c2", {"text": "Definition", "style": "definition", "anchor_phrase": "using sunlight"}))
+    for seq in range(DELTA_COUNT):
+        qwen.push({"type": "response.audio.delta", "response_id": "r1", "delta": DELTA_B64, "sequence": seq})
+        if seq == 2:
+            qwen.push({"type": "response.output_audio_transcript.delta", "response_id": "r1", "delta": "Today we study photosynthesis. "})
+        if seq == 12:
+            # Long pause/explanation (silent samples) before the next words.
+            qwen.push({"type": "response.output_audio_transcript.delta", "response_id": "r1", "delta": "Photosynthesis is the process by which green plants manufacture their food "})
+        if seq == 18:
+            qwen.push({"type": "response.output_audio_transcript.delta", "response_id": "r1", "delta": "using sunlight."})
+    qwen.push({"type": "response.audio_transcript.done", "response_id": "r1", "speaker": "tutor", "transcript": TRANSCRIPT})
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+
+    for _ in range(1000):
+        if ws.of_type(MSG_AUDIO_DELTA) and ws.of_type(MSG_BOARD_SYNC):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    manifests = ws.of_type(MSG_BOARD_SYNC)
+    assert len(manifests) == 1
+    entries = manifests[0]["events"]
+    assert [e["synchronization_mode"] for e in entries] == ["causal_segment", "causal_segment"]
+    # Anchor deltas arrived after seq 2 (3 chunks) and seq 18 (19 chunks).
+    assert entries[0]["reveal_sample"] == 3 * 1200
+    assert entries[1]["reveal_sample"] == 19 * 1200
+    # Transcript deltas were forwarded to the client as fragments.
+    entries_ws = [m for m in ws.sent if m.get("type") == "transcript.entry"]
+    assert any("study photosynthesis" in str(m.get("entry", {}).get("text") or "") for m in entries_ws)
+
+
+async def test_page_transition_request_dedupes_and_rejects_stale() -> None:
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    async with session_scope() as db:
+        await BoardService().append_event(
+            db, lesson_id, "write_text",
+            {"text": "Page one line", "position": {"x": 0.05, "y": 0.1}, "size": {"w": 0.4, "h": 0.08}},
+        )
+    ws.sent.clear()
+
+    await hub._handle_page_transition_request(socket, lesson_id, {
+        "transition_id": "pt-1", "at_sequence": 1, "reason": "client_full",
+    })
+    await hub._handle_page_transition_request(socket, lesson_id, {
+        "transition_id": "pt-1", "at_sequence": 1, "reason": "client_full",
+    })
+    transitions = [
+        m for m in ws.sent
+        if m.get("type") == MSG_BOARD_EVENT
+        and (m.get("event") or {}).get("type") == "clear"
+        and ((m.get("event") or {}).get("payload") or {}).get("page_transition") is True
+    ]
+    # One committed transition (first broadcast) + one idempotent resend.
+    assert len(transitions) == 2
+    assert transitions[0]["event"]["event_id"] == transitions[1]["event"]["event_id"]
+    payload = transitions[0]["event"]["payload"]
+    assert payload["from_page"] == 0 and payload["to_page"] == 1
+    assert payload["transition_id"] == "pt-1"
+
+    # Stale request (at_sequence already covered) allocates nothing.
+    ws.sent.clear()
+    await hub._handle_page_transition_request(socket, lesson_id, {
+        "transition_id": "pt-stale", "at_sequence": 1, "reason": "client_full",
+    })
+    assert ws.of_type(MSG_BOARD_EVENT) == []
+
+    # Ack is recorded.
+    await hub._handle_page_transition_ack(socket, lesson_id, {
+        "transition_id": "pt-1", "sequence": transitions[0]["event"]["sequence"],
+    })
+    assert socket.last_page_transition_ack_id == "pt-1"
+
+    # Previous page content survives on page 0.
+    async with session_scope() as db:
+        document = await BoardService().reconstruct_document(db, lesson_id)
+    assert int(document["active_page"]) == 1
+    texts = [(e.get("payload") or {}).get("text") for e in document["elements"]]
+    assert "Page one line" in texts
+
+
 async def test_cancelled_response_sends_truncated_and_no_audio() -> None:
     hub, socket, ws, qwen, lesson_id = await _setup()
     task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
