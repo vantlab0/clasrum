@@ -2661,6 +2661,15 @@ class LessonRealtimeHub:
                     )
                     if response_id:
                         socket.response_lifecycles[response_id] = ResponseLifecycle(response_id=response_id, created_at=time.monotonic(), status="created")
+                        # Adopt board-sync records orphaned by silent tool-only
+                        # responses: this response is the one that will speak
+                        # their content, so it owns their reveal manifest.
+                        adopted = socket.board_syncs.adopt_orphans_into(response_id)
+                        if adopted:
+                            logger.info(
+                                "board sync adopted lesson=%s into_response=%s from=%s",
+                                lesson_id, response_id, adopted,
+                            )
                         gate = self._response_gate(socket, response_id)
                         if gate is not None and audio_only_recovery:
                             gate.audio_only_recovery = True
@@ -4349,9 +4358,18 @@ class LessonRealtimeHub:
         # response produced board events; audio is never delayed by it
         # beyond this one best-effort frame.
         tracker = socket.board_syncs.get(gate.response_id)
-        if tracker is not None and tracker.events:
+        if tracker is not None and tracker.events and gate.had_audio:
             await self._send_board_sync_manifest(socket, tracker)
             tracker.flushed = True
+        elif tracker is not None and tracker.events:
+            # Tool-only response (no audio): the spoken explanation arrives
+            # in the continuation response. Defer the manifest; the tracker
+            # is adopted into that response at response.created so anchors
+            # resolve against the speech the student actually hears.
+            logger.info(
+                "board sync deferred (tool-only response) lesson=%s response_id=%s events=%s",
+                socket.lesson_id, gate.response_id, len(tracker.events),
+            )
         if gate.buffer:
             entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
             gate.buffer.clear()

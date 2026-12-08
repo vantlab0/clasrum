@@ -349,6 +349,38 @@ class ResponseBoardSyncRegistry:
         if response_id:
             self._by_response.pop(response_id, None)
 
+    def adopt_orphans_into(self, target_response_id: str) -> list[str]:
+        """Move sync records from silent (tool-only) responses to the speaker.
+
+        In this hub's flow a board tool call completes inside a response that
+        carries no audio at all; the spoken explanation is the hub-requested
+        *continuation* response that follows it. A tracker with registered
+        events but zero audio samples and no manifest sent yet is therefore
+        an orphan: its events belong to the next speaking response. Adopting
+        them lets the manifest resolve anchors against the transcript and
+        audio totals of the response the student actually hears.
+        """
+        target_id = (target_response_id or "").strip()
+        if not target_id:
+            return []
+        target = self.get_or_create(target_id)
+        assert target is not None
+        adopted: list[str] = []
+        for source_id, source in list(self._by_response.items()):
+            if source_id == target_id:
+                continue
+            if not source.events or source.flushed or source.audio_samples > 0:
+                continue
+            for record in source.events:
+                target.register_event(record)
+            if source.transcript_delta_text and not target.transcript_delta_text:
+                target.transcript_delta_text = source.transcript_delta_text
+            if target.transcript_done_text is None and source.transcript_done_text:
+                target.transcript_done_text = source.transcript_done_text
+            self._by_response.pop(source_id, None)
+            adopted.append(source_id)
+        return adopted
+
     def __len__(self) -> int:
         return len(self._by_response)
 

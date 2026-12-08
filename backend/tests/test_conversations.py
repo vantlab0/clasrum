@@ -200,3 +200,78 @@ async def test_topic_learning_cannot_use_another_students_course(client, seeded_
 async def test_auth_required(client, seeded_student):
     assert (await client.post("/api/v1/conversations", json={})).status_code == 401
     assert (await client.get("/api/v1/conversations")).status_code == 401
+
+
+# ---------------------------------------------------------------------------
+# auto-title / AI rename / manual-rename protection / empty-chat listing
+# ---------------------------------------------------------------------------
+
+
+async def _wait_title(client, headers, cid, expected, timeout_s: float = 5.0) -> str:
+    import asyncio
+
+    deadline = asyncio.get_event_loop().time() + timeout_s
+    last = None
+    while asyncio.get_event_loop().time() < deadline:
+        body = (await client.get(f"/api/v1/conversations/{cid}", headers=headers)).json()
+        last = body.get("title")
+        if last == expected:
+            return last
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"title never became {expected!r} (last={last!r})")
+
+
+async def test_auto_title_then_ai_rename_and_manual_rename_protection(
+    client, seeded_student, auth_headers, monkeypatch
+):
+    import app.conversations.service as conv_service
+
+    title_calls = {"n": 0}
+
+    async def fake_generate_reply(*, settings, system_prompt, history, user_message, attachments=None):
+        if "chat title" in system_prompt:
+            title_calls["n"] += 1
+            return f"Auto Title {title_calls['n']}"
+        return "A helpful reply."
+
+    monkeypatch.setattr(conv_service, "generate_reply", fake_generate_reply)
+    h = auth_headers(seeded_student)
+    cid = (await client.post("/api/v1/conversations", json={}, headers=h)).json()["id"]
+
+    # First exchange: AI generates the title in the background.
+    await client.post(f"/api/v1/conversations/{cid}/messages", json={"content": "hi"}, headers=h)
+    assert await _wait_title(client, h, cid, "Auto Title 1") == "Auto Title 1"
+
+    # Turns 2-4: no rename; turn 5: AI renames from the conversation.
+    for i in range(2, 6):
+        await client.post(
+            f"/api/v1/conversations/{cid}/messages", json={"content": f"msg {i}"}, headers=h
+        )
+    assert await _wait_title(client, h, cid, "Auto Title 2") == "Auto Title 2"
+
+    # A manual rename is the user's: later AI renames must not overwrite it.
+    r = await client.patch(
+        f"/api/v1/conversations/{cid}", json={"title": "My Custom Title"}, headers=h
+    )
+    assert r.status_code == 200, r.text
+    for i in range(6, 11):
+        await client.post(
+            f"/api/v1/conversations/{cid}/messages", json={"content": f"msg {i}"}, headers=h
+        )
+    import asyncio
+
+    await asyncio.sleep(0.5)
+    body = (await client.get(f"/api/v1/conversations/{cid}", headers=h)).json()
+    assert body["title"] == "My Custom Title"
+
+
+async def test_empty_general_chat_hidden_from_listing_until_first_message(
+    client, seeded_student, auth_headers
+):
+    h = auth_headers(seeded_student)
+    cid = (await client.post("/api/v1/conversations", json={}, headers=h)).json()["id"]
+    lst = (await client.get("/api/v1/conversations?conversation_mode=general_chat", headers=h)).json()
+    assert all(i["id"] != cid for i in lst["items"]), "empty general chat must not clutter history"
+    await client.post(f"/api/v1/conversations/{cid}/messages", json={"content": "hello"}, headers=h)
+    lst = (await client.get("/api/v1/conversations?conversation_mode=general_chat", headers=h)).json()
+    assert any(i["id"] == cid for i in lst["items"])

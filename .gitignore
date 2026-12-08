@@ -16,3 +16,7 @@ data/
 web.local.env
 app/web.local.env
 .secrets
+
+# Local DB backups (never commit)
+backend/*.db.bak-*
+backend/dev.db

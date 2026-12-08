@@ -316,6 +316,36 @@ void main() {
     expect(sequences(), [1], reason: 'completion releases instead of wedging forever');
   });
 
+  test('16. tool-only producing response re-associates to speaking manifest', () {
+    // Board event produced by silent tool response r_tool; the manifest (and
+    // all playback) belongs to the speaking continuation r_speech.
+    coordinator.enqueue(syncEvent(
+        sequence: 1, eventId: 'e1', responseId: 'r_tool', anchor: 'welcome to matrices'));
+    coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'no manifest yet: held, not dumped by other audio');
+    manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
+    expect(released, isEmpty, reason: 're-associated, but anchor not reached at 6000');
+    coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
+    expect(released, isEmpty);
+    coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'released against the speaking response playback');
+  });
+
+  test('17. zero-audio manifest safety: flush once another response plays', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r_tool', anchor: 'title'));
+    coordinator.onManifest(<String, dynamic>{
+      'response_id': 'r_tool',
+      'total_samples': 0,
+      'total_words': 0,
+      'events': <Map<String, dynamic>>[
+        {'event_id': 'e1', 'reveal_sample': null},
+      ],
+    });
+    coordinator.onPlaybackProgress(progress('r_speech', played: 100, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'orphaned zero-audio state must not wedge the queue');
+  });
+
   test('events without sync metadata pass through immediately', () {
     coordinator.enqueue(BoardEvent.fromJson(<String, dynamic>{
       'event_id': 'hist1',

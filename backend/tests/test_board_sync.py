@@ -165,6 +165,29 @@ def test_tracker_register_event_dedupes() -> None:
     assert len(tracker.events) == 1
 
 
+def test_registry_adopts_orphans_into_speaking_response() -> None:
+    registry = ResponseBoardSyncRegistry()
+    orphan = registry.get_or_create("tool-only")
+    orphan.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "welcome"})
+    speaker = registry.get_or_create("speech")
+    assert speaker.audio_samples == 0
+    speaker.add_audio_samples(48000)
+    speaker.set_transcript_done("Welcome to matrices today")
+    adopted = registry.adopt_orphans_into("speech")
+    assert adopted == ["tool-only"]
+    assert registry.get("tool-only") is None
+    manifest = registry.get("speech").build_manifest()
+    assert manifest["response_id"] == "speech"
+    assert manifest["events"][0]["anchor_word_index"] == 0
+    assert manifest["events"][0]["reveal_sample"] == 0
+    # A tracker that already spoke (flushed) is never adopted away.
+    flushed = registry.get_or_create("done-resp")
+    flushed.register_event({"event_id": "e2", "sequence": 2})
+    flushed.flushed = True
+    assert registry.adopt_orphans_into("speech") == []
+    assert registry.get("done-resp") is not None
+
+
 def test_registry_is_bounded() -> None:
     registry = ResponseBoardSyncRegistry(max_responses=2)
     registry.get_or_create("a").flushed = True

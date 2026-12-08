@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings, get_settings
 from app.core import errors
 from app.db.constants import LessonStatus, Speaker
-from app.db.models import Course, CourseTopic, Lesson, User
+from app.db.models import Course, CourseTopic, Lesson, LessonTranscript, User
 from app.db.repositories import create_lesson as create_lesson_row
 from app.graph import service as graph_service
 from app.graph.memory import record_observation, update_mastery
@@ -186,6 +186,24 @@ async def list_conversations(
     # MiniGPT conversation listing only shows MiniGPT-owned conversations;
     # live-tutor lessons (separate architecture) are not mixed in.
     mini = [l for l in rows if (l.session_metadata or {}).get("conversation_kind") == "mini_gpt"]
+    # Empty general chats are drafts, not conversations: opening MiniGPT must
+    # never clutter history with a chat the user never typed in. (Topic
+    # learning conversations carry a persisted plan and stay listed.)
+    general_ids = [l.id for l in mini if _mode_of(l) == CONVERSATION_MODE_GENERAL_CHAT]
+    if general_ids:
+        counts = dict(
+            (
+                await db.execute(
+                    select(LessonTranscript.lesson_id, LessonTranscript.entry_count).where(
+                        LessonTranscript.lesson_id.in_(general_ids)
+                    )
+                )
+            ).all()
+        )
+        mini = [
+            l for l in mini
+            if _mode_of(l) != CONVERSATION_MODE_GENERAL_CHAT or counts.get(l.id, 0) > 0
+        ]
     # pinned chats first, then by recent activity
     mini.sort(key=lambda l: bool((l.session_metadata or {}).get("pinned", False)), reverse=True)
     total = len(mini)
@@ -308,6 +326,28 @@ async def _apply_assessment(db: AsyncSession, lesson: Lesson, assessment: dict[s
 
 _DEFAULT_TITLES = {"", "General chat", "Topic learning", "Conversation", "New chat"}
 
+#: Strong references to background title tasks. A bare ``asyncio.create_task``
+#: whose result is discarded can be garbage-collected the moment it suspends
+#: on IO — which silently killed auto-titling in production (no error, no
+#: title). Retained here until completion; exceptions are logged, not lost.
+_background_tasks: set[asyncio.Task[None]] = set()
+
+
+def _spawn_title_task(coro: Any) -> asyncio.Task[None]:
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+
+    def _done(done_task: asyncio.Task[None]) -> None:
+        _background_tasks.discard(done_task)
+        if done_task.cancelled():
+            return
+        exc = done_task.exception()
+        if exc is not None:
+            logger.warning("auto title generation failed", exc_info=exc)
+
+    task.add_done_callback(_done)
+    return task
+
 
 def _auto_title(content: str, max_len: int = 60) -> str:
     text = " ".join((content or "").split())
@@ -316,8 +356,18 @@ def _auto_title(content: str, max_len: int = 60) -> str:
     return text[:max_len].rsplit(" ", 1)[0].rstrip() + "…"
 
 
-async def _maybe_auto_title_bg(lesson_id: str, content: str, reply: str, settings: Settings) -> None:
-    """AI-generate a chat title in the background after the first AI response."""
+async def _maybe_auto_title_bg(
+    lesson_id: str, content: str, reply: str, settings: Settings, tutor_turn: int = 1
+) -> None:
+    """AI-generate (then periodically rename) a chat title in the background.
+
+    Policy: a default title gets one on the first exchange and retries on
+    every later turn until it succeeds; an AI-generated title is *renamed*
+    from the recent conversation every 5 tutor turns so it tracks the chat;
+    a user-set title (``title_auto`` False) is never overwritten. The turn
+    number is snapshotted by the caller at reply time, so slow background
+    execution can never miss its window the way a history recount could.
+    """
     try:
         from app.db.session import session_scope
 
@@ -325,39 +375,51 @@ async def _maybe_auto_title_bg(lesson_id: str, content: str, reply: str, setting
             lesson = await db.get(Lesson, lesson_id)
             if lesson is None:
                 return
+            meta = dict(lesson.session_metadata or {})
             current = (lesson.topic_title or lesson.topic or "").strip()
-            if current not in _DEFAULT_TITLES:
-                return  # already has a real/custom title
+            is_default = current in _DEFAULT_TITLES
+            is_auto = bool(meta.get("title_auto"))
+            if not is_default and not is_auto:
+                return  # real curriculum topic title or a user's own rename
+            if is_auto and not is_default and tutor_turn > 1 and tutor_turn % 5 != 0:
+                return  # rename cadence: every 5th tutor turn
             history = await _history_for_model(db, lesson.id)
-            tutor_turns = sum(1 for m in history if m.get("role") == "assistant" and m.get("content").strip())
-            if tutor_turns > 1:
-                return  # only after the first AI response
-            title = await _generate_ai_title(settings, content, reply)
-            if not title:
+            recent = "\n".join(
+                f"{m['role']}: {m['content'][:300]}" for m in history[-6:]
+            ) or f"User: {content}\nAssistant: {reply}"
+            title = await _generate_ai_title(settings, content, reply, recent)
+            if not title or title == current:
                 return
             lesson.topic_title = title
             # Keep topic in sync for UIs that read topic instead of topic_title.
             if (lesson.topic or "").strip() in _DEFAULT_TITLES:
                 lesson.topic = title
+            meta["title_auto"] = True
+            meta["title_turn"] = tutor_turn
+            lesson.session_metadata = meta
             await db.flush()
     except Exception:  # noqa: BLE001 - title generation must never break chat
         logger.warning("auto title generation failed lesson_id=%s", lesson_id, exc_info=True)
 
 
-async def _generate_ai_title(settings: Settings, content: str, reply: str) -> str:
+async def _generate_ai_title(
+    settings: Settings, content: str, reply: str, recent_transcript: str = ""
+) -> str:
     """Ask the model for a concise title; fall back to a truncated snippet."""
-    snippet = _auto_title(reply or content)
+    snippet = _auto_title(content or reply)
     try:
         raw = await generate_reply(
             settings=settings,
             system_prompt=(
-                "Generate a very short, specific chat title (3-6 words). "
-                "Use the user's topic/intent. No quotes, no emojis, no trailing punctuation. "
+                "Generate a very short, specific chat title (3-6 words) for this "
+                "conversation. Use the main topic/intent of the exchange. "
+                "No quotes, no emojis, no trailing punctuation. "
                 "Output ONLY the title."
             ),
             history=[],
             user_message=(
-                ("User: " + (content or "").strip() + "\nAssistant: " + (reply or "").strip())[:2000]
+                recent_transcript.strip()[:2000]
+                or (("User: " + (content or "").strip() + "\nAssistant: " + (reply or "").strip())[:2000])
                 or snippet
             ),
             attachments=None,
@@ -404,8 +466,9 @@ async def send_message(
 
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
-    # background auto-title after first AI response
-    asyncio.create_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings))
+    # Background auto-title / rename (strong-referenced task; see _spawn_title_task).
+    tutor_turn = sum(1 for m in history if m.get("role") == "assistant") + 1
+    _spawn_title_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings, tutor_turn))
 
     lesson.last_activity_at = _utcnow()
     await db.flush()
@@ -479,8 +542,9 @@ async def stream_message(
     clean_reply, assessment = strip_assessment_block(full)
     await append_transcript_entry(db, lesson.id, Speaker.TUTOR, clean_reply)
     await _apply_assessment(db, lesson, assessment, student_answer=content)
-    # background auto-title after first AI response
-    asyncio.create_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings))
+    # Background auto-title / rename (strong-referenced task; see _spawn_title_task).
+    tutor_turn = sum(1 for m in history if m.get("role") == "assistant") + 1
+    _spawn_title_task(_maybe_auto_title_bg(lesson.id, content, clean_reply, settings, tutor_turn))
     lesson.last_activity_at = _utcnow()
     await db.flush()
 

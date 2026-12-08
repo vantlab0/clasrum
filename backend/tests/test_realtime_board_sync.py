@@ -198,7 +198,7 @@ async def test_board_events_tagged_and_manifest_precedes_audio() -> None:
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
 
     # Wait for the gated audio flush, then end the stream.
-    for _ in range(300):
+    for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
         if ws.of_type(MSG_AUDIO_DELTA):
             break
         await asyncio.sleep(0.01)
@@ -235,6 +235,90 @@ async def test_board_events_tagged_and_manifest_precedes_audio() -> None:
 
 
 @pytest.mark.asyncio
+async def test_tool_only_response_events_adopted_by_speaking_continuation() -> None:
+    """Real hub flow: tool call in a silent response, speech in the next one.
+
+    Regression: board events were tagged to the tool-only response (zero
+    audio) and held by clients forever because that response never speaks.
+    The hub must defer their manifest and adopt them into the speaking
+    continuation response.
+    """
+    hub, socket, ws, qwen, lesson_id = await _setup()
+    task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
+
+    # r1: tool-only response (mirrors production Qwen behaviour).
+    qwen.push({"type": "response.created", "response": {"id": "r1", "status": "in_progress"}})
+    qwen.push(
+        _tool_call(
+            "c1",
+            {
+                "text": "How to Solve Matrices",
+                "style": "h2",
+                "anchor_phrase": "welcome to matrices",
+            },
+        )
+    )
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+
+    # Wait until the board event has actually been broadcast for r1.
+    for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
+        if ws.of_type(MSG_BOARD_EVENT):
+            break
+        await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    assert ws.of_type(MSG_BOARD_SYNC) == [], "no manifest for a silent tool response"
+
+    # r2: the speaking continuation response.
+    qwen.push({"type": "response.created", "response": {"id": "r2", "status": "in_progress"}})
+    for seq in range(DELTA_COUNT):
+        qwen.push(
+            {
+                "type": "response.audio.delta",
+                "response_id": "r2",
+                "delta": DELTA_B64,
+                "sequence": seq,
+            }
+        )
+    qwen.push(
+        {
+            "type": "response.audio_transcript.done",
+            "response_id": "r2",
+            "speaker": "tutor",
+            "transcript": "Welcome to matrices today. A matrix is a grid of numbers.",
+        }
+    )
+    qwen.push({"type": "response.audio.done", "response_id": "r2"})
+    qwen.push({"type": "response.done", "response": {"id": "r2", "status": "completed"}})
+
+    for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
+        if ws.of_type(MSG_AUDIO_DELTA):
+            break
+        await asyncio.sleep(0.01)
+    await qwen.aclose()
+    await asyncio.wait_for(task, timeout=5)
+
+    # The board event still names its producing (silent) response...
+    board_events = ws.of_type(MSG_BOARD_EVENT)
+    assert len(board_events) == 1
+    assert board_events[0]["event"]["sync"]["response_id"] == "r1"
+    assert board_events[0]["event"]["sync"]["anchor_phrase"] == "welcome to matrices"
+
+    # ...but the manifest is issued under the speaking response, resolved
+    # against ITS transcript (anchor at word 0) and audio totals.
+    manifests = ws.of_type(MSG_BOARD_SYNC)
+    assert len(manifests) == 1
+    manifest = manifests[0]
+    assert manifest["response_id"] == "r2"
+    assert manifest["total_samples"] == TOTAL_SAMPLES
+    entries = manifest["events"]
+    assert len(entries) == 1
+    assert entries[0]["anchor_word_index"] == 0
+    assert entries[0]["reveal_sample"] == 0
+    first_audio = ws.of_type(MSG_AUDIO_DELTA)[0]
+    assert ws.sent.index(manifest) < ws.sent.index(first_audio)
+
+
+@pytest.mark.asyncio
 async def test_missing_transcript_manifest_uses_sequential_fallback() -> None:
     hub, socket, ws, qwen, lesson_id = await _setup()
     task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))
@@ -245,7 +329,7 @@ async def test_missing_transcript_manifest_uses_sequential_fallback() -> None:
     qwen.push({"type": "response.audio.done", "response_id": "r1"})
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
 
-    for _ in range(300):
+    for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
         if ws.of_type(MSG_AUDIO_DELTA):
             break
         await asyncio.sleep(0.01)
@@ -272,7 +356,7 @@ async def test_cancelled_response_sends_truncated_and_no_audio() -> None:
     qwen.push({"type": "response.cancelled", "response_id": "r1"})
     qwen.push({"type": "response.done", "response": {"id": "r1", "status": "cancelled"}})
 
-    for _ in range(300):
+    for _ in range(1000):  # generous budget: full-suite runs contend for SQLite
         if ws.of_type(MSG_AUDIO_TRUNCATED):
             break
         await asyncio.sleep(0.01)

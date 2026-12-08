@@ -50,7 +50,12 @@ class _PendingEvent {
 
   /// Per-response arrival ordinal (0-based) for sequential fallback.
   final int ordinal;
-  final String? responseId;
+
+  /// Owning (speaking) response. Mutable: board events are produced by
+  /// silent tool-only responses, while the manifest arrives under the
+  /// continuation response that actually speaks them — the coordinator
+  /// re-associates the event to the manifest's response on receipt.
+  String? responseId;
   bool cancelled = false;
 }
 
@@ -139,6 +144,12 @@ class BoardRevealCoordinator {
   final Map<String, _ResponseState> _responses = <String, _ResponseState>{};
   final Set<int> _droppedSequences = <int>{};
 
+  /// Manifest reveal offsets by event id, across responses (the speaking
+  /// response that owns the manifest may differ from the silent tool
+  /// response that produced the event).
+  final Map<String, int?> _manifestRevealByEventId = <String, int?>{};
+  final Map<String, String> _manifestOwnerByEventId = <String, String>{};
+
   /// Highest board sequence contiguously released or skipped.
   int? _through;
   String? _progressResponseId;
@@ -166,7 +177,10 @@ class BoardRevealCoordinator {
     _through ??= event.sequence - 1;
     if (event.sequence <= _through!) return;
 
-    final responseId = event.syncResponseId;
+    // A manifest may already have re-associated this event to the speaking
+    // response (late arrival after the manifest): prefer its owner.
+    final responseId =
+        _manifestOwnerByEventId[event.eventId] ?? event.syncResponseId;
     final passthrough = !enabled ||
         responseId == null ||
         responseId.isEmpty ||
@@ -182,7 +196,12 @@ class BoardRevealCoordinator {
       passthrough: passthrough,
       ordinal: ordinal,
     );
-    if (state != null && state.cancelled) item.cancelled = true;
+    final producingState =
+        event.syncResponseId == null ? null : _responses[event.syncResponseId];
+    if ((state != null && state.cancelled) ||
+        (producingState != null && producingState.cancelled)) {
+      item.cancelled = true;
+    }
     _insertPending(item);
     _pump();
   }
@@ -261,7 +280,15 @@ class BoardRevealCoordinator {
         if (entry is! Map) continue;
         final eventId = entry['event_id']?.toString();
         if (eventId == null || eventId.isEmpty) continue;
-        state.manifestRevealSample[eventId] = _asInt(entry['reveal_sample']);
+        final revealSample = _asInt(entry['reveal_sample']);
+        state.manifestRevealSample[eventId] = revealSample;
+        _manifestRevealByEventId[eventId] = revealSample;
+        _manifestOwnerByEventId[eventId] = responseId;
+        // Re-associate held events produced by the silent tool response to
+        // this speaking response, whose playback governs their reveal.
+        for (final item in _pending) {
+          if (item.event.eventId == eventId) item.responseId = responseId;
+        }
       }
       if (events.length > state.manifestEventCount) {
         state.manifestEventCount = events.length;
@@ -292,6 +319,17 @@ class BoardRevealCoordinator {
     if (progress.sampleRate > 0) _sampleRate = progress.sampleRate;
     final responseId = progress.responseId;
     if (responseId == null || responseId.isEmpty) return;
+
+    // Safety net for tool-only (zero-audio) manifests from a backend that
+    // did not defer them to the speaking continuation: once a different
+    // response is playing, such states will never sound under their own id,
+    // so flush them as history instead of wedging the queue head.
+    for (final entry in _responses.entries) {
+      if (entry.key == responseId || entry.value.cancelled) continue;
+      if (entry.value.manifestSeen && (entry.value.totalSamples ?? 1) == 0) {
+        entry.value.playbackCompleted = true;
+      }
+    }
 
     // A newer response owning the player means the previous response will
     // never play again. If it was not cancelled, flush it as history
@@ -336,7 +374,12 @@ class BoardRevealCoordinator {
     final state = _responses[responseId];
     if (state != null) state.cancelled = true;
     for (final item in _pending) {
-      if (item.responseId == responseId) item.cancelled = true;
+      // Match both the current (possibly re-associated speaking) owner and
+      // the producing tool response recorded on the event itself.
+      if (item.responseId == responseId ||
+          item.event.syncResponseId == responseId) {
+        item.cancelled = true;
+      }
     }
     _pump();
   }
@@ -429,7 +472,18 @@ class BoardRevealCoordinator {
 
   int? _revealSampleFor(_PendingEvent item, _ResponseState state) {
     final eventId = item.event.eventId;
-    if (state.manifestRevealSample.containsKey(eventId)) {
+    if (_manifestRevealByEventId.containsKey(eventId)) {
+      // Speaking-response manifest wins regardless of producing response.
+      // A null value (no-audio response) defers to completion flushing,
+      // unless the manifest totals show audio existed for this response.
+      final fromManifest = _manifestRevealByEventId[eventId];
+      if (fromManifest != null) return fromManifest;
+      if ((state.totalSamples ?? 0) > 0) {
+        // fall through to local resolution against the speaking response
+      } else {
+        return null;
+      }
+    } else if (state.manifestRevealSample.containsKey(eventId)) {
       final fromManifest = state.manifestRevealSample[eventId];
       if (fromManifest != null) return fromManifest;
       // Null manifest offset (no-audio response): completion flush governs.

@@ -137,21 +137,11 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     try {
       if (_conversationId != null && _conversationId!.isNotEmpty) {
         await _restoreConversation(_conversationId!);
-      } else {
-        // create a brand-new conversation through the authenticated backend
-        final conv = await _conversations.createConversation(
-          conversationMode: _mode,
-          courseId: widget.courseId,
-          topicId: widget.topicId,
-          // course/topic titles are resolved + persisted server-side
-        );
-        if (!mounted) return;
-        _conversation = conv;
-        _conversationId = conv.id;
-        _mode = conv.conversationMode;
-        _courseTitle = conv.courseTitle ?? _courseTitle;
-        _topicTitle = conv.topicTitle ?? _topicTitle;
       }
+      // No conversation id yet: stay a local draft. The backend conversation
+      // is created lazily by _ensureConversation() on the first send (or
+      // voice start), so merely opening MiniGPT never auto-saves an empty
+      // "General chat" into history.
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -160,10 +150,11 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     } finally {
       if (mounted) setState(() => _loading = false);
     }
-    // teaching mode: start teaching automatically once the topic conversation opens
-    if (_mode == ConversationMode.topicLearning &&
-        _conversationId != null &&
-        _messages.isEmpty) {
+    // Teaching mode: start teaching automatically once the topic conversation
+    // opens. For a deferred (id-less) topic draft, _send creates the
+    // conversation lazily via _ensureConversation with the widget's
+    // course/topic ids, then posts the teaching prompt.
+    if (_mode == ConversationMode.topicLearning && _messages.isEmpty) {
       _startTeaching();
     }
   }
@@ -372,29 +363,20 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
   }
 
   Future<void> _newChat() async {
-    // New chat always creates a SEPARATE general_chat conversation.
+    // Start a fresh LOCAL general-chat draft. The backend conversation is
+    // created lazily on the first send (_ensureConversation), so tapping
+    // "new chat" and leaving without typing saves nothing.
     setState(() {
       _sending = false;
+      _conversation = null;
+      _conversationId = null;
+      _mode = ConversationMode.generalChat;
+      _courseTitle = null;
+      _topicTitle = null;
     });
     _messages.clear();
     _pendingAttachments.clear();
-    try {
-      final conv = await _conversations.createConversation(
-          conversationMode: ConversationMode.generalChat);
-      if (!mounted) return;
-      setState(() {
-        _conversation = conv;
-        _conversationId = conv.id;
-        _mode = ConversationMode.generalChat;
-        _courseTitle = null;
-        _topicTitle = null;
-      });
-      unawaited(_loadRecentChats());
-    } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not start a new chat')));
-    }
+    unawaited(_loadRecentChats());
   }
 
   Future<void> _openConversation(Conversation conv) async {

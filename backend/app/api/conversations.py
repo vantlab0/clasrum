@@ -311,10 +311,13 @@ async def update_conversation(
 ) -> ConversationSummary:
     """Rename title and/or pin a conversation (owned conversations only)."""
     lesson = await require_lesson_owner(conversation_id, student, db)
+    meta = dict(lesson.session_metadata or {})
     if payload.title is not None:
         clean = payload.title.strip()[:500]
         lesson.topic_title = clean or lesson.topic_title or lesson.topic
-    meta = dict(lesson.session_metadata or {})
+        # A user's own rename is theirs: AI auto-title/rename must not
+        # overwrite it (see conversations.service title policy).
+        meta["title_auto"] = False
     if payload.pinned is not None:
         meta["pinned"] = bool(payload.pinned)
     if payload.public is not None:
