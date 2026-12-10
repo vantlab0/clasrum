@@ -1540,7 +1540,8 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
     final screen = MediaQuery.sizeOf(context);
     const menuWidth = 156.0;
     const menuHeight = 152.0;
-    final left = (buttonOrigin.dx + box.size.width / 2 - menuWidth / 2)
+    // Right-align the menu with the button's right edge, with a small horizontal offset.
+    final left = (buttonOrigin.dx + box.size.width - menuWidth)
         .clamp(10.0, screen.width - menuWidth - 10.0);
     final above = buttonOrigin.dy - menuHeight - 8;
     final top = above < 10.0 ? buttonOrigin.dy + box.size.height + 8 : above;

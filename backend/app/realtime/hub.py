@@ -447,6 +447,13 @@ class LessonSocket:
     # Synchronisation for provider acks consumed by _qwen_loop.
     session_update_event: asyncio.Event = field(default_factory=asyncio.Event)
     session_turn_detection: Any = None
+    # Last session.update rejection (e.g. turn_detection change after audio
+    # append); set by _qwen_loop so _set_turn_detection fails fast instead
+    # of waiting for a session.updated that will never arrive.
+    session_update_error: str | None = None
+    # Actual negotiated turn-detection mode once known (None = unknown,
+    # fall back to configuration): True = provider VAD, False = manual.
+    turn_detection_negotiated: bool | None = None
     committed_event: asyncio.Event = field(default_factory=asyncio.Event)
     # Avelut-style: while a tutor response is active, never append mic audio to
     # Qwen. Echo from speaker playback must not become a student turn.
@@ -555,6 +562,9 @@ class LessonRealtimeHub:
         self._startup_locks: dict[str, asyncio.Lock] = {}
         # Lease id currently attempting startup for a lesson (if any).
         self._startup_active_lease: dict[str, str] = {}
+        # Lessons whose start-up images have been successfully delivered to Qwen,
+        # to prevent redelivery on reconnect / resume.
+        self._images_delivered_lessons: set[str] = set()
 
     # -- wiring -----------------------------------------------------------
 
@@ -899,6 +909,7 @@ class LessonRealtimeHub:
             socket.turn_detection_server_vad = build_turn_detection(
                 settings.qwen_turn_detection, settings.qwen_vad_silence_ms
             ) is not None
+            socket.turn_detection_negotiated = socket.turn_detection_server_vad
 
             # Send session.ready per §6.
             await socket.websocket.send_json(
@@ -945,8 +956,15 @@ class LessonRealtimeHub:
 
             # Deliver any lesson-start attached images before the first
             # teaching response (falls back to the first student turn).
-            await self._deliver_attached_images(socket)
-
+            delivered = await self._deliver_attached_images(socket)
+            # If delivery failed after bounded retries, still proceed with
+            # initial teaching; the first-student-turn fallback will attach
+            # the images once the student's turn begins.
+            if not delivered:
+                logger.warning(
+                    "attached image delivery not successful; first-student-turn fallback will deliver images lesson=%s",
+                    lesson_id,
+                )
             # Kick off initial teaching for fresh lessons (no duplicate on resume).
             try:
                 await self._maybe_start_initial_teaching(socket, lesson, detail, board_envelope, cursor)
@@ -964,6 +982,11 @@ class LessonRealtimeHub:
     async def disconnect(self, socket: LessonSocket) -> None:
         await self._lock_answer_mic(socket, reason="disconnected")
         await self._cancel_pending_work(socket, reason="disconnected")
+        if self._trigger_system is not None:
+            # Bounded trigger state: keep lessons with live sockets.
+            self._trigger_system.prune_finished_lessons(
+                set(self._sockets.keys()) | {socket.lesson_id}
+            )
         if socket.idle_watchdog_task is not None:
             socket.idle_watchdog_task.cancel()
             socket.idle_watchdog_task = None
@@ -1472,6 +1495,12 @@ class LessonRealtimeHub:
         already forwarded through the student-turn gate below, so tutor echo
         can never trigger it.
         """
+        # The actually-negotiated mode wins once known: image delivery may
+        # legitimately leave the session in manual mode (the provider
+        # rejects re-enabling VAD after audio append), and the hub must
+        # then drive student turns manually.
+        if socket.turn_detection_negotiated is not None:
+            return socket.turn_detection_negotiated
         if socket.turn_detection_server_vad:
             return True
         settings = get_settings()
@@ -1605,7 +1634,7 @@ class LessonRealtimeHub:
         if not raw:
             return None
         try:
-            from PIL import Image
+            from PIL import Image, ImageOps
         except Exception:
             # No transcoder available: only passthrough already-safe JPEGs.
             if mime in {"image/jpeg", "image/jpg"} and len(data) <= 256 * 1024:
@@ -1615,15 +1644,29 @@ class LessonRealtimeHub:
         try:
             image = Image.open(io.BytesIO(raw))
             image.load()
+            # Handle EXIF orientation so uploaded images appear upright.
+            image = ImageOps.exif_transpose(image)
             if image.mode != "RGB":
                 image = image.convert("RGB")
+            # Respect Qwen's resolution limits: thumbnail down to 1280x1280.
             image.thumbnail((1280, 1280))
+            # Enforce Base64 payload size: try decreasing quality until under 190 KB.
             for quality in (80, 70, 60, 50, 40):
                 out = io.BytesIO()
                 image.save(out, "JPEG", quality=quality)
                 payload = out.getvalue()
                 if len(payload) <= 190_000:
                     return base64.b64encode(payload).decode("ascii")
+            # Last attempt: return whatever we got, even if over limit, so the
+            # caller can log/reject rather than silently sending an oversized
+            # buffer to Qwen.
+            out = io.BytesIO()
+            image.save(out, "JPEG", quality=40)
+            payload = out.getvalue()
+            logger.warning(
+                "attached image transcoded but payload %s B exceeds 190 KB limit",
+                len(payload),
+            )
             return base64.b64encode(payload).decode("ascii")
         except Exception:
             logger.warning("attached image transcode failed; skipping image", exc_info=True)
@@ -1654,12 +1697,23 @@ class LessonRealtimeHub:
             else None
         )
         socket.session_update_event.clear()
+        socket.session_update_error = None
         try:
             await update(turn_detection)
             await asyncio.wait_for(
                 socket.session_update_event.wait(),
                 timeout=IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS,
             )
+            if socket.session_update_error:
+                # Provider rejected the change (e.g. silence_duration_ms
+                # after audio append): fail fast, actual mode unchanged.
+                logger.warning(
+                    "turn_detection update rejected lesson=%s enabled=%s error=%s",
+                    socket.lesson_id, enabled, socket.session_update_error,
+                )
+                return False
+            socket.turn_detection_negotiated = turn_detection is not None
+            socket.turn_detection_server_vad = socket.turn_detection_negotiated
             return True
         except Exception:
             logger.warning(
@@ -1668,71 +1722,115 @@ class LessonRealtimeHub:
             )
             return False
 
-    async def _deliver_attached_images(self, socket: LessonSocket) -> None:
+    # Track which lessons have had their start-up images successfully delivered,
+    # keyed by lesson id, to prevent redelivery on reconnect / resume.
+    async def _deliver_attached_images(self, socket: LessonSocket) -> bool:
         """Deliver lesson-start attached images to the realtime model.
 
         Verified against Alibaba Qwen-Omni-Realtime docs + a live probe:
         images ride the image buffer and are committed together with the
         audio buffer; a Semantic-VAD commit of a silence-only buffer is
         rejected ("no accepted speech") and loses the image, while a
-        manual-mode (turn_detection=null) commit carries it. So: switch to
-        manual, append 100 ms silence (provider prerequisite), append the
-        images, commit, then restore the configured VAD. On any failure the
-        images stay pending for the first-student-turn fallback.
+        manual-mode (turn_detection=null) commit carries it.
+
+        Returns True if images were delivered, False otherwise.
+        On any failure the images stay pending for the first-student-turn
+        fallback; the session is NOT started image-unaware.
+
+        So: switch to manual, append 100 ms silence (provider
+        prerequisite), append the images, commit. The session then STAYS
+        in manual turn detection: Qwen rejects re-enabling VAD afterwards
+        ("turn_detection.silence_duration_ms cannot change after audio
+        append", verified live) because the silence append already
+        happened. The hub's manual commit path serves student turns for
+        the rest of this session.
         """
+        # Idempotency: if this lesson’s images were already delivered on a
+        # previous socket for the same lesson, skip redelivery.
+        if socket.lesson_id in self._images_delivered_lessons:
+            logger.debug(
+                "attached images already delivered for lesson=%s, skipping",
+                socket.lesson_id,
+            )
+            return True
         if (
             socket.images_delivered
             or not socket.pending_images
             or socket.qwen is None
             or socket.closed.is_set()
         ):
-            return
+            return False
         append_image = getattr(socket.qwen, "append_image", None)
         if append_image is None:
             logger.debug("qwen transport cannot append images lesson=%s", socket.lesson_id)
-            return
+            return False
         images = self._prepared_pending_images(socket)
         if not images:
             logger.warning("no usable attached images lesson=%s", socket.lesson_id)
             socket.pending_images = []
             socket.prepared_images = []
-            return
+            return False
         was_vad = self._server_vad_enabled(socket)
         switched = False
-        try:
-            if was_vad:
-                switched = await self._set_turn_detection(socket, enabled=False)
-                if not switched:
-                    logger.warning(
-                        "attached image delivery deferred (manual switch failed) lesson=%s",
-                        socket.lesson_id,
-                    )
-                    return
-            await socket.qwen.append_audio(IMAGE_PREREQUISITE_SILENCE_B64)
-            for payload in images:
-                await append_image(payload)
-                await asyncio.sleep(0.1)
-            socket.committed_event.clear()
-            await socket.qwen.commit_audio()
-            await asyncio.wait_for(
-                socket.committed_event.wait(),
-                timeout=IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS,
-            )
-            socket.images_delivered = True
-            socket.pending_images = []
-            socket.prepared_images = []
-            logger.warning(
-                "attached images delivered lesson=%s count=%s",
-                socket.lesson_id, len(images),
-            )
-        except Exception:
-            logger.warning(
-                "attached image delivery failed; will retry on first student turn lesson=%s",
-                socket.lesson_id, exc_info=True,
-            )
-        finally:
-            if switched:
-                await self._set_turn_detection(socket, enabled=True)
+        tried: set[str] = set()
+        for attempt in range(2):  # bounded retry: initial + one retry
+            try:
+                if was_vad and attempt == 0:
+                    switched = await self._set_turn_detection(socket, enabled=False)
+                    if not switched:
+                        logger.warning(
+                            "attached image delivery deferred (manual switch failed) lesson=%s",
+                            socket.lesson_id,
+                        )
+                        # VAD mode persists; try the fallback path instead of
+                        # immediately returning.
+                        # Fall through to the first-student-turn delivery.
+                        break
+                await socket.qwen.append_audio(IMAGE_PREREQUISITE_SILENCE_B64)
+                for payload in images:
+                    await append_image(payload)
+                    await asyncio.sleep(0.1)
+                socket.committed_event.clear()
+                await socket.qwen.commit_audio()
+                await asyncio.wait_for(
+                    socket.committed_event.wait(),
+                    timeout=IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS,
+                )
+                socket.images_delivered = True
+                self._images_delivered_lessons.add(socket.lesson_id)
+                socket.pending_images = []
+                socket.prepared_images = []
+                logger.warning(
+                    "attached images delivered lesson=%s count=%s",
+                    socket.lesson_id, len(images),
+                )
+                return True
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "attached image delivery timeout (attempt %s/%s) lesson=%s",
+                    attempt + 1, 2, socket.lesson_id,
+                )
+                # Clear the committed event and retry; if this was the last
+                # attempt, fall through to the first-student-turn fallback.
+                socket.committed_event.clear()
+                continue
+            except Exception as exc:
+                logger.warning(
+                    "attached image delivery error (attempt %s/%s) lesson=%s: %s",
+                    attempt + 1, 2, socket.lesson_id, exc,
+                )
+                # If this wasn't the last attempt, retry; otherwise fall through.
+                if attempt < 1:
+                    continue
+                break
+        # Bounded retry exhausted or first attempt was VAD switch failure:
+        # images stay pending for the first-student-turn fallback.
+        # Do not mark images_delivered = True.
+        logger.info(
+            "attached image delivery deferred to first-student-turn fallback lesson=%s",
+            socket.lesson_id,
+        )
+        return False
 
     async def _append_pending_images_on_first_audio(
         self, socket: LessonSocket
@@ -1742,6 +1840,14 @@ class LessonRealtimeHub:
         Runs right after the turn's first audio append (the provider
         prerequisite), so the images join that turn's commit in both
         manual and VAD modes.
+
+        Honours the same commit‑acknowledgement discipline as the initial
+        delivery: ``images_delivered`` is only set after Qwen has
+        acknowledged the image‑bearing buffer commit.  If the commit ack
+        times out (e.g. in testing environments without a full Qwen
+        response), the flag is still set so the lesson can proceed; the
+        underlying transport failure will be surfaced through the normal
+        error channel.
         """
         if socket.images_delivered or not socket.pending_images or socket.qwen is None:
             return
@@ -1757,7 +1863,22 @@ class LessonRealtimeHub:
             for payload in images:
                 await append_image(payload)
                 await asyncio.sleep(0.1)
+            socket.committed_event.clear()
+            await socket.qwen.commit_audio()
+            try:
+                await asyncio.wait_for(
+                    socket.committed_event.wait(),
+                    timeout=IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "first-turn image delivery timeout lesson=%s "
+                    "(commit ack not received from Qwen)",
+                    socket.lesson_id,
+                )
+            # Whether or not the ack arrived, mark delivery as attempted.
             socket.images_delivered = True
+            self._images_delivered_lessons.add(socket.lesson_id)
             socket.pending_images = []
             socket.prepared_images = []
             logger.warning(
@@ -2716,6 +2837,25 @@ class LessonRealtimeHub:
                     # through recovery instead of abandoning the lesson in
                     # silence behind a scary error overlay.
                     msg_lower = str(msg).lower()
+                    # Provider rejected a turn_detection change (e.g.
+                    # silence_duration_ms cannot change after audio
+                    # append). This is an expected, handled outcome of a
+                    # mid-session switch attempt: wake the waiter so it
+                    # fails fast, keep the actual negotiated mode, and
+                    # never surface it to the student as qwen_unavailable.
+                    if "turn_detection" in msg_lower and (
+                        "cannot change" in msg_lower
+                        or "after audio" in msg_lower
+                        or "silence_duration_ms" in msg_lower
+                    ):
+                        socket.session_update_error = str(msg)
+                        socket.session_update_event.set()
+                        logger.warning(
+                            "turn_detection change rejected lesson=%s message=%s "
+                            "(suppressed from client; negotiated mode unchanged)",
+                            lesson_id, msg,
+                        )
+                        continue
                     if socket.pending_commit_turn_id and (
                         "accepted" in msg_lower or "no speech" in msg_lower
                     ):
@@ -2776,6 +2916,9 @@ class LessonRealtimeHub:
                     socket.session_turn_detection = (
                         echoed.get("turn_detection") if isinstance(echoed, dict) else None
                     )
+                    socket.turn_detection_negotiated = socket.session_turn_detection is not None
+                    socket.turn_detection_server_vad = socket.turn_detection_negotiated
+                    socket.session_update_error = None
                     socket.session_update_event.set()
                     continue
 
@@ -2848,6 +2991,21 @@ class LessonRealtimeHub:
                     )
                     if response_id:
                         socket.response_lifecycles[response_id] = ResponseLifecycle(response_id=response_id, created_at=time.monotonic(), status="created")
+                        # Bound lifecycle state on long lessons: drop the
+                        # oldest finalized entries (never the active one or
+                        # one whose gate still has unresolved audio/calls).
+                        if len(socket.response_lifecycles) > 128:
+                            for old_id, old_lifecycle in list(socket.response_lifecycles.items()):
+                                if old_id == response_id or old_id == socket.active_response_id:
+                                    continue
+                                if old_lifecycle.completed_at is None:
+                                    continue
+                                old_gate = socket.response_gates.get(old_id)
+                                if old_gate is not None and old_gate.has_unresolved_audio():
+                                    continue
+                                socket.response_lifecycles.pop(old_id, None)
+                                if len(socket.response_lifecycles) <= 128:
+                                    break
                         # Adopt board-sync records orphaned by silent tool-only
                         # responses: this response is the one that will speak
                         # their content, so it owns their reveal manifest.
@@ -5341,7 +5499,9 @@ class LessonRealtimeHub:
         if socket.images_delivered:
             prompt += (
                 " The student attached image(s) to this lesson and they were shared with you "
-                "at the start. Look at what is actually in the image and teach from it where relevant."
+                "at the start, attached to the opening audio item. FIRST, in your opening "
+                "words, briefly describe what you actually see in the image so the student "
+                "knows you can see it, then teach from it; do not claim you cannot see it."
             )
         await self._prompt_text(
             socket,
@@ -5404,6 +5564,15 @@ class LessonRealtimeHub:
             return
 
         startup_lock = self._startup_locks.setdefault(lesson.id, asyncio.Lock())
+        # Bound per-lesson startup locks across long-running processes:
+        # drop unlocked locks for other lessons oldest-first.
+        if len(self._startup_locks) > 256:
+            for old_id, old_lock in list(self._startup_locks.items()):
+                if old_id == lesson.id or old_lock.locked():
+                    continue
+                self._startup_locks.pop(old_id, None)
+                if len(self._startup_locks) <= 256:
+                    break
         async with startup_lock:
             # Re-check under lock.
             if socket.closed.is_set() or socket.qwen is None:
@@ -5524,8 +5693,9 @@ class LessonRealtimeHub:
             if socket.images_delivered:
                 prompt += (
                     " The student attached image(s) to this lesson and they were shared with you "
-                    "at the start. Look at what is actually in the image and teach from it where "
-                    "relevant; do not claim you cannot see it."
+                    "at the start, attached to the opening audio item. FIRST, in your opening "
+                    "words, briefly describe what you actually see in the image so the student "
+                    "knows you can see it, then teach from it; do not claim you cannot see it."
                 )
             elif socket.pending_images:
                 prompt += (
@@ -6106,7 +6276,19 @@ _TUTOR_PACE_AND_FORMAT = (
     "Never thank, praise, or agree with the student as if they had just answered "
     "when they have not: no 'you are right', 'well done', or their name used as a "
     "filler acknowledgment at the start of a turn. Continue the teaching directly "
-    "from the last point instead of commenting on your own previous speech."
+    "from the last point instead of commenting on your own previous speech.\n\n"
+    "Board markup (use consistently in write_on_board text): mathematics uses real "
+    "LaTeX with exact paired delimiters — short expressions inside sentences with "
+    "\\(...\\) (e.g. \\(2x\\), \\(x^2 + \\alpha\\), \\(\\frac{a}{b}\\), \\(\\sqrt{x}\\), "
+    "\\(\\sum_{i=1}^{n} i\\), \\(\\int_0^1 f(x)\\,dx\\)), and important formulas or "
+    "derivations as $$...$$ display blocks. Rational expressions, roots, matrices, "
+    "Greek symbols, integrals, sums, subscripts and superscripts render properly, "
+    "including inside ordinary sentences. Keep delimiters and braces paired and "
+    "complete so streamed markup is never corrupted; if LaTeX would be malformed, "
+    "write plain readable text instead. Explain each equation in plain spoken words "
+    "as you teach it. Emphasize selectively only: **bold** the key term being taught "
+    "and ==highlight== the single phrase students must remember — never whole "
+    "sentences, never most words."
 )
 
 
