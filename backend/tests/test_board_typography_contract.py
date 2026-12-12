@@ -106,7 +106,7 @@ def test_long_wrapping_reserves_every_line_within_max_width():
     width, height = estimate_text_size(long_text, style="body", max_width=0.35)
     lines = _expected_lines(long_text, "body", 0.35)
     spec = TEXT_STYLE_SPECS["body"]
-    assert lines >= 8
+    assert lines >= 7  # fewer wraps after the 30% font reduction
     assert width <= 0.35 + 0.02
     assert height >= lines * spec.fraction * spec.line_height
     assert height <= DEFAULT_CONFIG.safe.h

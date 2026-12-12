@@ -142,7 +142,7 @@ class BoardRevealCoordinator {
     required BoardRevealSink onRelease,
     required BoardSequenceSkipSink onSkipSequences,
     this.enabled = true,
-    this.maxHoldDuration = const Duration(seconds: 4),
+    this.maxHoldDuration = const Duration(seconds: 15),
   })  : _onRelease = onRelease,
         _onSkipSequences = onSkipSequences;
 
@@ -169,6 +169,12 @@ class BoardRevealCoordinator {
   /// response that produced the event).
   final Map<String, int?> _manifestRevealByEventId = <String, int?>{};
   final Map<String, String> _manifestOwnerByEventId = <String, String>{};
+
+  /// Anchor word index per manifest event (null = anchor not found in the
+  /// spoken transcript). Strict sync: uncertain placements only release at
+  /// their estimate when the anchor was actually found; not-found events
+  /// hold to completion rather than appearing ahead of the speech.
+  final Map<String, int?> _manifestAnchorIndexByEventId = <String, int?>{};
 
   /// Highest board sequence contiguously released or skipped.
   int? _through;
@@ -284,6 +290,7 @@ class BoardRevealCoordinator {
     for (final id in removedIds) {
       _manifestRevealByEventId.remove(id);
       _manifestOwnerByEventId.remove(id);
+      _manifestAnchorIndexByEventId.remove(id);
     }
     _droppedSequences.removeWhere((s) => s <= lastSequence);
     final pendingOwners = _pending.map((p) => p.responseId).whereType<String>().toSet();
@@ -345,6 +352,7 @@ class BoardRevealCoordinator {
           state.manifestConfidence[eventId] = confidence;
         }
         state.manifestSegmentEnd[eventId] = _asInt(entry['segment_end_sample']);
+        _manifestAnchorIndexByEventId[eventId] = _asInt(entry['anchor_word_index']);
         // Re-associate held events produced by the silent tool response to
         // this speaking response, whose playback governs their reveal.
         for (final item in _pending) {
@@ -466,6 +474,7 @@ class BoardRevealCoordinator {
     _droppedSequences.clear();
     _manifestRevealByEventId.clear();
     _manifestOwnerByEventId.clear();
+    _manifestAnchorIndexByEventId.clear();
     _progressResponseId = null;
   }
 
@@ -534,6 +543,7 @@ class BoardRevealCoordinator {
         for (final eid in staleIds) {
           _manifestRevealByEventId.remove(eid);
           _manifestOwnerByEventId.remove(eid);
+        _manifestAnchorIndexByEventId.remove(eid);
         }
       }
     }
@@ -544,6 +554,7 @@ class BoardRevealCoordinator {
         if (pendingIds.contains(eid)) continue;
         _manifestRevealByEventId.remove(eid);
         _manifestOwnerByEventId.remove(eid);
+        _manifestAnchorIndexByEventId.remove(eid);
       }
     }
     if (_seenEventIds.length > maxSeenEventIds) {
@@ -617,14 +628,21 @@ class BoardRevealCoordinator {
       // completes playback, when _isReleasable flushes it in order.
       return null;
     }
-    // Uncertain alignment: sequential/low-confidence estimates now release
-    // AT their estimate (still playback-gated: played > 0 and played >=
-    // estimate) instead of waiting for the whole response to finish —
-    // holding fallback text to completion made board text lag a full
-    // response behind the speech. Medium-confidence interpolated anchors
-    // still wait until their measured segment has fully played.
+    // Strict sync for uncertain alignment: NEVER dump text ahead of the
+    // speech that belongs to it. Low-confidence placements release at
+    // their estimate ONLY when the anchor phrase was actually found in
+    // the transcript (proportional word placement); when the anchor was
+    // not found, hold to response completion. Medium-confidence
+    // interpolated anchors wait until their measured segment has played.
     if (confidence == 'medium' || mode == 'segment_interpolated') {
       return segmentEnd ?? sample;
+    }
+    if (confidence == 'low' || mode == 'sequential_fallback') {
+      final anchorIndex = _manifestAnchorIndexByEventId[eventId];
+      final anchorFound = _manifestAnchorIndexByEventId.containsKey(eventId) &&
+          anchorIndex != null;
+      if (!anchorFound) return state.totalSamples;
+      return sample;
     }
     return sample;
   }

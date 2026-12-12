@@ -199,25 +199,25 @@ class TextStyleMetrics:
 
 
 TEXT_STYLE_SPECS: dict[str, TextStyleMetrics] = {
-    "h1": TextStyleMetrics(0.065, 0.022),
-    "h2": TextStyleMetrics(0.053, 0.020),
-    "h3": TextStyleMetrics(0.046, 0.018),
-    "h4": TextStyleMetrics(0.040, 0.015),
-    "h5": TextStyleMetrics(0.035, 0.012),
-    "h6": TextStyleMetrics(0.031, 0.010),
-    "heading": TextStyleMetrics(0.065, 0.022),
-    "subheading": TextStyleMetrics(0.053, 0.020),
-    "body": TextStyleMetrics(0.027, 0.010),
-    "small": TextStyleMetrics(0.022, 0.010),
-    "equation": TextStyleMetrics(0.032, 0.005),
-    "definition": TextStyleMetrics(0.027, 0.010),
-    "definitionTerm": TextStyleMetrics(0.032, 0.015),
-    "bullet": TextStyleMetrics(0.026, 0.010),
-    "numbered": TextStyleMetrics(0.026, 0.010),
-    "label": TextStyleMetrics(0.020, 0.010),
-    "caption": TextStyleMetrics(0.018, 0.010),
-    "note": TextStyleMetrics(0.023, 0.010),
-    "code": TextStyleMetrics(0.022, 0.0, line_height=1.35, glyph_width_factor=0.62),
+    "h1": TextStyleMetrics(0.045, 0.022),
+    "h2": TextStyleMetrics(0.037, 0.020),
+    "h3": TextStyleMetrics(0.032, 0.018),
+    "h4": TextStyleMetrics(0.028, 0.015),
+    "h5": TextStyleMetrics(0.025, 0.012),
+    "h6": TextStyleMetrics(0.022, 0.010),
+    "heading": TextStyleMetrics(0.045, 0.022),
+    "subheading": TextStyleMetrics(0.037, 0.020),
+    "body": TextStyleMetrics(0.019, 0.010),
+    "small": TextStyleMetrics(0.015, 0.010),
+    "equation": TextStyleMetrics(0.022, 0.005),
+    "definition": TextStyleMetrics(0.019, 0.010),
+    "definitionTerm": TextStyleMetrics(0.022, 0.015),
+    "bullet": TextStyleMetrics(0.018, 0.010),
+    "numbered": TextStyleMetrics(0.018, 0.010),
+    "label": TextStyleMetrics(0.014, 0.010),
+    "caption": TextStyleMetrics(0.013, 0.010),
+    "note": TextStyleMetrics(0.016, 0.010),
+    "code": TextStyleMetrics(0.015, 0.0, line_height=1.35, glyph_width_factor=0.62),
 }
 
 # Backwards-compatible aliases for older callers/tests.  The authoritative
@@ -716,8 +716,8 @@ def estimate_text_size(
 def estimate_equation_size(latex: str, *, font_scale: float = 1.0) -> tuple[float, float]:
     text = str(latex or "").strip()
     scale = max(0.5, min(2.5, float(font_scale or 1.0)))
-    width = max(0.16, min(0.82, len(text) * 0.018 * scale + 0.04))
-    height = max(0.07, min(0.26, 0.075 * scale))
+    width = max(0.16, min(0.82, len(text) * 0.015 * scale + 0.04))
+    height = max(0.06, min(0.26, 0.065 * scale))
     if any(token in text for token in ("\\frac", "\\sum", "\\int", "\\sqrt")):
         height = min(0.30, height * 1.5)
     return (_r(width), _r(height))

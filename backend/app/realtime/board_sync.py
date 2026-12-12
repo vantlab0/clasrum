@@ -244,9 +244,7 @@ def estimate_reveal_sample(
         sample = int(round((anchor_word_index / total_words) * total_samples))
         return max(0, min(sample, total_samples)), MODE_PHRASE_ANCHOR
     if fallback_ordinal is not None and fallback_count:
-        # First event reveals at playback start (it is normally spoken
-        # first); later events spread across the response.
-        fraction = fallback_ordinal / fallback_count
+        fraction = (fallback_ordinal + 1) / (fallback_count + 1)
         return max(0, min(int(round(fraction * total_samples)), total_samples)), MODE_SEQUENTIAL_FALLBACK
     return 0, MODE_SEQUENTIAL_FALLBACK
 

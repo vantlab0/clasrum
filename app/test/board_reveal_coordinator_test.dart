@@ -67,6 +67,7 @@ void main() {
     int totalWords = 16,
     String mode = 'phrase_anchor',
     String confidence = 'high',
+    Map<String, int?> anchorIndexByEventId = const <String, int?>{},
   }) {
     coordinator.onManifest(<String, dynamic>{
       'response_id': responseId,
@@ -79,6 +80,7 @@ void main() {
             'reveal_sample': entry.value,
             'synchronization_mode': mode,
             'confidence': confidence,
+            'anchor_word_index': anchorIndexByEventId[entry.key],
           },
       ],
     });
@@ -430,7 +432,23 @@ void main() {
     expect(sequences(), [1]);
   });
 
-  test('20. sequential fallback releases at its estimate, not completion', () {
+  test('20. sequential fallback with found anchor releases at its estimate', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
+    manifest('r1',
+        totalSamples: 48000,
+        revealByEventId: {'e1': 1000},
+        mode: 'sequential_fallback',
+        confidence: 'low',
+        anchorIndexByEventId: {'e1': 3});
+    coordinator.onPlaybackProgress(progress('r1', played: 500, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'not yet reached the estimate');
+    coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
+    expect(sequences(), [1],
+        reason: 'anchor-found fallback text appears at its estimated spoken position');
+  });
+
+  test('20b. sequential fallback without anchor holds to completion (strict sync)', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
     manifest('r1',
@@ -438,11 +456,11 @@ void main() {
         revealByEventId: {'e1': 1000},
         mode: 'sequential_fallback',
         confidence: 'low');
-    coordinator.onPlaybackProgress(progress('r1', played: 500, fed: 48000, total: 48000));
-    expect(released, isEmpty, reason: 'not yet reached the estimate');
     coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
-    expect(sequences(), [1],
-        reason: 'fallback text appears at its estimated position instead of a full response late');
+    expect(released, isEmpty,
+        reason: 'never dump text ahead of the speech it belongs to');
+    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
   });
 
   test('24. max-hold failsafe releases long-held text once manifest seen', () async {
