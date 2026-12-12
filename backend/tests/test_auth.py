@@ -18,6 +18,21 @@ def _register_body(**overrides):
     return body
 
 
+async def test_register_blocked_when_registration_disabled(client, monkeypatch):
+    """Lockdown gate: with registration_disabled, new signups get 403
+    registration_closed (existing accounts still log in)."""
+    from types import SimpleNamespace
+
+    import app.api.auth as auth_module
+
+    monkeypatch.setattr(
+        auth_module, "get_settings", lambda: SimpleNamespace(registration_disabled=True)
+    )
+    response = await client.post("/api/v1/auth/register", json=_register_body())
+    assert response.status_code == 403, response.text
+    assert response.json()["error"]["code"] == "registration_closed"
+
+
 async def test_register_returns_token_and_student(client):
     response = await client.post("/api/v1/auth/register", json=_register_body())
     assert response.status_code == 200, response.text

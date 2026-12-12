@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
+from app.config import get_settings
 from app.contracts import dtos
 from app.contracts.mappers import student_to_dto
 from app.core import errors
@@ -26,6 +27,12 @@ async def register(payload: dtos.RegisterRequest, db: DbSession) -> dtos.TokenRe
       pydantic body validation which the app handler maps to the same code)
     * duplicate email -> 409 ``conflict``
     """
+    if get_settings().registration_disabled:
+        raise errors.ApiError(
+            403,
+            "registration_closed",
+            "New registrations are currently closed.",
+        )
     problem = password_problem(payload.password)
     if problem is not None:
         raise errors.invalid_arguments(problem, details={"field": "password"})

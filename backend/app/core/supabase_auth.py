@@ -161,6 +161,13 @@ async def get_or_create_user_for_supabase_payload(
         # records). Do not create a duplicate row.
         return existing_by_email if existing_by_email.is_active else None
 
+    # Registration lock: when disabled, first-login provisioning of NEW
+    # local accounts is refused (existing accounts above still resolve).
+    from app.config import get_settings
+
+    if get_settings().registration_disabled:
+        return None
+
     meta = payload.get("user_metadata")
     display_name = "Student"
     if isinstance(meta, dict):

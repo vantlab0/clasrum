@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./dev.db"
     db_echo: bool = False
 
+    # When true, NEW account creation is refused (local /auth/register and
+    # Supabase first-login provisioning); existing accounts still log in.
+    # Set by scripts/registration_lockdown.py via REGISTRATION_DISABLED env.
+    registration_disabled: bool = False
     jwt_secret: str = "dev-only-change-me-please-0123456789abcdef"
     jwt_algorithm: str = "HS256"
     jwt_expires_minutes: int = 60 * 24 * 14
