@@ -191,6 +191,54 @@ async def test_speech_started_cancels_tutor_and_preserves_student_buffer() -> No
 
 
 @pytest.mark.asyncio
+async def test_speech_started_with_create_in_flight_never_sends_cancel() -> None:
+    """Live bug (2026-12-12): speech_started arrived while only a hub
+    response.create was in flight (no response.created id yet). Sending
+    response.cancel made Qwen error 'Cannot cancel response before
+    response.created' and the hub forwarded qwen_unavailable to the
+    client. The interruption must be purely local in that window."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    ws = FakeWs()
+    socket = _socket(qwen, ws)
+    socket.mic_unlocked = True
+    socket.audio_turn_active = True
+    socket.active_student_turn_id = "student_turn_16"
+    socket.response_request_pending = True
+    socket.response_create_in_flight = True
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push({"type": "input_audio_buffer.speech_started", "item_id": "item_pending"})
+    await _wait_for(lambda: socket.waiting_for_student is True)
+    await asyncio.sleep(0.05)
+    assert qwen.cancel_response_count == 0
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["interrupt"] is False  # no known response id
+    assert socket.response_request_pending is False  # guard cleared locally
+    qwen.queue.put_nowait(None)
+    await asyncio.wait_for(task, timeout=3)
+
+
+@pytest.mark.asyncio
+async def test_cannot_cancel_error_is_not_forwarded_to_client() -> None:
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    ws = FakeWs()
+    socket = _socket(qwen, ws)
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push({
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "Cannot cancel response before response.created",
+            "param": "response",
+        },
+    })
+    await asyncio.sleep(0.1)
+    assert [m for m in ws.sent if m.get("type") == "error"] == []
+    qwen.queue.put_nowait(None)
+    await asyncio.wait_for(task, timeout=3)
+
+
+@pytest.mark.asyncio
 async def test_speech_started_without_tutor_response_is_telemetry_only() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()

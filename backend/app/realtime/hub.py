@@ -3347,7 +3347,14 @@ class LessonRealtimeHub:
             "student speech_started barge-in lesson=%s target_response=%s turn=%s",
             lesson_id, target_response_id, socket.active_student_turn_id,
         )
-        if socket.qwen is not None:
+        # Only cancel at the provider when a response was actually created
+        # (we hold its id). With merely a create in flight, Qwen rejects
+        # response.cancel ("Cannot cancel response before response.created",
+        # observed live 2026-12-12) -- and with interrupt_response the
+        # provider has usually already cancelled the previous response
+        # itself before speech_started reaches us. Local cleanup below
+        # (guard clear + gate discard) covers the in-flight case.
+        if socket.qwen is not None and target_response_id:
             try:
                 await socket.qwen.cancel_response()
             except Exception:  # pragma: no cover - transport best effort
@@ -3436,6 +3443,17 @@ class LessonRealtimeHub:
                         logger.warning(
                             "turn_detection change rejected lesson=%s message=%s "
                             "(suppressed from client; negotiated mode unchanged)",
+                            lesson_id, msg,
+                        )
+                        continue
+                    # A response.cancel that raced response creation is a
+                    # benign barge-in outcome (the provider's
+                    # interrupt_response already stopped the tutor):
+                    # never surface it as qwen_unavailable to the student.
+                    if "cannot cancel" in msg_lower:
+                        logger.warning(
+                            "response.cancel raced response.created lesson=%s message=%s "
+                            "(suppressed from client)",
                             lesson_id, msg,
                         )
                         continue
