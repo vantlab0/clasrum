@@ -54,6 +54,12 @@ class _HomeScreenState extends State<HomeScreen> {
   /// Images attached from the home input bar and sent to the AI as grounding.
   final List<_AttachedImage> _attachedImages = <_AttachedImage>[];
 
+  /// True once [_descriptionController] holds the vision-generated TEXT
+  /// equivalent of [_attachedImages]: lesson creation then trusts the
+  /// description and does not send/deliver the raw images to the tutor.
+  bool _imagesDescribed = false;
+  String? _imageDescriptionText;
+
   List<Map<String, dynamic>> _lessons = const [];
   bool _loadingLessons = true;
   String? _displayName;
@@ -208,9 +214,14 @@ class _HomeScreenState extends State<HomeScreen> {
           'duration_minutes': resolvedDuration,
           if (resolvedDescription.isNotEmpty)
             'description': resolvedDescription,
-          // Attached images travel with the lesson and are delivered to the
-          // realtime model at lesson start (see hub image delivery).
-          if (attachedImages.isNotEmpty) 'images': attachedImages,
+          // When the description already IS the text equivalent of the
+          // images (vision-described at attach time), send text only: the
+          // server drops raw images and the tutor receives the description.
+          // Otherwise images travel with the lesson as the fallback path.
+          if (attachedImages.isNotEmpty && !_imagesDescribed)
+            'images': attachedImages,
+          if (_imagesDescribed && attachedImages.isNotEmpty)
+            'images_described': true,
         }),
       );
       if (response.statusCode == 200) {
@@ -251,6 +262,34 @@ class _HomeScreenState extends State<HomeScreen> {
       return fail(friendlyErrorMessage(e));
     } finally {
       if (mounted) setState(() => _creating = false);
+    }
+  }
+
+  /// Describes the currently attached images to TEXT via the backend vision
+  /// model and REPLACES the description area with the result (LaTeX for
+  /// math/physics problems), so the realtime tutor receives this text
+  /// instead of the raw images. Returns true when described. On failure the
+  /// caller keeps the previous behavior (topic brief / raw image fallback).
+  Future<bool> _describeAttachedImages() async {
+    final urls = await _attachedImageDataUrls();
+    if (urls.isEmpty) return false;
+    final service = LearningContextService(
+      config: widget.config,
+      storage: widget.storage,
+    );
+    try {
+      final description = await service.describeImages(urls);
+      if (!mounted || description.isEmpty) return false;
+      setState(() {
+        _descriptionController.text = description;
+        _imagesDescribed = true;
+        _imageDescriptionText = description;
+      });
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      service.close();
     }
   }
 
@@ -384,8 +423,18 @@ class _HomeScreenState extends State<HomeScreen> {
       setState(() {
         if (_attachedImages.length >= 4) _attachedImages.removeAt(0);
         _attachedImages.add(_AttachedImage(bytes: bytes, mime: mime));
+        // The image set changed: any previous image description is stale.
+        _imagesDescribed = false;
+        _imageDescriptionText = null;
       });
-      if (_topicController.text.trim().length >= 2) {
+      // Convert the image(s) to a faithful text equivalent and replace the
+      // description area with it (the tutor then receives text, with LaTeX
+      // for math/physics problems, instead of the raw images). Fall back to
+      // the topic brief when describing is unavailable.
+      final described = await _describeAttachedImages();
+      if (!described &&
+          mounted &&
+          _topicController.text.trim().length >= 2) {
         final description =
             await _generateDescription(_topicController.text.trim());
         if (mounted && description.isNotEmpty) {
@@ -579,12 +628,24 @@ class _HomeScreenState extends State<HomeScreen> {
             _attachedImages.map((attached) => attached.bytes).toList(),
         onRemoveAttachedImage: (index) {
           if (mounted && index >= 0 && index < _attachedImages.length) {
-            setState(() => _attachedImages.removeAt(index));
+            setState(() {
+              _attachedImages.removeAt(index);
+              _imagesDescribed = false;
+              _imageDescriptionText = null;
+            });
           }
         },
         onTopicChanged: (value) => _topicController.text = value,
         onDurationChanged: (value) => setState(() => _duration = value),
-        onDescriptionChanged: (value) => _descriptionController.text = value,
+        onDescriptionChanged: (value) {
+          _descriptionController.text = value;
+          // A sheet-generated/edited description that is no longer the
+          // vision text means raw images must be described again server-side.
+          if (value != _imageDescriptionText) {
+            _imagesDescribed = false;
+            _imageDescriptionText = null;
+          }
+        },
         onGenerateDescription: _generateDescription,
         onStart: ({
           required topic,
@@ -778,8 +839,11 @@ class _HomeScreenState extends State<HomeScreen> {
                         top: -4,
                         right: -4,
                         child: GestureDetector(
-                          onTap: () =>
-                              setState(() => _attachedImages.removeAt(index)),
+                          onTap: () => setState(() {
+                            _attachedImages.removeAt(index);
+                            _imagesDescribed = false;
+                            _imageDescriptionText = null;
+                          }),
                           child: Container(
                             width: 18,
                             height: 18,
@@ -1353,7 +1417,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'These images are shared with the tutor when the lesson starts.',
+              'These images are described in text for the tutor when the lesson starts.',
               style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
             ),
           ],

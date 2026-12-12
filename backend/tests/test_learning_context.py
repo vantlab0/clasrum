@@ -24,6 +24,156 @@ async def test_learning_context_requires_auth(client):
     assert response.status_code == 401
 
 
+_TINY_JPEG = "data:image/jpeg;base64,/9j/4AAQ"
+
+
+async def test_describe_images_endpoint_returns_text_equivalent(monkeypatch, client, seeded_student, auth_headers):
+    import app.api.ai as ai_module
+
+    async def fake_describe(images, settings):
+        assert images == [_TINY_JPEG]
+        return "Problem: solve $x^2 = 4$"
+
+    monkeypatch.setattr(ai_module, "describe_images", fake_describe)
+    response = await client.post(
+        "/api/v1/ai/describe-images",
+        json={"images": [_TINY_JPEG]},
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["description"] == "Problem: solve $x^2 = 4$"
+
+
+async def test_describe_images_endpoint_503_when_unavailable(monkeypatch, client, seeded_student, auth_headers):
+    import app.api.ai as ai_module
+
+    async def fake_describe(images, settings):
+        return None
+
+    monkeypatch.setattr(ai_module, "describe_images", fake_describe)
+    response = await client.post(
+        "/api/v1/ai/describe-images",
+        json={"images": [_TINY_JPEG]},
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 503, response.text
+
+
+async def test_describe_images_service_sends_image_url_parts(monkeypatch):
+    import httpx as httpx_module
+
+    from app.config import get_settings
+    from app.learning_context.service import describe_images
+
+    captured: dict = {}
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "Given $v = 10\\,\\text{m/s}$"}}]}
+
+    class _FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            captured["url"] = url
+            captured["body"] = json
+            return _FakeResponse()
+
+    monkeypatch.setattr(httpx_module, "AsyncClient", _FakeClient)
+    from app.config import Settings as _Settings
+
+    settings = _Settings(qwen_api_key="test-key")
+    result = await describe_images([_TINY_JPEG], settings)
+    assert result == "Given $v = 10\\,\\text{m/s}$"
+    messages = captured["body"]["messages"]
+    assert "LaTeX" in messages[0]["content"]
+    parts = messages[1]["content"]
+    assert parts[0]["type"] == "text"
+    assert parts[1] == {"type": "image_url", "image_url": {"url": _TINY_JPEG}}
+
+
+async def test_create_lesson_describes_images_and_drops_raw(monkeypatch, client, seeded_student, auth_headers):
+    """Server fallback: images at creation are described to text (replacing
+    the description, user note appended), raw images are not stored for
+    realtime delivery."""
+    import app.learning_context as lc_module
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    async def fake_describe(images, settings):
+        return "Problem: $F = ma$ find $a$"
+
+    monkeypatch.setattr(lc_module, "describe_images", fake_describe)
+    response = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Newton laws",
+            "learning_level": "high_school",
+            "duration_minutes": 20,
+            "description": "please focus on examples",
+            "images": [_TINY_JPEG],
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    lesson_id = response.json()["id"]
+    async with session_scope() as db:
+        row = await db.get(Lesson, lesson_id)
+        assert row.learning_description.startswith("Problem: $F = ma$")
+        assert "please focus on examples" in row.learning_description
+        meta = row.session_metadata or {}
+        assert meta.get("image_described") is True
+        assert "attached_images" not in meta
+
+
+async def test_create_lesson_pre_described_images_skip_server_describe(monkeypatch, client, seeded_student, auth_headers):
+    import app.learning_context as lc_module
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    async def boom(images, settings):  # pragma: no cover - must not run
+        raise AssertionError("server must not re-describe UI-described images")
+
+    monkeypatch.setattr(lc_module, "describe_images", boom)
+    response = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Newton laws",
+            "learning_level": "high_school",
+            "duration_minutes": 20,
+            "description": "Problem: $F = ma$ find $a$",
+            "images": [_TINY_JPEG],
+            "images_described": True,
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    async with session_scope() as db:
+        row = await db.get(Lesson, response.json()["id"])
+        assert row.learning_description == "Problem: $F = ma$ find $a$"
+        meta = row.session_metadata or {}
+        assert meta.get("image_described") is True
+        assert "attached_images" not in meta
+
+
+def test_hub_skips_image_delivery_when_described():
+    from app.realtime.hub import LessonRealtimeHub
+
+    extract = LessonRealtimeHub._extract_attached_images
+    assert extract({"image_described": True, "attached_images": [_TINY_JPEG]}) == []
+    assert extract({"attached_images": [_TINY_JPEG]}) == [_TINY_JPEG]
+
+
 async def test_lesson_description_is_persisted(
     client, seeded_student, auth_headers, make_lesson
 ):

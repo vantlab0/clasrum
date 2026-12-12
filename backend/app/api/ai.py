@@ -5,8 +5,9 @@ from fastapi import APIRouter, Depends
 
 from app.config import Settings, get_settings
 from app.contracts import dtos
+from app.core import errors
 from app.core.deps import CurrentStudent
-from app.learning_context import generate_learning_description
+from app.learning_context import describe_images, generate_learning_description
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -25,4 +26,24 @@ async def learning_context(
         feature=payload.feature,
         images=payload.images,
     )
+    return dtos.LearningContextResponse(description=description)
+
+
+@router.post("/describe-images", response_model=dtos.LearningContextResponse)
+async def describe_images_endpoint(
+    payload: dtos.DescribeImagesRequest,
+    student: CurrentStudent,  # noqa: ARG001 - authenticated students only
+    settings: Settings = Depends(get_settings),
+) -> dtos.LearningContextResponse:
+    """Convert attached image(s) to a text equivalent (LaTeX for math/
+    physics) via the vision model. The returned text replaces the lesson
+    description; raw images are then not sent to the realtime model."""
+    description = await describe_images(payload.images, settings)
+    if description is None:
+        raise errors.ApiError(
+            503,
+            "image_description_unavailable",
+            "Could not describe the image(s) right now. You can still attach them and the tutor will receive the images directly.",
+            retryable=True,
+        )
     return dtos.LearningContextResponse(description=description)

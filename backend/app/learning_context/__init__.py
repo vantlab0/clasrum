@@ -1,5 +1,5 @@
 """Topic-specific learning context generation for lesson setup."""
 
-from app.learning_context.service import generate_learning_description
+from app.learning_context.service import describe_images, generate_learning_description
 
-__all__ = ["generate_learning_description"]
+__all__ = ["describe_images", "generate_learning_description"]

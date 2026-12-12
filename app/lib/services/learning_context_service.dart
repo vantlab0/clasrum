@@ -66,5 +66,39 @@ class LearningContextService {
     return description.trim();
   }
 
+  /// Converts attached image(s) into a faithful TEXT equivalent via the
+  /// backend vision model (LaTeX transcription for math/physics problems).
+  /// The returned text replaces the lesson description; raw images are then
+  /// not sent to the realtime model. Throws ApiException when unavailable
+  /// so callers can fall back to raw image attachment.
+  Future<String> describeImages(List<String> images) async {
+    final response = await _http.post(
+      config.apiUri('/ai/describe-images'),
+      headers: _headers,
+      body: jsonEncode(<String, dynamic>{
+        'images': images.take(4).toList(),
+      }),
+    );
+
+    Map<String, dynamic> body = const <String, dynamic>{};
+    try {
+      final decoded = jsonDecode(response.body);
+      if (decoded is Map<String, dynamic>) body = decoded;
+    } catch (_) {}
+
+    if (response.statusCode != 200) {
+      throw ApiException.fromEnvelope(statusCode: response.statusCode, body: body);
+    }
+
+    final description = body['description'];
+    if (description is! String || description.trim().isEmpty) {
+      throw const ApiException(
+        code: 'image_description_unavailable',
+        message: 'The classroom did not return an image description.',
+      );
+    }
+    return description.trim();
+  }
+
   void close() => _http.close();
 }

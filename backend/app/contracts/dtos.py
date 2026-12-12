@@ -195,9 +195,14 @@ class CreateLessonRequest(WireModel):
     learning_level: str = Field(default="high_school", min_length=1, max_length=32)
     duration_minutes: int = Field(ge=1, le=600)
     subject: str | None = Field(default=None, max_length=120)
-    # Images attached on Home (data URLs, max 4). Stored on the lesson and
-    # delivered to the realtime model at lesson start (see hub image path).
+    # Images attached on Home (data URLs, max 4). Normally described to text
+    # by the vision model (see images_described) and NOT delivered to the
+    # realtime model as images; raw delivery remains the fallback.
     images: list[str] = Field(default_factory=list, max_length=4)
+    # True when `description` already/textually replaces the attached images
+    # (generated via /ai/describe-images and shown in the description area):
+    # the server then skips its own describe call and drops the raw images.
+    images_described: bool = False
 
     @field_validator("images", mode="before")
     @classmethod
@@ -207,7 +212,8 @@ class CreateLessonRequest(WireModel):
         return _validate_image_data_urls(list(value)) or []
     # Optional teaching context captured in the Home lesson-setup sheet. It is
     # stored on the lesson and injected into the realtime tutor's instructions.
-    description: str | None = Field(default=None, max_length=2000)
+    # Cap raised for vision-generated image descriptions (LaTeX transcriptions).
+    description: str | None = Field(default=None, max_length=8000)
 
     @field_validator("topic")
     @classmethod
@@ -260,6 +266,22 @@ class LearningContextRequest(WireModel):
 
 class LearningContextResponse(WireModel):
     description: str
+
+
+class DescribeImagesRequest(WireModel):
+    """Images (data URLs, max 4) to convert into a text equivalent."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    images: list[str] = Field(min_length=1, max_length=4)
+
+    @field_validator("images")
+    @classmethod
+    def _validate_images(cls, value: list[str]) -> list[str]:
+        validated = _validate_image_data_urls(list(value))
+        if not validated:
+            raise ValueError("at least one valid image is required")
+        return validated
 
 
 class EndLessonRequest(WireModel):

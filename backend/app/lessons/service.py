@@ -110,6 +110,32 @@ async def create_lesson(
     db: AsyncSession, student: User, request: dtos.CreateLessonRequest
 ) -> Lesson:
     """Create the DB lesson and initialise its LangGraph state + plan."""
+    # Attached images are converted to a text equivalent (vision model,
+    # LaTeX for math/physics) that REPLACES the description area; the
+    # realtime tutor then receives text only — raw image delivery is the
+    # fallback when describing is unavailable or already done by the UI.
+    described_text: str | None = None
+    if request.images and not request.images_described:
+        try:
+            from app.config import get_settings
+            from app.learning_context import describe_images
+
+            described_text = await describe_images(
+                list(request.images), get_settings()
+            )
+        except Exception:  # pragma: no cover - describe must never block creation
+            logger.warning("server-side image describe failed during lesson creation", exc_info=True)
+            described_text = None
+    images_as_text = bool(request.images) and (
+        described_text is not None or request.images_described
+    )
+    if described_text:
+        user_text = (request.description or "").strip()
+        lesson_description = described_text
+        if user_text and user_text not in described_text:
+            lesson_description = f"{described_text}\n\nStudent's note: {user_text}"
+    else:
+        lesson_description = request.description
     lesson = await create_lesson_row(
         db,
         student_id=student.id,
@@ -123,11 +149,14 @@ async def create_lesson(
         # Home Recent Sessions list).
         mode="topic_learning",
         session_metadata=(
-            {"attached_images": list(request.images)} if request.images else None
+            {"image_described": True}
+            if images_as_text
+            else ({"attached_images": list(request.images)} if request.images else None)
         ),
     )
-    # Persist the optional teaching context supplied by the Home setup sheet.
-    lesson.learning_description = request.description
+    # Persist the optional teaching context supplied by the Home setup sheet
+    # (or the vision-generated image description replacing it).
+    lesson.learning_description = lesson_description
     now = utcnow()
     lesson.started_at = now
     lesson.last_activity_at = now

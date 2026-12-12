@@ -54,6 +54,73 @@ void main() {
     service.close();
   });
 
+  test('describeImages posts image data URLs to the describe endpoint',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'auth.token': 'test-token',
+    });
+    final storage = AppStorage(await SharedPreferences.getInstance());
+
+    final client = MockClient((request) async {
+      expect(request.method, 'POST');
+      expect(request.url.path, '/api/v1/ai/describe-images');
+      expect(request.headers['Authorization'], 'Bearer test-token');
+      final body = jsonDecode(request.body) as Map<String, dynamic>;
+      expect(body['images'], <String>['data:image/jpeg;base64,/9j/4AAQ']);
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'description': r'Problem: solve $x^2 = 4$',
+        }),
+        200,
+        headers: <String, String>{'content-type': 'application/json'},
+      );
+    });
+
+    final service = LearningContextService(
+      config: config,
+      storage: storage,
+      httpClient: client,
+    );
+    final description = await service.describeImages(
+      <String>['data:image/jpeg;base64,/9j/4AAQ'],
+    );
+    expect(description, r'Problem: solve $x^2 = 4$');
+    service.close();
+  });
+
+  test('describeImages surfaces 503 as ApiException for fallback', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'auth.token': 'test-token',
+    });
+    final storage = AppStorage(await SharedPreferences.getInstance());
+    final client = MockClient((_) async {
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'error': <String, dynamic>{
+            'code': 'image_description_unavailable',
+            'message': 'Could not describe the image(s) right now.',
+          },
+        }),
+        503,
+        headers: <String, String>{'content-type': 'application/json'},
+      );
+    });
+    final service = LearningContextService(
+      config: config,
+      storage: storage,
+      httpClient: client,
+    );
+    expect(
+      () => service.describeImages(<String>['data:image/jpeg;base64,/9j/4AAQ']),
+      throwsA(isA<ApiException>().having(
+        (error) => error.statusCode,
+        'statusCode',
+        503,
+      )),
+    );
+    service.close();
+  });
+
   test('learning context service surfaces API failures as friendly errors',
       () async {
     SharedPreferences.setMockInitialValues(<String, Object>{

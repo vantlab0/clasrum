@@ -1785,8 +1785,16 @@ class LessonRealtimeHub:
 
     @staticmethod
     def _extract_attached_images(metadata: Any) -> list[str]:
-        """Attached image data URLs stored on the lesson at creation."""
+        """Attached image data URLs stored on the lesson at creation.
+
+        When the images were already converted to a text description
+        (vision model at creation / in the UI), the realtime tutor
+        receives that text via learning_description instead — never
+        deliver the raw images as well.
+        """
         if not isinstance(metadata, dict):
+            return []
+        if metadata.get("image_described"):
             return []
         raw = metadata.get("attached_images")
         if not isinstance(raw, list):
@@ -7097,7 +7105,7 @@ async def _lesson_detail(lesson_id: str) -> dict[str, Any]:
         return _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
 
 
-def _learning_context_hint(raw: object | None, limit: int = 2000) -> str:
+def _learning_context_hint(raw: object | None, limit: int = 6000) -> str:
     """Render optional student-supplied teaching context as bounded prompt data."""
     text = str(raw or "").strip()
     if not text:
