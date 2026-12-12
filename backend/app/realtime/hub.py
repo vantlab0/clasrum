@@ -952,6 +952,15 @@ class LessonRealtimeHub:
                 getattr(event, "type", None) == EVENT_DRAW_PLAN
                 for event in board_events
             )
+            # Persisted board content (or a startup completed by an earlier
+            # socket in this process) means the board IS ready on this new
+            # socket too. Without this, a reconnected lesson whose first
+            # write is a duplicate (no new board event broadcast) never
+            # sets the flag and auto-continue is skipped forever
+            # ("startup_board_missing", live 2026-12-12 15:58).
+            socket.startup_has_board_event = bool(board_events) or (
+                lesson_id in self._startup_completed_lessons
+            )
 
             # Put the title on the board before negotiating the model session so
             # the student sees content immediately instead of a blank board.
@@ -5866,6 +5875,12 @@ class LessonRealtimeHub:
         state.settled = True
         state.ok = ok
         state.replay = state.replay or replay
+        if ok and state.name in BOARD_TOOL_NAMES:
+            # A successful board write -- including a duplicate that
+            # broadcasts no new event because the content is already
+            # persisted -- means the board is ready for teaching
+            # continuation on this socket.
+            socket.startup_has_board_event = True
         logger.info(
             "tool-call tutor_turn=%s response=%s call_id=%s name=%s state=settled ok=%s replay=%s active_response=%s",
             socket.tutor_turn_id, response_id, call_id, state.name, ok, replay,
@@ -6331,6 +6346,9 @@ class LessonRealtimeHub:
                 "skip initial teaching: startup already satisfied lesson=%s lease=%s last_seq=%s",
                 lesson.id, socket.lease_id, last_seq,
             )
+            # Per-socket flags must reflect the lesson-level completion,
+            # or this socket's auto-continue stays gated forever.
+            socket.startup_has_board_event = True
             socket.startup_phase = LessonStartupPhase.READY
             await self._resume_teaching_on_new_socket(
                 socket,
@@ -6366,6 +6384,7 @@ class LessonRealtimeHub:
                 active_lease = self._startup_active_lease.get(lesson.id)
                 current = self._sockets.get(lesson.id)
                 if lesson.id in self._startup_completed_lessons or self._startup_board_ready(socket):
+                    socket.startup_has_board_event = True
                     socket.startup_phase = LessonStartupPhase.READY
                     await self._resume_teaching_on_new_socket(
                         socket,
@@ -6601,8 +6620,16 @@ class LessonRealtimeHub:
             _skip(f"active_response={socket.active_response_id}")
             return
         if not (socket.startup_has_board_event or socket.last_board_event_at > 0):
-            _skip("startup_board_missing")  # startup recovery owns the conversation
-            return
+            if socket.startup_nudge_count >= 3:
+                # Startup recovery already exhausted its nudges: never
+                # leave the lesson permanently silent behind this gate.
+                logger.warning(
+                    "auto-continue proceeding despite startup_board_missing lesson=%s response_id=%s (startup nudges exhausted)",
+                    lesson_id, response_id,
+                )
+            else:
+                _skip("startup_board_missing")  # startup recovery owns the conversation
+                return
         # A successful tool call already requests its own continuation after the
         # result has been persisted and acknowledged.
         if lifecycle is not None and lifecycle.has_function_call:

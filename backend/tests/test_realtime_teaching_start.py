@@ -526,3 +526,80 @@ async def test_board_intent_tool_call_persists_and_broadcasts_draw_plan(monkeypa
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson_id)
         assert any(e.type == "draw_plan" for e in events)
+
+
+@pytest.mark.asyncio
+async def test_reconnected_socket_inherits_startup_completed_board_flag() -> None:
+    """Live bug 2026-12-12 15:58: a second socket in the same process hit
+    the 'startup already satisfied' early return, which never set the new
+    socket's per-socket board-ready flag. Auto-continue then skipped with
+    startup_board_missing on every response and teaching stalled until
+    the student spoke again."""
+    lesson_id = await _create_lesson()
+    hub = LessonRealtimeHub()
+    hub._startup_completed_lessons.add(lesson_id)
+    ws = FakeWs()
+    qwen = FakeQwen()
+    socket = LessonSocket(websocket=ws, lesson_id=lesson_id, student_id="student-1", lease_id="lease-2", qwen=qwen)
+    assert socket.startup_has_board_event is False
+
+    detail = {"topic": "Photosynthesis", "subject": "Biology", "learning_level": "beginner", "plan": {}, "lesson_state": {}}
+    async with session_scope() as db:
+        lesson = await db.get(Lesson, lesson_id)
+        assert lesson is not None
+        await hub._maybe_start_initial_teaching(socket, lesson, detail, {"last_sequence": 0}, 0)
+
+    assert socket.startup_has_board_event is True
+    assert hub._startup_board_ready(socket) is True
+
+
+@pytest.mark.asyncio
+async def test_duplicate_board_write_marks_board_ready() -> None:
+    """A duplicate write_on_board (ok=true, no new event broadcast because
+    the content is already persisted) must still mark the board ready."""
+    lesson_id = await _create_lesson()
+    hub = LessonRealtimeHub()
+    ws = FakeWs()
+    qwen = FakeQwen()
+    socket = LessonSocket(websocket=ws, lesson_id=lesson_id, student_id="student-1", lease_id="lease-1", qwen=qwen)
+    gate = hub._response_gate(socket, "r1")
+    assert gate is not None
+    gate.calls["call_1"] = SimpleNamespace(
+        call_id="call_1", name="write_on_board", settled=False, ok=None,
+        replay=False, submitted=True, sequence=None,
+    )
+
+    await hub._on_tool_call_settled(socket, lesson_id, "r1", "call_1", ok=True, replay=False)
+
+    assert socket.startup_has_board_event is True
+
+
+@pytest.mark.asyncio
+async def test_auto_continue_safety_valve_after_startup_nudges_exhausted() -> None:
+    """If startup recovery exhausted its nudges without a board event,
+    auto-continue must proceed instead of skipping forever."""
+    from app.realtime.hub import ResponseLifecycle
+
+    lesson_id = await _create_lesson()
+    hub = LessonRealtimeHub()
+
+    def _make_socket(nudges: int) -> tuple[LessonSocket, FakeQwen]:
+        qwen = FakeQwen()
+        socket = LessonSocket(
+            websocket=FakeWs(), lesson_id=lesson_id, student_id="student-1",
+            lease_id="lease-1", qwen=qwen,
+        )
+        socket.startup_nudge_count = nudges
+        socket.startup_has_board_tool_call = True  # teaching-ready for the continuation guard
+        socket.tutor_turn_id = "tutor_turn_test"
+        return socket, qwen
+
+    lifecycle = ResponseLifecycle(response_id="r1", created_at=0.0, has_audio=True)
+
+    socket_stalled, qwen_stalled = _make_socket(nudges=0)
+    await hub._maybe_auto_continue(socket_stalled, lesson_id, "r1", "completed", lifecycle)
+    assert qwen_stalled.response_creates == 0
+
+    socket_ok, qwen_ok = _make_socket(nudges=3)
+    await hub._maybe_auto_continue(socket_ok, lesson_id, "r1", "completed", lifecycle)
+    assert qwen_ok.response_creates >= 1
