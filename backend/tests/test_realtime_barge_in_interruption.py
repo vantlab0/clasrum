@@ -420,6 +420,81 @@ async def test_multiple_consecutive_interruptions() -> None:
 
 
 @pytest.mark.asyncio
+async def test_local_barge_fallback_commits_buffered_utterance(monkeypatch) -> None:
+    """Live failure (2026-12-12 18:10): student spoke over tutor bleed, the
+    tutor stopped locally, but provider semantic VAD never segmented the
+    mixed buffer, so the words never reached Qwen as a turn. A keep-window
+    session.interrupt with buffered chunks must arm a fallback commit that
+    fires exactly once when speech settles and the provider stayed silent."""
+    monkeypatch.setattr(hub_module, "LOCAL_BARGE_COMMIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.mic_unlocked = True
+    socket.audio_turn_active = True
+    socket.student_turn_origin = "barge_in"
+    socket.active_student_turn_id = "student_turn_5"
+    socket.student_turn_counter = 5
+    socket.audio_appended_chunks = 12
+    socket.mic_request_id = "listen_5"
+    socket.active_response_id = "r1"
+    socket.tutor_response_active = True
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({"type": "session.interrupt", "keep_mic_unlocked": True}),
+    )
+    assert qwen.cancel_response_count == 1
+    assert socket.pending_commit_turn_id == "student_turn_5"
+    assert socket.pending_commit_manual is False
+    # Flutter immediately reopens passive listen (new backend turn, chunks 0).
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({"type": CLIENT_AUDIO_START, "reason": "listen", "request_id": "listen_6"}),
+    )
+    assert socket.active_student_turn_id == "student_turn_6"
+    await _wait_for(lambda: qwen.commit_count == 1)
+    assert socket.pending_commit_manual is True
+    # Exactly one prompted response for the rescued utterance.
+    await hub._on_audio_buffer_committed(
+        socket, "lesson-1", {"type": "input_audio_buffer.committed", "item_id": "item_5"}
+    )
+    assert qwen.create_response_count == 1
+    assert len(qwen.prompt_texts) == 1
+    await asyncio.sleep(0.15)
+    assert qwen.commit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_local_barge_fallback_stands_down_when_provider_segments(monkeypatch) -> None:
+    """If the provider segments the utterance itself (speech_stopped ->
+    vad_turn_id), the fallback must never also commit (no duplicate)."""
+    monkeypatch.setattr(hub_module, "LOCAL_BARGE_COMMIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.mic_unlocked = True
+    socket.audio_turn_active = True
+    socket.student_turn_origin = "barge_in"
+    socket.active_student_turn_id = "student_turn_5"
+    socket.student_turn_counter = 5
+    socket.audio_appended_chunks = 12
+    socket.mic_request_id = "listen_5"
+    await hub._handle_client_text(
+        socket,
+        "lesson-1",
+        json.dumps({"type": "session.interrupt", "keep_mic_unlocked": True}),
+    )
+    assert socket.pending_commit_turn_id == "student_turn_5"
+    # Provider segments it shortly after (clean audio once tutor stopped).
+    socket.vad_turn_id = "student_turn_5"
+    socket.vad_committed_turn_id = "student_turn_5"
+    await asyncio.sleep(0.3)
+    assert qwen.commit_count == 0
+
+
+@pytest.mark.asyncio
 async def test_audio_start_barge_in_preserves_capturing_vad_turn() -> None:
     """Mic press during a hands-free capturing turn continues the same
     utterance: no buffer clear, no new turn id, chunk count preserved."""

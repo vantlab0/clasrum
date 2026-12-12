@@ -1495,6 +1495,15 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _boardSync.cancelResponse(_audioPlayback.activeResponseId);
     await _audioPlayback.interrupt(keepNewer: false);
+    // Tell the backend too: cancel tutor generation server-side and arm
+    // its fallback commit for the buffered utterance. The provider often
+    // never segments audio recorded over tutor bleed, so without this the
+    // student's words stop the tutor locally but never reach Qwen as a
+    // turn (live 2026-12-12 18:10). The mic stream is not restarted; the
+    // passive listen reopen only re-arms the backend turn (frames keep
+    // flowing, provider buffer is preserved).
+    await widget.client.interrupt(keepMicUnlocked: true);
+    await _reopenPassiveListenNow();
   }
 
   /// Speech detected while the tutor is speaking: act like an automatic

@@ -65,6 +65,9 @@ class _PendingEvent {
   /// re-associates the event to the manifest's response on receipt.
   String? responseId;
   bool cancelled = false;
+
+  /// Wall-clock enqueue time, for the max-hold failsafe in _isReleasable.
+  final DateTime enqueuedAt = DateTime.now();
 }
 
 class _ResponseState {
@@ -139,8 +142,15 @@ class BoardRevealCoordinator {
     required BoardRevealSink onRelease,
     required BoardSequenceSkipSink onSkipSequences,
     this.enabled = true,
+    this.maxHoldDuration = const Duration(seconds: 4),
   })  : _onRelease = onRelease,
         _onSkipSequences = onSkipSequences;
+
+  /// Failsafe upper bound on how long an event may stay held once its
+  /// response has a manifest or playback progress. Prevents pathological
+  /// estimate/playback mismatches from delaying text for a whole response
+  /// while keeping normal speech synchronization intact.
+  final Duration maxHoldDuration;
 
   final BoardRevealSink _onRelease;
   final BoardSequenceSkipSink _onSkipSequences;
@@ -557,6 +567,12 @@ class BoardRevealCoordinator {
     final state = _responses[responseId];
     if (state == null || state.cancelled) return item.cancelled;
     if (state.playbackCompleted) return true;
+    // Max-hold failsafe: once the owning response is manifesting/playing,
+    // never let an estimate mismatch stall text for longer than this.
+    if ((state.manifestSeen || state.progressSeen) &&
+        DateTime.now().difference(item.enqueuedAt) > maxHoldDuration) {
+      return true;
+    }
 
     final revealSample = _revealSampleFor(item, state);
     if (revealSample != null) {
@@ -601,14 +617,12 @@ class BoardRevealCoordinator {
       // completes playback, when _isReleasable flushes it in order.
       return null;
     }
-    // Conservative handling of uncertain alignment: estimated fallback
-    // positions are not exact speech synchronization, so they must not
-    // release early. Medium-confidence interpolated anchors wait until
-    // their measured segment has fully played; low-confidence estimates
-    // wait until the response finishes playing.
-    if (mode == 'sequential_fallback' || confidence == 'low') {
-      return state.totalSamples;
-    }
+    // Uncertain alignment: sequential/low-confidence estimates now release
+    // AT their estimate (still playback-gated: played > 0 and played >=
+    // estimate) instead of waiting for the whole response to finish —
+    // holding fallback text to completion made board text lag a full
+    // response behind the speech. Medium-confidence interpolated anchors
+    // still wait until their measured segment has fully played.
     if (confidence == 'medium' || mode == 'segment_interpolated') {
       return segmentEnd ?? sample;
     }

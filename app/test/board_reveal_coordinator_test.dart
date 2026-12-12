@@ -430,7 +430,7 @@ void main() {
     expect(sequences(), [1]);
   });
 
-  test('20. sequential fallback estimate is held to completion, not exact', () {
+  test('20. sequential fallback releases at its estimate, not completion', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
     manifest('r1',
@@ -438,11 +438,28 @@ void main() {
         revealByEventId: {'e1': 1000},
         mode: 'sequential_fallback',
         confidence: 'low');
+    coordinator.onPlaybackProgress(progress('r1', played: 500, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'not yet reached the estimate');
     coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
-    expect(released, isEmpty,
-        reason: 'estimated fallback position must not reveal early');
-    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
-    expect(sequences(), [1]);
+    expect(sequences(), [1],
+        reason: 'fallback text appears at its estimated position instead of a full response late');
+  });
+
+  test('24. max-hold failsafe releases long-held text once manifest seen', () async {
+    coordinator.dispose();
+    coordinator = BoardRevealCoordinator(
+      onRelease: released.add,
+      onSkipSequences: skipped.add,
+      maxHoldDuration: const Duration(milliseconds: 60),
+    );
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 40000});
+    coordinator.onPlaybackProgress(progress('r1', played: 100, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'held before max-hold');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    coordinator.onPlaybackProgress(progress('r1', played: 200, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'failsafe releases instead of stalling for the whole response');
   });
 
   test('21. final queued event flushes on native drain after audio.done', () {

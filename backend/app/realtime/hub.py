@@ -186,6 +186,11 @@ IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS = 8.0
 # turn itself (still exactly once, via pending_commit) rather than dropping
 # the student's speech.
 VAD_TURN_WATCHDOG_SECONDS = 8.0
+# Local barge-in fallback commit: poll cadence/budget for guaranteeing a
+# buffered utterance reaches Qwen when provider semantic VAD never segments
+# it (tutor-bleed-mixed audio after a local loud-speech flush).
+LOCAL_BARGE_COMMIT_POLL_SECONDS = 0.6
+LOCAL_BARGE_COMMIT_MAX_POLLS = 10
 # Short grace for the provider to auto-commit a VAD turn before the hub's
 # manual-commit fallback fires exactly once.
 VAD_FALLBACK_COMMIT_SECONDS = 2.5
@@ -2306,6 +2311,93 @@ class LessonRealtimeHub:
             return
         self._schedule_pending_commit_watchdog(socket, turn_id)
 
+    def _schedule_local_barge_commit_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        asyncio.create_task(
+            self._local_barge_commit_watchdog(socket, turn_id),
+            name=f"local-barge-commit-{socket.lesson_id}-{turn_id}",
+        )
+
+    async def _local_barge_commit_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        """Commit a locally-barged buffered utterance the provider missed.
+
+        Triggered by a keep-window session.interrupt (mic press / local
+        loud-speech flush) with audio already buffered. Polls briefly:
+        if the provider segments/commits/responds in the meantime, stand
+        down (provider flow owns the turn, no duplicate). If the student
+        goes quiet (chunk count stable across polls) without any provider
+        segmentation — the live mixed-audio failure — commit the buffer
+        exactly once via the pending-commit path; the committed ack then
+        produces exactly one prompted response.
+        """
+        last_chunks: int | None = None
+        stable_polls = 0
+        for _ in range(LOCAL_BARGE_COMMIT_MAX_POLLS):
+            try:
+                await asyncio.sleep(LOCAL_BARGE_COMMIT_POLL_SECONDS)
+            except asyncio.CancelledError:
+                return
+            if socket.closed.is_set() or socket.qwen is None:
+                return
+            if socket.pending_commit_turn_id != turn_id:
+                return  # acked/consumed/cleared meanwhile
+            if (
+                socket.vad_turn_id == turn_id
+                or socket.vad_committed_turn_id == turn_id
+                or socket.vad_response_for_turn_id == turn_id
+                or socket.active_response_id is not None
+            ):
+                return  # provider segmented/responding: it owns the turn
+            chunks = socket.audio_appended_chunks
+            if last_chunks is not None and chunks == last_chunks:
+                stable_polls += 1
+            else:
+                stable_polls = 0
+            last_chunks = chunks
+            if stable_polls < 2:
+                continue
+            break
+        else:
+            # Poll budget exhausted while speech was still arriving: the
+            # provider owns the segment from here; drop our guard so a
+            # later speech_stopped correlates via the active turn.
+            if socket.pending_commit_turn_id == turn_id:
+                logger.warning(
+                    "local barge commit watchdog stood down lesson=%s turn=%s (still speaking)",
+                    socket.lesson_id, turn_id,
+                )
+                socket.pending_commit_turn_id = None
+                socket.pending_commit_request_id = None
+                socket.pending_commit_origin = ""
+                socket.pending_commit_manual = False
+            return
+        if (
+            socket.closed.is_set()
+            or socket.pending_commit_turn_id != turn_id
+            or socket.vad_turn_id == turn_id
+            or socket.vad_committed_turn_id == turn_id
+            or socket.active_response_id is not None
+            or socket.qwen is None
+        ):
+            return
+        socket.pending_commit_manual = True
+        logger.warning(
+            "local barge fallback commit lesson=%s turn=%s (provider never segmented buffered utterance)",
+            socket.lesson_id, turn_id,
+        )
+        try:
+            await socket.qwen.commit_audio()
+        except Exception:  # pragma: no cover - transport best effort
+            logger.warning("local barge fallback commit failed lesson=%s", socket.lesson_id, exc_info=True)
+            await self._settle_pending_commit_failure(
+                socket, turn_id, reason="local_barge_commit_failed"
+            )
+            return
+        self._schedule_pending_commit_watchdog(socket, turn_id)
+
     def _schedule_committed_turn_watchdog(
         self, socket: LessonSocket, turn_id: str
     ) -> None:
@@ -2929,7 +3021,12 @@ class LessonRealtimeHub:
                 and self._server_vad_enabled(socket)
                 and socket.audio_turn_active
                 and bool(socket.active_student_turn_id)
-                and socket.pending_commit_turn_id is None
+                # A pending guard for THIS turn (local-barge fallback armed
+                # by the preceding session.interrupt) is the same utterance.
+                and (
+                    socket.pending_commit_turn_id is None
+                    or socket.pending_commit_turn_id == socket.active_student_turn_id
+                )
                 and socket.vad_response_for_turn_id != socket.active_student_turn_id
             )
             if (socket.tutor_response_active or socket.active_response_id) and not is_passive:
@@ -3160,6 +3257,14 @@ class LessonRealtimeHub:
             keep_window = (
                 envelope.get("keep_mic_unlocked") is True and socket.mic_unlocked
             )
+            # Capture the in-flight buffered utterance BEFORE cancellation:
+            # a keep-window barge-in (mic press or local loud-speech flush)
+            # must guarantee those words reach Qwen even when the provider
+            # never segments the (tutor-bleed-mixed) buffer itself.
+            barge_turn_id = socket.active_student_turn_id
+            barge_chunks = socket.audio_appended_chunks
+            barge_origin = socket.student_turn_origin or "barge_in"
+            barge_request_id = socket.mic_request_id or ""
             if not keep_window:
                 await self._lock_answer_mic(socket, reason="interrupted")
             else:
@@ -3175,7 +3280,26 @@ class LessonRealtimeHub:
                         await socket.qwen.cancel_response()
                 except Exception:  # pragma: no cover
                     logger.warning("qwen cancel_response failed lesson=%s", lesson_id, exc_info=True)
-            await self._cancel_pending_work(socket, reason="interrupted")
+            await self._cancel_pending_work(
+                socket, reason="interrupted", preserve_student_turn=keep_window
+            )
+            if (
+                keep_window
+                and barge_turn_id
+                and barge_chunks > 0
+                and socket.pending_commit_turn_id is None
+                and socket.qwen is not None
+                and self._server_vad_enabled(socket)
+            ):
+                socket.pending_commit_turn_id = barge_turn_id
+                socket.pending_commit_request_id = barge_request_id
+                socket.pending_commit_origin = barge_origin
+                socket.pending_commit_manual = False
+                logger.warning(
+                    "local barge-in buffered utterance guarded lesson=%s turn=%s chunks=%d; fallback commit armed",
+                    lesson_id, barge_turn_id, barge_chunks,
+                )
+                self._schedule_local_barge_commit_watchdog(socket, barge_turn_id)
             return
 
         if msg_type == CLIENT_SESSION_END:
