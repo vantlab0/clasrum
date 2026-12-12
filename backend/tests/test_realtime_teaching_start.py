@@ -574,6 +574,95 @@ async def test_duplicate_board_write_marks_board_ready() -> None:
     assert socket.startup_has_board_event is True
 
 
+_AUTHORED_PLAN = {
+    "protocol": "clasrum.drawing",
+    "version": 1,
+    "title": "Cell diagram",
+    "elements": [
+        {"id": "box", "kind": "rectangle", "geometry": {"position": {"x": 0.1, "y": 0.1}, "size": {"w": 0.3, "h": 0.2}}},
+        {"id": "lbl", "kind": "text", "geometry": {"text": "Cell", "position": {"x": 0.12, "y": 0.12}}},
+        {"id": "arr", "kind": "arrow", "geometry": {"start": {"x": 0.4, "y": 0.2}, "end": {"x": 0.6, "y": 0.2}}},
+    ],
+}
+
+
+@pytest.mark.asyncio
+async def test_authored_plan_publishes_instantly_without_director(monkeypatch) -> None:
+    """Client-instant diagram path: a model-authored structured plan in the
+    illustrate_on_board call is validated + broadcast as draw_plan with NO
+    Board Director (text model) round-trip."""
+    from app.board.service import BoardService
+
+    lesson_id = await _create_lesson()
+    hub = LessonRealtimeHub()
+    hub.set_board_service(BoardService())
+    ws = FakeWs()
+    qwen = FakeQwen()
+    socket = LessonSocket(websocket=ws, lesson_id=lesson_id, student_id="student-1", lease_id="lease-1", qwen=qwen)
+
+    async def _boom(*args, **kwargs):  # pragma: no cover - must never run
+        raise AssertionError("Board Director must not be called for authored plans")
+
+    monkeypatch.setattr("app.board.intent_handler.call_svg_director", _boom)
+    monkeypatch.setattr("app.board.intent_handler.call_board_director", _boom)
+    async with hub._lock:
+        hub._sockets[lesson_id] = socket
+        hub._all.setdefault(lesson_id, set()).add(socket)
+
+    ack = await hub._fast_ack_visual_tool(
+        socket,
+        lesson_id,
+        "illustrate_on_board",
+        json.dumps({"visual_brief": "Diagram of a cell", "plan": _AUTHORED_PLAN}),
+    )
+    assert ack and ack.get("ok") is True and ack.get("accepted") is True
+    await hub.drain_draw_tasks(socket)
+
+    board_msgs = [m for m in ws.sent if m.get("type") == "board.event"]
+    draw_plans = [m for m in board_msgs if (m.get("event") or {}).get("type") == "draw_plan"]
+    assert draw_plans, f"no draw_plan broadcast: {[m.get('type') for m in ws.sent]}"
+    plan = draw_plans[0]["event"]["payload"]
+    assert plan.get("complete") is True
+    assert {e.get("id") for e in plan.get("elements", [])} == {"box", "lbl", "arr"}
+
+
+@pytest.mark.asyncio
+async def test_invalid_authored_plan_falls_back_to_director(monkeypatch) -> None:
+    """An invalid inline plan must not break illustrating: fall back to the
+    existing brief -> Board Director generation path."""
+    from app.board.intent_handler import IntentHandlingError
+
+    from app.board.service import BoardService
+
+    lesson_id = await _create_lesson()
+    hub = LessonRealtimeHub()
+    hub.set_board_service(BoardService())
+    ws = FakeWs()
+    qwen = FakeQwen()
+    socket = LessonSocket(websocket=ws, lesson_id=lesson_id, student_id="student-1", lease_id="lease-1", qwen=qwen)
+    calls: list[int] = []
+
+    async def _spy(*args, **kwargs):
+        calls.append(1)
+        raise IntentHandlingError("director unavailable in test", code="director_failed", retryable=True)
+
+    monkeypatch.setattr("app.board.intent_handler.call_svg_director", _spy)
+    async with hub._lock:
+        hub._sockets[lesson_id] = socket
+        hub._all.setdefault(lesson_id, set()).add(socket)
+
+    ack = await hub._fast_ack_visual_tool(
+        socket,
+        lesson_id,
+        "illustrate_on_board",
+        json.dumps({"visual_brief": "Diagram of a cell", "plan": {"bogus": True}}),
+    )
+    assert ack and ack.get("ok") is True and ack.get("accepted") is True
+    await hub.drain_draw_tasks(socket)
+    assert calls, "invalid plan must fall back to the director path"
+    assert not [m for m in ws.sent if m.get("type") == "board.event" and (m.get("event") or {}).get("type") == "draw_plan"]
+
+
 @pytest.mark.asyncio
 async def test_auto_continue_safety_valve_after_startup_nudges_exhausted() -> None:
     """If startup recovery exhausted its nudges without a board event,

@@ -1060,6 +1060,21 @@ class IllustrateOnBoardArgs(StrictModel):
         description="Optional extra context (region_hint, focus).",
     )
     related_concept: IdText | None = Field(default=None)
+    plan: dict[str, Any] | None = Field(
+        default=None,
+        description=(
+            "Optional structured drawing plan authored inline (clasrum.drawing v1) "
+            "so the diagram renders instantly with no server generation delay. "
+            "Shape: {protocol:'clasrum.drawing', version:1, title?, elements:[...]}. "
+            "Each element: {id, kind, geometry, style?, stage?}. Kinds/geometry: "
+            "line{start{x,y},end{x,y}}; rectangle{position{x,y},size{w,h}}; "
+            "ellipse{center{x,y},rx,ry}; arc{center,rx,ry,start_angle,sweep_angle}; "
+            "polyline/polygon{points:[{x,y}],closed?}; arrow{start,end,curve?}; "
+            "text{text,position{x,y},size?{w,h},align?}; path{segments:[{op,point?/control?/c1?/c2?/center?}]}. "
+            "Coordinates normalized 0..1. Style: {stroke_color, stroke_width, fill_color (closed kinds only)}. "
+            "Keep diagrams simple (<=10 elements, short labels). Omit to generate from visual_brief as before."
+        ),
+    )
     anchor_phrase: Annotated[str, Field(min_length=1, max_length=160)] | None = Field(
         default=None,
         description=(
@@ -1089,11 +1104,14 @@ class IllustrateOnBoardArgs(StrictModel):
         return value
 
     def build_payload(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "visual_brief": self.visual_brief,
             "context": self.context,
             "related_concept": self.related_concept,
         }
+        if self.plan is not None:
+            payload["plan"] = self.plan
+        return payload
 
 
 # Backward-compat aliases for internal/legacy code paths.

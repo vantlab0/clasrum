@@ -4274,6 +4274,32 @@ class LessonRealtimeHub:
             socket, "illustration", "Creating the board illustration..."
         )
 
+        # Client-instant path: when the realtime model authored a structured
+        # drawing plan inline, validate it locally and publish it directly
+        # (background task completes in milliseconds) instead of the slow
+        # server Board Director round-trip. Invalid plans fall back to the
+        # existing brief->director generation untouched.
+        authored_plan: dict[str, Any] | None = None
+        visual_format = "svg"
+        raw_plan = getattr(args, "plan", None)
+        if isinstance(raw_plan, dict) and raw_plan:
+            try:
+                from app.board.intent_handler import validate_drawing_plan
+
+                authored_plan = validate_drawing_plan(raw_plan, repair=True)
+                visual_format = "plan"
+                logger.info(
+                    "illustration authored plan accepted lesson=%s elements=%s",
+                    lesson_id, len(authored_plan.get("elements", [])),
+                )
+            except Exception as exc:
+                logger.warning(
+                    "illustration authored plan invalid lesson=%s error=%s; falling back to director generation",
+                    lesson_id, exc,
+                )
+                authored_plan = None
+                visual_format = "svg"
+
         registry = ToolRegistry(
             board=self._board or BoardService(),
             trigger_system=self._trigger_system,
@@ -4286,6 +4312,7 @@ class LessonRealtimeHub:
             context=getattr(args, "context", None),
             visual_type="svg_illustration",
             complexity="detailed",
+            plan=authored_plan,
         )
         t_prep0 = time.perf_counter()
         try:
@@ -4296,7 +4323,7 @@ class LessonRealtimeHub:
                     prepare_args,
                     source="qwen_tool",
                     animate=True,
-                    format="svg",
+                    format=visual_format,
                 )
             logger.info("illustration.prepare.done lesson=%s ms=%.1f", lesson_id, (time.perf_counter() - t_prep0) * 1000)
         except Exception:  # pragma: no cover - registry must not kill the socket
@@ -6464,8 +6491,8 @@ class LessonRealtimeHub:
                     "Write each keyword or definition at the exact moment you first say it aloud: call write_on_board as you introduce it, then explain it. "
                     "Never dump a prepared list of terms on the board before you teach them. "
                     "Never promise a board write without making the tool call in the same turn. "
-                    "When a labeled picture genuinely clarifies the idea, call illustrate_on_board with a concrete visual_brief; "
-                    "it is generated in the background and appears while you keep teaching. "
+                    "When a labeled picture genuinely clarifies the idea, call illustrate_on_board with a concrete visual_brief and preferably an inline structured `plan` (see tool schema) so it renders instantly; "
+                    "brief-only diagrams are generated in the background while you keep teaching. "
                     "Highlight important words with highlight=true and a yellow highlight; write definitions with style=definition, bold=true and a blue or yellow colour. "
                     "Write a clear piece of content per write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
@@ -6497,7 +6524,7 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
                     "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
-                    "Use illustrate_on_board sparingly for a labeled diagram that helps the explanation; it appears in the background. "
+                    "Use illustrate_on_board sparingly for a labeled diagram that helps the explanation, preferably with an inline structured `plan` (see tool schema) so it appears instantly. "
                     "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
                     "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
                 )
@@ -7210,9 +7237,13 @@ def _teacher_instructions(
         f"(10) When a labeled picture genuinely helps (a structure, process, "
         f"comparison or geometric shape), call illustrate_on_board with a "
         f"concrete visual_brief naming the labels, arrows and relationships to "
-        f"show. Use it sparingly: write_on_board remains the tool for ordinary "
-        f"text and formulas. Illustration runs in the background, so keep "
-        f"speaking after the call and never promise or repeat the same diagram. "
+        f"show — and PREFER authoring the structured `plan` inline in the same "
+        f"call (see the tool schema): a simple plan (a few rectangles/ellipses/"
+        f"arrows/lines plus short text labels, normalized coordinates) renders "
+        f"on the student's board instantly; brief-only calls are generated "
+        f"server-side and appear much later. Use it sparingly: write_on_board "
+        f"remains the tool for ordinary text and formulas. Keep speaking after "
+        f"the call and never promise or repeat the same diagram. "
         f"(11) Conversational behaviour: acknowledge what the student says; "
         f"respond naturally to interruptions (stop, listen, answer, then "
         f"continue); show interest in their reasoning; recognise uncertainty "

@@ -595,6 +595,11 @@ class ToolRegistry:
             source=source,
             animate=animate,
             format=format,
+            authored_plan=(
+                getattr(args, "authored_plan", None) or getattr(args, "plan", None)
+            )
+            if format == "plan"
+            else None,
         )
 
     async def generate_board_visual(
@@ -617,7 +622,21 @@ class ToolRegistry:
         fmt = getattr(reservation, "format", "svg")
         logger.info("illustration.generate.start lesson=%s format=%s request_id=%s", lesson_id, fmt, getattr(reservation, "request_id", ""))
         try:
-            if fmt == "svg":
+            if fmt == "plan":
+                # Model-authored plan: validate + publish immediately, no
+                # Board Director (text model) round-trip.
+                result = await handler.emit_complete_plan(
+                    db,
+                    lesson_id,
+                    reservation.context,
+                    source=reservation.source,
+                    animate=reservation.animate,
+                    region=reservation.region,
+                    context_payload=reservation.context_payload,
+                    is_stale=is_stale,
+                    authored_plan=getattr(reservation, "authored_plan", None),
+                )
+            elif fmt == "svg":
                 result = await handler.emit_svg_illustration(
                     db,
                     lesson_id,

@@ -257,6 +257,10 @@ class VisualReservation:
     source: str
     animate: bool
     format: str = "vector"
+    # Model-authored drawing plan (clasrum.drawing v1), already validated by
+    # the caller. When set (format="plan"), generation skips the Board
+    # Director LLM entirely and publishes this plan immediately.
+    authored_plan: dict[str, Any] | None = None
 
 
 def _clean_text(value: Any, limit: int = 400) -> str:
@@ -1545,6 +1549,7 @@ class BoardIntentHandler:
         region: tuple[float, float, float, float],
         context_payload: dict[str, Any],
         is_stale: Callable[[], bool] | None = None,
+        authored_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Generate ONE complete illustration and publish one ``draw_plan`` event.
 
@@ -1553,6 +1558,11 @@ class BoardIntentHandler:
         background task so the realtime teacher can keep speaking while the
         text model works. ``is_stale`` is consulted before every write so a
         late result from a superseded turn/lease can never draw on the board.
+
+        ``authored_plan`` (realtime model-authored, pre-validated by the
+        caller) skips the Board Director LLM round-trip entirely: the plan
+        is re-validated locally and published immediately, so the client
+        renders the diagram at tool-call time instead of seconds later.
         """
         request_id = f"draw_{_intent_key(context.intent)[:16] or 'drawing'}"
         region_payload = {
@@ -1572,12 +1582,28 @@ class BoardIntentHandler:
             },
         )
 
-        plan_payload, error = await self._generate_plan(context)
-        if error is not None:
-            await self._emit_drawing_failed(
-                lesson_id, request_id, None, message=error.message
+        if authored_plan is not None:
+            # Instant client-rendered path: validate locally (repair=True
+            # mirrors director handling) and publish; no text-model call.
+            try:
+                plan_payload = validate_drawing_plan(authored_plan, repair=True)
+            except IntentHandlingError as exc:
+                await self._emit_drawing_failed(
+                    lesson_id, request_id, None, message=exc.message
+                )
+                raise
+            logger.info(
+                "authored drawing plan published lesson=%s request=%s elements=%s",
+                lesson_id, request_id,
+                len(plan_payload.get("elements", [])) if isinstance(plan_payload, dict) else None,
             )
-            raise error
+        else:
+            plan_payload, error = await self._generate_plan(context)
+            if error is not None:
+                await self._emit_drawing_failed(
+                    lesson_id, request_id, None, message=error.message
+                )
+                raise error
         if is_stale is not None and is_stale():
             await self._emit_drawing_cancelled(lesson_id, request_id, None)
             raise IntentHandlingError(
