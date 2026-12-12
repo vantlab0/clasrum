@@ -2412,7 +2412,17 @@ class LessonRealtimeHub:
                 if (
                     socket.lesson_finished
                     or socket.waiting_for_student
-                    or socket.audio_turn_active
+                    # An open PASSIVE listen turn must not block recovery
+                    # forever (live 2026-12-12: 38s dead air with turn_3
+                    # open and no provider segment). Only a segment the
+                    # provider has actually started/ended (vad ids) or a
+                    # genuine answer window owns the floor.
+                    or (
+                        socket.audio_turn_active
+                        and socket.student_turn_origin == "answer"
+                    )
+                    or socket.vad_turn_id is not None
+                    or socket.vad_committed_turn_id is not None
                     or socket.pending_commit_turn_id is not None
                     or socket.active_response_id is not None
                     or socket.response_request_pending
@@ -3491,7 +3501,8 @@ class LessonRealtimeHub:
                     ):
                         socket.vad_provider_item_id = str(provider_item_id)
                     interrupted_response_id: str | None = None
-                    if self._server_vad_enabled(socket) and (
+                    server_vad = self._server_vad_enabled(socket)
+                    if server_vad and (
                         socket.active_response_id
                         or socket.tutor_response_active
                         or socket.response_request_pending
@@ -3503,13 +3514,32 @@ class LessonRealtimeHub:
                                 socket, lesson_id
                             )
                         )
+                    elif server_vad and socket.audio_turn_active:
+                        # No backend response is active -- but the client may
+                        # still be PLAYING a finalized response's queued
+                        # audio (generation finished, playback draining).
+                        # Live logs 2026-12-12 15:39:53: provider detected
+                        # the student in ~340ms, yet interrupt=False left
+                        # the tutor talking over them and garbling ASR.
+                        # The student is speaking NOW: raise the same
+                        # no-auto-resume barrier as a barge-in until
+                        # speech_stopped/commit produces the reply.
+                        socket.waiting_for_student = True
+                        socket.student_turn_origin = (
+                            socket.student_turn_origin or "barge_in"
+                        )
                     await socket.websocket.send_json(
                         {
                             MSG_TYPE: MSG_USER_SPEECH_STARTED,
                             "source": "qwen",
                             "response_id": interrupted_response_id
                             or socket.active_response_id,
-                            "interrupt": interrupted_response_id is not None,
+                            # In VAD mode every provider speech_started is a
+                            # flush signal: the client stops any playing /
+                            # queued tutor audio immediately (a no-op when
+                            # nothing is playing). Provider cancel above is
+                            # scoped to a known active response id only.
+                            "interrupt": server_vad,
                             "item_id": provider_item_id,
                         }
                     )

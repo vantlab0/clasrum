@@ -185,7 +185,8 @@ async def test_speech_started_cancels_tutor_and_preserves_student_buffer() -> No
     })
     await asyncio.sleep(0.05)
     assert qwen.cancel_response_count == 1
-    assert ws.of_type(MSG_USER_SPEECH_STARTED)[-1]["interrupt"] is False
+    # Repeat flush signal is idempotent on the client (nothing left playing).
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[-1]["interrupt"] is True
     qwen.queue.put_nowait(None)
     await asyncio.wait_for(task, timeout=3)
 
@@ -211,7 +212,10 @@ async def test_speech_started_with_create_in_flight_never_sends_cancel() -> None
     await _wait_for(lambda: socket.waiting_for_student is True)
     await asyncio.sleep(0.05)
     assert qwen.cancel_response_count == 0
-    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["interrupt"] is False  # no known response id
+    # No known response id to cancel provider-side, but the client flush
+    # signal still fires (it may be playing a finalized response's audio).
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["interrupt"] is True
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["response_id"] is None
     assert socket.response_request_pending is False  # guard cleared locally
     qwen.queue.put_nowait(None)
     await asyncio.wait_for(task, timeout=3)
@@ -239,7 +243,11 @@ async def test_cannot_cancel_error_is_not_forwarded_to_client() -> None:
 
 
 @pytest.mark.asyncio
-async def test_speech_started_without_tutor_response_is_telemetry_only() -> None:
+async def test_speech_started_without_active_response_still_flushes_client() -> None:
+    """Playback-phase barge-in (live 2026-12-12 15:39:53): generation is
+    done and no backend response is active, but the client may still be
+    playing queued audio. speech_started must still flush the client and
+    raise the no-auto-resume barrier -- without any provider cancel."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     ws = FakeWs()
@@ -251,7 +259,9 @@ async def test_speech_started_without_tutor_response_is_telemetry_only() -> None
     qwen.push({"type": "input_audio_buffer.speech_started", "item_id": "item_1"})
     await _wait_for(lambda: bool(ws.of_type(MSG_USER_SPEECH_STARTED)))
     assert qwen.cancel_response_count == 0
-    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["interrupt"] is False
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["interrupt"] is True
+    assert ws.of_type(MSG_USER_SPEECH_STARTED)[0]["response_id"] is None
+    assert socket.waiting_for_student is True
     qwen.queue.put_nowait(None)
     await asyncio.wait_for(task, timeout=3)
 

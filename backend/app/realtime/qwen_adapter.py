@@ -88,14 +88,16 @@ def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | N
         # to interrupt the model response than semantic_vad while still
         # filtering meaningless sounds such as background noise. The provider
         # default threshold (0.5) missed quiet student speech in production
-        # logs ("no accepted speech"); lower is more sensitive, and -0.5 sits
-        # well inside the documented [-1.0, 1.0] range. silence_duration_ms
-        # is clamped to the documented [200, 6000] range so a misconfigured
-        # env value can neither endpoint on every natural pause nor stall
-        # turn-taking for seconds.
+        # logs ("no accepted speech"); lower is more sensitive. Live logs
+        # (2026-12-12) showed onsets/filler at -0.5 still not firing
+        # speech_started promptly while the tutor talked over the student,
+        # so EC runs near the sensitive end of the documented [-1.0, 1.0]
+        # range at -0.8. silence_duration_ms is clamped to the documented
+        # [200, 6000] range so a misconfigured env value can neither
+        # endpoint on every natural pause nor stall turn-taking for seconds.
         return {
             "type": "semantic_vad_ec",
-            "threshold": -0.5,
+            "threshold": -0.8,
             "silence_duration_ms": silence,
         }
     # Unknown/unsupported values must fail closed: do not silently enable

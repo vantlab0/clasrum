@@ -1473,6 +1473,30 @@ class _LiveScreenState extends State<LiveScreen>
     await _activateMic(passive: _serverVadEnabled);
   }
 
+  /// Provider-VAD mode: loud local speech while the tutor is playing stops
+  /// tutor audio IMMEDIATELY (like a person falling silent), without
+  /// touching the microphone stream. Background: provider semantic VAD
+  /// deliberately ignores filler/backchannels ("hmm", "uhm") and sometimes
+  /// misses short onsets entirely (live logs 2026-12-12), so the tutor
+  /// talked over the student for seconds. Frames keep flowing to Qwen
+  /// continuously, so the provider still segments/answers the utterance;
+  /// stopping the speaker also removes bleed from the mic. Late deltas of
+  /// the flushed response are dropped by the playback stale-mark. This is
+  /// deliberately NOT _autoBargeIn: no stop/startStream, no barge_in
+  /// audio.start, so no student audio is discarded in a restart gap.
+  Future<void> _flushPlaybackForLocalSpeech() async {
+    _diag('local_barge_flush');
+    debugPrint(
+      '[LiveScreen] local loud speech while tutor playing: flushing '
+      'playback immediately (mic untouched)',
+    );
+    for (final snap in _audioPlayback.snapshotsForQueuedResponses()) {
+      _boardSync.cancelResponse(snap.responseId);
+    }
+    _boardSync.cancelResponse(_audioPlayback.activeResponseId);
+    await _audioPlayback.interrupt(keepNewer: false);
+  }
+
   /// Speech detected while the tutor is speaking: act like an automatic
   /// button press. Cancel playback/server response, mint a fresh turn, then
   /// keep capturing hands-free.
@@ -1829,13 +1853,16 @@ class _LiveScreenState extends State<LiveScreen>
         if (speaking) _diag('amp_speech', {'db': db.round(), 'peak': peak01});
         _micGate.registerPeakLevel(peak01, now);
         // Hands-free barge-in: sustained loud speech while the tutor is
-        // playing opens a fresh student turn automatically. This is also the
-        // fallback for lessons where attached images force manual VAD.
+        // playing interrupts immediately. Manual mode opens a fresh turn
+        // (_autoBargeIn); provider-VAD mode only flushes local playback
+        // (_flushPlaybackForLocalSpeech) because continuous frames already
+        // reach Qwen and provider semantic VAD may ignore filler onsets
+        // ("hmm"/"uhm") that a human conversational partner would yield to.
+        // This is also the fallback for image lessons forced into manual VAD.
         final tutorActiveForBarge = _isAiPlaybackActive ||
             _audioPlayback.isPlaying ||
             _audioPlayback.hasBufferedAudio;
         if (_autoMicEnabled &&
-            !_serverVadEnabled &&
             tutorActiveForBarge &&
             peak01 >= 0.18 &&
             !_micGate.isLikelySpeakerEcho(now)) {
@@ -1846,7 +1873,9 @@ class _LiveScreenState extends State<LiveScreen>
                   now.difference(last) > const Duration(seconds: 2))) {
             _autoBargeSpeechWindows = 0;
             _lastAutoBargeInAt = now;
-            unawaited(_autoBargeIn());
+            unawaited(_serverVadEnabled
+                ? _flushPlaybackForLocalSpeech()
+                : _autoBargeIn());
           }
         } else {
           _autoBargeSpeechWindows = 0;
