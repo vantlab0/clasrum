@@ -155,7 +155,7 @@ def build_remote_env() -> str:
         f"QWEN_API_KEY={qwen_key}",
         f"QWEN_REALTIME_URL={realtime_url}",
         "QWEN_MODEL=qwen3.8-omni-flash-realtime",
-        "QWEN_VOICE=Katerina",
+        "QWEN_VOICE=Andre",
         "QWEN_INPUT_SAMPLE_RATE=16000",
         "QWEN_OUTPUT_SAMPLE_RATE=24000",
         "QWEN_TURN_DETECTION=semantic_vad_ec",

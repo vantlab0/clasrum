@@ -123,7 +123,7 @@ async def test_realtime_model(env: dict[str, str]) -> bool:
         async with websockets.connect(url, additional_headers=headers, open_timeout=25) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": {
                 "instructions": "You are a helpful assistant.",
-                "modalities": ["audio", "text"], "voice": env.get("QWEN_VOICE", "Katerina"),
+                "modalities": ["audio", "text"], "voice": env.get("QWEN_VOICE", "Andre"),
                 "input_audio_format": "pcm", "output_audio_format": "pcm",
                 "turn_detection": None, "tools": [],
             }}))

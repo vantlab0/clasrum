@@ -51,7 +51,10 @@ class Settings(BaseSettings):
     qwen_api_key: str = ""
     qwen_realtime_url: str = "wss://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"
     qwen_model: str = "qwen3.8-omni-flash-realtime"
-    qwen_voice: str = "Katerina"
+    # Male tutor voice by default: "Andre" = magnetic, natural, steady male
+    # voice in Alibaba's official Qwen3.8-Omni voice list (Aiden/Arda are
+    # the other A-named male options; override via QWEN_VOICE env).
+    qwen_voice: str = "Andre"
     qwen_input_sample_rate: int = 16000
     qwen_output_sample_rate: int = 24000
     # Semantic VAD EC is the default turn detection (Alibaba documents
