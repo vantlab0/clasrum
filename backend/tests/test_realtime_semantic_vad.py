@@ -237,9 +237,12 @@ async def test_vad_turn_watchdog_commits_when_provider_stays_silent(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_manual_ptt_commit_still_works_under_semantic_vad() -> None:
-    """Fallback path: release before provider speech_stopped commits via the
-    hub (commit_audio -> committed ack -> exactly one prompted response)."""
+async def test_manual_ptt_commit_still_works_under_semantic_vad(monkeypatch) -> None:
+    """Fallback path: in VAD mode the hub does NOT commit on release (docs:
+    the provider auto-commits); a short watchdog commits exactly once only
+    if no provider auto-commit/response arrives (commit_audio -> committed
+    ack -> exactly one prompted response)."""
+    monkeypatch.setattr(hub_module, "VAD_FALLBACK_COMMIT_SECONDS", 0.05)
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -266,6 +269,13 @@ async def test_manual_ptt_commit_still_works_under_semantic_vad() -> None:
             "request_id": "req_1",
         }),
     )
+    # No immediate manual commit in VAD mode; fallback fires after grace.
+    assert qwen.commit_count == 0
+    assert socket.pending_commit_turn_id
+    for _ in range(100):
+        if qwen.commit_count >= 1:
+            break
+        await asyncio.sleep(0.01)
     assert qwen.commit_count == 1
     assert socket.pending_commit_turn_id
     await hub._on_audio_buffer_committed(

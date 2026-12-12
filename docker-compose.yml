@@ -6,8 +6,10 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-classroom}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: classroom
-    ports:
-      - "5432:5432"
+    # No published port: only the backend container needs database access.
+    # For host-side administration only, uncomment the localhost-only bind:
+    # ports:
+    #   - "127.0.0.1:5432:5432"
     volumes:
       - classroom_pg:/var/lib/postgresql/data
     healthcheck:
@@ -15,6 +17,22 @@ services:
       interval: 5s
       timeout: 5s
       retries: 20
+
+  migrate:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-classroom}:${POSTGRES_PASSWORD}@postgres:5432/classroom
+      ENVIRONMENT: production
+      JWT_SECRET: ${JWT_SECRET}
+    command: ["migrate"]
+    # Exits after `alembic upgrade head`; a migration failure fails this
+    # service and prevents the backend from starting (see depends_on).
 
   backend:
     build:
@@ -24,6 +42,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-classroom}:${POSTGRES_PASSWORD}@postgres:5432/classroom
       ENVIRONMENT: production

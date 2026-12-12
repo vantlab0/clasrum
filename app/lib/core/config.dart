@@ -13,7 +13,7 @@ import 'dart:core';
 ///
 /// Without `API_BASE_URL`, builds target [defaultApiBaseUrl].
 ///
-/// Production default is `https://realtime.avelut.xyz`. Local development is
+/// Production default is `https://mingbai.vantlabltd.com`. Local development is
 /// NOT broken by this default: pass `--dart-define=API_BASE_URL=...` (e.g.
 /// `http://10.0.2.2:8000` for the Android emulator, `http://localhost:8000`
 /// for the iOS simulator, or a LAN address for a physical device) at
@@ -28,7 +28,7 @@ class AppConfig {
 
   /// Production backend origin. Can be overridden at build/run time with:
   /// `--dart-define=API_BASE_URL=http://localhost:8000`
-  static const String defaultApiBaseUrl = 'https://realtime.avelut.xyz';
+  static const String defaultApiBaseUrl = 'https://mingbai.vantlabltd.com';
 
   /// Constructs the configuration from build-time environment values.
   factory AppConfig.fromEnvironment() {

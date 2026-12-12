@@ -13,17 +13,18 @@ void main() {
       File('lib/features/live/live_screen.dart').readAsStringSync();
   final avatarJs = File('assets/avatar/avatar.js').readAsStringSync();
 
-  test('mic is enabled whenever connected, not only in an answer window', () {
-    expect(liveScreen, contains('enabled: !connecting'));
-    expect(liveScreen, isNot(contains('enabled: !connecting && micUnlocked')));
-    expect(liveScreen, contains('Tap or hold to interrupt and speak'));
+  test('mic is hands-free: passive listen plus barge-in fallback', () {
+    // No persistent mic button: the one-time gesture modal opens passive
+    // listening; detected speech falls back to an interrupting barge-in.
+    expect(liveScreen, contains('Enable microphone'));
     expect(liveScreen, contains('unlockForBargeIn'));
-    expect(liveScreen,
-        contains("reason: _micBargeInTurn ? 'barge_in' : 'answer'"));
+    expect(liveScreen, contains("? 'listen'"));
+    expect(liveScreen, contains("_micBargeInTurn ? 'barge_in' : 'answer'"));
+    expect(liveScreen, contains('_activateMic(passive: _serverVadEnabled)'));
   });
 
   test('permission is verified before the tutor is interrupted', () {
-    final activateStart = liveScreen.indexOf('Future<void> _activateMic()');
+    final activateStart = liveScreen.indexOf('Future<void> _activateMic({');
     final permissionAt =
         liveScreen.indexOf('await _recorder.hasPermission()', activateStart);
     final interruptAt = liveScreen.indexOf(
@@ -64,6 +65,16 @@ void main() {
     expect(liveScreen, contains('Future<void> _stopMicNow('));
     expect(liveScreen, contains('microphone start failed'));
     expect(liveScreen, contains('chunk.length.isOdd'));
+    // Suspend joins the same serialized chain and invalidates callbacks
+    // synchronously, so a worklet flush can never land in a torn-down
+    // recorder; the recorder is disposed with the screen.
+    final suspendStart = liveScreen.indexOf('Future<void> _suspendMicCapture(');
+    expect(suspendStart, greaterThan(0));
+    final suspendBody =
+        liveScreen.substring(suspendStart, suspendStart + 900);
+    expect(suspendBody, contains('_enqueueMicOp'));
+    expect(suspendBody, contains('_micGeneration++'));
+    expect(liveScreen, contains('_recorder.dispose()'));
   });
 
   test('silent release is discarded instead of committing rejected audio', () {

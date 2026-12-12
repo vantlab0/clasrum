@@ -165,7 +165,9 @@ async def test_title_only_startup_requests_diagram_before_auto_continue() -> Non
 
     # Title-only board is sufficient: no diagram-forcing startup recovery;
     # teaching auto-continues. (illustrate_on_board is optional.)
-    assert "illustrate_on_board" not in " ".join(qwen.prompt_texts).lower() or not qwen.prompt_texts
+    # An illustration is optional: no recovery prompt may demand one.
+    assert "must illustrate" not in " ".join(qwen.prompt_texts).lower()
+    assert "must call illustrate_on_board" not in " ".join(qwen.prompt_texts).lower()
 
 
 @pytest.mark.asyncio

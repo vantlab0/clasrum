@@ -260,6 +260,7 @@ class TranscriptTriggerSystem:
             target_id,
             action,
         )
+        self.prune_finished_lessons({lesson_id})
         return tid
 
     def unregister_trigger(self, lesson_id: str, trigger_id: str) -> bool:
@@ -268,6 +269,33 @@ class TranscriptTriggerSystem:
         if not triggers:
             return False
         return triggers.pop(trigger_id, None) is not None
+
+    #: Hard cap on lessons retaining trigger state in-process.
+    _MAX_TRACKED_LESSONS = 128
+
+    @property
+    def tracked_lesson_count(self) -> int:
+        return len(self._triggers)
+
+    def prune_finished_lessons(self, active_lesson_ids: set[str]) -> int:
+        """Drop trigger state for lessons no longer active.
+
+        Lifecycle-aware cleanup for session end / long-running processes:
+        lessons in ``active_lesson_ids`` keep their triggers (pending
+        board events may still need them); others are removed oldest
+        first once the cap is exceeded. Returns lessons pruned.
+        """
+        pruned = 0
+        for lesson_id in list(self._triggers.keys()):
+            if len(self._triggers) <= self._MAX_TRACKED_LESSONS:
+                break
+            if lesson_id in active_lesson_ids:
+                continue
+            self._triggers.pop(lesson_id, None)
+            self._partial_buffers.pop(lesson_id, None)
+            self._partial_last_fired.pop(lesson_id, None)
+            pruned += 1
+        return pruned
 
     def clear_triggers(self, lesson_id: str) -> int:
         """Remove all triggers for a lesson (session end / cleanup).

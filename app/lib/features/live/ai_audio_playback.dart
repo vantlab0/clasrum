@@ -74,8 +74,16 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
   /// Optional sink for playback-progress snapshots (board synchronization).
   /// Invoked on feed callbacks, feeds, and playback state changes. Never
-  /// invoked after dispose.
+  /// invoked after dispose. Emissions are deferred to a microtask and sent
+  /// for EVERY response that still has audio queued or draining, so an
+  /// earlier response keeps receiving playback updates after a newer
+  /// response id becomes active, and board work never runs inline in the
+  /// native feed callback.
   void Function(PlaybackSnapshot snapshot)? onPlaybackProgress;
+
+  final Set<String> _responseDoneIds = <String>{};
+  final Map<String, int> _knownTotals = <String, int>{};
+  bool _emitScheduled = false;
 
   /// Current actual-playback snapshot for the active tutor response.
   PlaybackSnapshot playbackSnapshot() => _playbackClock.snapshotFor(
@@ -83,10 +91,56 @@ class AiAudioPlaybackController extends ChangeNotifier {
         isPaused: _userPaused || _state == AiPlaybackState.paused,
       );
 
-  void _emitPlaybackProgress() {
+  /// Snapshots for every response that still has queued/draining audio.
+  List<PlaybackSnapshot> snapshotsForQueuedResponses() {
+    final ids = <String>{};
+    for (final chunk in _queue) {
+      final rid = chunk.responseId;
+      if (rid != null && rid.isNotEmpty) ids.add(rid);
+    }
+    final active = _activeResponseId;
+    if (active != null && active.isNotEmpty) ids.add(active);
+    ids.addAll(_responseDoneIds);
+    if (ids.isEmpty) return <PlaybackSnapshot>[playbackSnapshot()];
+    final paused = _userPaused || _state == AiPlaybackState.paused;
+    return <PlaybackSnapshot>[
+      for (final id in ids) _playbackClock.snapshotFor(id, isPaused: paused),
+    ];
+  }
+
+  /// Whether `audio.done` was recorded for [responseId].
+  bool debugIsDoneKnown(String responseId) =>
+      _responseDoneIds.contains(responseId) ||
+      _playbackClock.isDoneKnown(responseId);
+
+  /// Records a server-manifest total for [responseId] without implying the
+  /// audio has been received, fed, or heard.
+  void noteManifestTotal(String responseId, int totalSamples) {
+    if (_disposed || responseId.isEmpty || totalSamples < 0) return;
+    _knownTotals[responseId] = totalSamples;
+    _playbackClock.setTotal(responseId, totalSamples);
+  }
+
+  void _emitPlaybackProgress({String? forceResponseId}) {
     final callback = onPlaybackProgress;
     if (callback == null || _disposed) return;
-    callback(playbackSnapshot());
+    if (_emitScheduled && forceResponseId == null) return;
+    _emitScheduled = true;
+    scheduleMicrotask(() {
+      _emitScheduled = false;
+      final cb = onPlaybackProgress;
+      if (cb == null || _disposed) return;
+      if (forceResponseId != null && forceResponseId.isNotEmpty) {
+        cb(_playbackClock.snapshotFor(
+          forceResponseId,
+          isPaused: _userPaused || _state == AiPlaybackState.paused,
+        ));
+        return;
+      }
+      for (final snap in snapshotsForQueuedResponses()) {
+        cb(snap);
+      }
+    });
   }
 
   void _syncClockAdvancing() {
@@ -251,7 +305,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
         _playbackClock.noteActiveResponse(responseId);
         _lastEnqueuedSequence = -1;
         _chunksPlayed = 0;
-        _responseDone = false;
+        _responseDone = _responseDoneIds.contains(responseId);
         _feedingStartedForResponse = false;
       }
 
@@ -310,29 +364,36 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
-  /// Marks the current response audio as fully received (audio.done).
+  /// Marks a response's audio as fully received (audio.done).
   ///
-  /// Completion requires the native buffer to have drained too. If it
-  /// already drained before this done arrived (short utterance), complete
-  /// now instead of waiting for a feed callback that may never fire again.
-  void markDone({String? responseId}) {
+  /// Receipt is NOT proof the student heard it: this only records the
+  /// known total. Board reveal stays gated on actual played samples.
+  /// Completion additionally requires the native buffer to have drained.
+  /// A done for an earlier response that is still queued is honoured
+  /// per-response instead of being discarded as "stale".
+  void markDone({String? responseId, int? totalSamples}) {
     if (_disposed) return;
-    if (responseId != null &&
-        _activeResponseId != null &&
-        responseId != _activeResponseId) {
-      return; // stale done for an older response
+    final rid = responseId ?? _activeResponseId;
+    if (rid != null && rid.isNotEmpty) {
+      _responseDoneIds.add(rid);
+      final total = totalSamples ?? _knownTotals[rid];
+      if (total != null) _knownTotals[rid] = total;
+      _playbackClock.markDone(rid, totalSamples: total);
+      if (rid == _activeResponseId) _responseDone = true;
+    } else {
+      _responseDone = true;
+      _playbackClock.markDone(_activeResponseId, totalSamples: totalSamples);
     }
-    _responseDone = true;
-    _playbackClock.markDone(responseId ?? _activeResponseId);
     _emitPlaybackProgress();
     if (_playbackEnabled &&
         _queue.isEmpty &&
         _nativeDrained &&
-        _activeResponseId != null) {
+        _activeResponseId != null &&
+        _responseDoneIds.contains(_activeResponseId)) {
       _completeIfDrained();
       return;
     }
-    if (_playbackEnabled) {
+    if (_playbackEnabled && rid == _activeResponseId) {
       unawaited(_pumpFeed());
     }
   }
@@ -406,6 +467,14 @@ class AiAudioPlaybackController extends ChangeNotifier {
       _queue.clear();
     }
 
+    if (staleId != null && staleId.isNotEmpty) {
+      _responseDoneIds.remove(staleId);
+      _knownTotals.remove(staleId);
+    }
+    if (!keepNewer) {
+      _responseDoneIds.clear();
+      _knownTotals.clear();
+    }
     _activeResponseId = _queue.isNotEmpty ? _queue.last.responseId : null;
     _playbackClock.interruptResponse(staleId);
     _playbackClock.noteActiveResponse(_activeResponseId);
@@ -432,6 +501,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _feedAgain = false;
     _staleResponseIds.clear();
     _lastSequenceByResponse.clear();
+    _responseDoneIds.clear();
+    _knownTotals.clear();
     _queue.clear();
     _activeResponseId = null;
     _playbackClock.reset();
@@ -530,6 +601,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (_disposed) return;
       _playbackClock.noteFed(mergedFeed.byResponse);
       _emitPlaybackProgress();
+      _playbackClock.pruneFinished(<String>{
+        for (final c in _queue)
+          if (c.responseId != null && c.responseId!.isNotEmpty) c.responseId!,
+        if (_activeResponseId != null) _activeResponseId!,
+      });
       _nativeDrained = false;
       _lastRemainingFrames += merged.length;
       // Lip-sync source: level of audio just handed to the player.
@@ -598,15 +674,17 @@ class AiAudioPlaybackController extends ChangeNotifier {
       );
       _playbackEnabled = true; // ready for next tutor response
       final completingResponseId = _activeResponseId;
-      _playbackClock.markDone(completingResponseId);
+      _playbackClock.markDone(
+        completingResponseId,
+        totalSamples: completingResponseId == null
+            ? null
+            : _knownTotals[completingResponseId],
+      );
       _playbackClock.noteRemainingFrames(0);
-      if (completingResponseId != null) {
-        onPlaybackProgress?.call(
-          _playbackClock.snapshotFor(
-            completingResponseId,
-            isPaused: _userPaused,
-          ),
-        );
+      if (completingResponseId != null && completingResponseId.isNotEmpty) {
+        _responseDoneIds.remove(completingResponseId);
+        _knownTotals.remove(completingResponseId);
+        _emitPlaybackProgress(forceResponseId: completingResponseId);
       }
       _activeResponseId = null;
       _responseDone = false;
@@ -671,6 +749,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _disposed = true;
     onPlaybackProgress = null;
     _playbackEnabled = false;
+    _responseDoneIds.clear();
+    _knownTotals.clear();
     _queue.clear();
     if (_setup) {
       _player.setFeedCallback(null);

@@ -57,10 +57,15 @@ class MicCaptureGate {
   }
 
   /// Avelut echo classification: soft energy while tutor is active is echo.
+  /// The residual decay window after tutor drain is active too: sub-real
+  /// peaks there are speaker bleed, not student speech, even though
+  /// [tutorPlaying] and [captureSuspended] have already cleared.
   bool isLikelySpeakerEcho(DateTime now) {
-    if (!tutorPlaying && !captureSuspended) return false;
+    final inDecay = resumeAt != null && now.isBefore(resumeAt!);
+    if (!tutorPlaying && !captureSuspended && !inDecay) return false;
     final peak = peakLevel;
     if (peak >= realSpeechPeak) return false;
+    if (inDecay && !tutorPlaying && !captureSuspended) return true;
     return peak < echoIgnorePeak;
   }
 
@@ -74,6 +79,30 @@ class MicCaptureGate {
     // Near-floor residual after tutor audio still counts as echo.
     if (isLikelySpeakerEcho(now)) return false;
     return true;
+  }
+
+  /// Frame forwarding for hands-free barge-in.
+  ///
+  /// Unlike [shouldForwardFrame], this allows frames while the tutor is
+  /// playing so provider semantic VAD can hear an interruption. Loud peaks are
+  /// still classified by [isLikelySpeakerEcho], so quiet speaker bleed is
+  /// dropped while genuine student speech passes through.
+  bool shouldForwardFrameForBargeIn(DateTime now) {
+    if (!micUnlocked || captureSuspended) return false;
+    final resume = resumeAt;
+    if (resume != null && now.isBefore(resume)) return false;
+    if (isLikelySpeakerEcho(now)) return false;
+    return true;
+  }
+
+  /// Continuous provider-VAD feeding (Qwen docs): while `turn_detection` is
+  /// enabled the client keeps appending audio *during* model responses; the
+  /// server segments speech and interrupts (`interrupt_response`). No local
+  /// echo/resume gating — browser AEC + provider semantic VAD filter bleed.
+  /// Dropping quiet frames here delayed user speech until tutor playback
+  /// drained (production `frame_dropped echo=True` spam).
+  bool shouldForwardFrameContinuous() {
+    return micUnlocked && !captureSuspended;
   }
 
   /// Whether tutor audio may ever count as student speech. Never.

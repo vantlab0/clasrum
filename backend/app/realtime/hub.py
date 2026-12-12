@@ -35,14 +35,19 @@ from typing import Any, Protocol, runtime_checkable
 
 from fastapi import WebSocket, WebSocketDisconnect, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.websockets import WebSocketDisconnected
 
 from app.board.service import (
     EVENT_CLEAR,
     EVENT_DRAW_PLAN,
+    EVENT_WRITE_HEADING,
+    EVENT_WRITE_TEXT,
     BoardEventPublisher,
     BoardService,
     BoardValidationError,
 )
+from app.board.layout import BlackboardLayoutManager
+from app.board.schemas import WriteOnBoardArgs
 from app.board.registry import LessonStatePublisher
 from app.config import get_settings
 from app.contracts import dtos, mappers
@@ -157,6 +162,16 @@ PENDING_COMMIT_WATCHDOG_SECONDS = 10.0
 # model cannot spin forever.
 IDLE_TEACHING_TIMEOUT_SECONDS = 5.0
 IDLE_TEACHING_POLL_SECONDS = 1.0
+# How long the tutor waits for a direct student answer before gently moving
+# on. A real companion does not sit in silence forever when a question is
+# met with nothing.
+ANSWER_WAIT_SECONDS = 4.5
+ANSWER_TIMEOUT_INSTRUCTION = (
+    "The student did not answer yet. Continue the lesson naturally and "
+    "warmly — give a brief hint or an easier example, then check back with "
+    "them in a moment. Do not sound annoyed or repeat the same question "
+    "word for word."
+)
 # Attached-image delivery: provider prerequisite is one audio append before
 # the first image; 100 ms of PCM16 silence at 16 kHz satisfies it without
 # producing accepted speech (manual-mode commit below carries the image).
@@ -167,10 +182,13 @@ IMAGE_DELIVERY_ACK_TIMEOUT_SECONDS = 8.0
 # turn itself (still exactly once, via pending_commit) rather than dropping
 # the student's speech.
 VAD_TURN_WATCHDOG_SECONDS = 8.0
-# Illustration/drawing tools have been removed: the realtime tutor writes text
-# only. Kept empty so any stray legacy tool call falls through to the registry,
-# which rejects it as unknown.
-DRAWING_TOOL_NAMES = frozenset()
+# Short grace for the provider to auto-commit a VAD turn before the hub's
+# manual-commit fallback fires exactly once.
+VAD_FALLBACK_COMMIT_SECONDS = 2.5
+# The realtime tutor may request a labeled SVG illustration. The hub fast-acks
+# this tool and generates the diagram in a background task, so speech is never
+# held while the text model writes SVG.
+DRAWING_TOOL_NAMES = frozenset({"illustrate_on_board"})
 BOARD_TOOL_NAMES = frozenset({
     "write_on_board",
     "board_write_on_board",
@@ -376,6 +394,8 @@ class LessonSocket:
     voice_mode: bool = False
     # Student display name (when known) for natural, non-mechanical addressing.
     student_display_name: str = ""
+    # Lesson title written on the board at connect time (duplicate guard).
+    lesson_title: str = ""
     applied_sequence: int = 0
     qwen: QwenSession | None = None
     qwen_task: asyncio.Task[None] | None = None
@@ -410,6 +430,7 @@ class LessonSocket:
     # Teaching continues automatically after each response unless the tutor
     # explicitly asks for the student's answer via wait_for_student (or finishes).
     waiting_for_student: bool = False
+    answer_wait_task: asyncio.Task[None] | None = None
     # Manual-turn microphone gate. The client microphone stays locked until a
     # wait_for_student tool call unlocks it for one answer turn.
     mic_unlocked: bool = False
@@ -464,6 +485,10 @@ class LessonSocket:
     active_student_turn_id: str | None = None
     pending_commit_turn_id: str | None = None
     pending_commit_request_id: str | None = None
+    # True only when the hub itself sent input_audio_buffer.commit. In VAD
+    # mode the provider auto-commits; a committed ack with this False must
+    # not trigger a second hub-requested response.
+    pending_commit_manual: bool = False
     # mic.unlock stashed when its gate's buffered audio was discarded; flushed
     # by _finalize_response if the answer window is still open (see below).
     deferred_mic_unlock: dict[str, Any] | None = None
@@ -574,6 +599,48 @@ class LessonRealtimeHub:
             board.set_publisher(self)
         except Exception:  # pragma: no cover - defensive wiring
             logger.warning("failed to wire board publisher", exc_info=True)
+
+    async def _write_lesson_title(
+        self, lesson_id: str, title: str
+    ) -> bool:
+        """Persist+publish the lesson title as the first board event.
+
+        Called immediately on connect so the student never sees a blank board
+        while the realtime session is still being negotiated. Idempotent per
+        lesson via a deterministic event id and an existing-title check.
+        """
+        title = str(title or "").strip()
+        if not title:
+            return False
+        board = self._board or BoardService()
+        title_key = title.casefold()
+        async with session_scope() as db:
+            existing = await board.get_events(db, lesson_id)
+            for event in existing:
+                if getattr(event, "type", None) not in {EVENT_WRITE_TEXT, EVENT_WRITE_HEADING}:
+                    continue
+                text = str((getattr(event, "payload", None) or {}).get("text") or "").strip().casefold()
+                if text == title_key:
+                    logger.info("lesson title already on board lesson=%s", lesson_id)
+                    return False
+            document = await board.reconstruct_document(db, lesson_id)
+            args = WriteOnBoardArgs(text=title[:400], style="h2", writing_style="instant")
+            payload = BlackboardLayoutManager(document).place_text(args.build_payload())
+            page_index = int(document.get("active_page") or 0)
+            payload["page_index"] = page_index
+            payload["page_id"] = f"page_{page_index}"
+            await board.append_event(
+                db,
+                lesson_id,
+                EVENT_WRITE_TEXT,
+                payload,
+                source=BoardEventSource.SYSTEM,
+                animate=False,
+                event_id=f"title_{lesson_id}",
+                sync=None,
+            )
+        logger.info("lesson title written on connect lesson=%s title=%s", lesson_id, title[:80])
+        return True
 
     def set_qwen_factory(self, factory: type[QwenSession]) -> None:
         self._qwen_factory = factory
@@ -809,17 +876,20 @@ class LessonRealtimeHub:
         async with self._lock:
             old = self._sockets.get(lesson_id)
             if old is not None and old is not socket:
-                try:
-                    await old.websocket.send_json(
-                        {
-                            MSG_TYPE: MSG_SESSION_INTERRUPTED,
-                            "reason": "superseded",
-                            "at_sequence": old.applied_sequence,
-                        }
-                    )
-                    await old.websocket.close(code=CLOSE_SUPERSEDED)
-                except Exception:  # pragma: no cover - best effort
-                    logger.warning("failed to close superseded socket lesson=%s", lesson_id, exc_info=True)
+                if not old.closed.is_set():
+                    try:
+                        await old.websocket.send_json(
+                            {
+                                MSG_TYPE: MSG_SESSION_INTERRUPTED,
+                                "reason": "superseded",
+                                "at_sequence": old.applied_sequence,
+                            }
+                        )
+                        await old.websocket.close(code=CLOSE_SUPERSEDED)
+                    except WebSocketDisconnected:
+                        logger.debug("superseded socket already closing lesson=%s", lesson_id)
+                    except Exception:  # pragma: no cover - best effort
+                        logger.warning("failed to close superseded socket lesson=%s", lesson_id, exc_info=True)
                 await self._cancel_pending_work(old, reason="superseded")
                 old.closed.set()
             self._sockets[lesson_id] = socket
@@ -839,6 +909,7 @@ class LessonRealtimeHub:
                 lesson = await db.get(Lesson, lesson_id)
                 assert lesson is not None
                 detail = _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
+                socket.lesson_title = str(lesson.topic or "").strip()
                 # Capture while the session is open; the Lesson row is detached
                 # once the block exits.
                 learning_description = lesson.learning_description
@@ -854,6 +925,21 @@ class LessonRealtimeHub:
                 getattr(event, "type", None) == EVENT_DRAW_PLAN
                 for event in board_events
             )
+
+            # Put the title on the board before negotiating the model session so
+            # the student sees content immediately instead of a blank board.
+            try:
+                if await self._write_lesson_title(lesson_id, socket.lesson_title):
+                    async with session_scope() as db:
+                        current_lesson = await db.get(Lesson, lesson_id)
+                        board_envelope = await get_board_snapshot(
+                            db, current_lesson, include_events=True
+                        )
+                        board_events = await (self._board or BoardService()).get_events(
+                            db, lesson_id
+                        )
+            except Exception:  # pragma: no cover - must not kill the session
+                logger.exception("lesson title pre-write failed lesson=%s", lesson_id)
 
             # Open the real Qwen Realtime transport. No offline fallback exists.
             settings = get_settings()
@@ -980,6 +1066,8 @@ class LessonRealtimeHub:
             await self.disconnect(socket)
 
     async def disconnect(self, socket: LessonSocket) -> None:
+        if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
+        socket.answer_wait_task = None
         await self._lock_answer_mic(socket, reason="disconnected")
         await self._cancel_pending_work(socket, reason="disconnected")
         if self._trigger_system is not None:
@@ -1498,15 +1586,13 @@ class LessonRealtimeHub:
         # The actually-negotiated mode wins once known: image delivery may
         # legitimately leave the session in manual mode (the provider
         # rejects re-enabling VAD after audio append), and the hub must
-        # then drive student turns manually.
+        # then drive student turns manually. Live sockets always set the
+        # negotiated flag at connect; for unconnected sockets the explicit
+        # server_vad flag is authoritative (tests construct manual sockets
+        # by leaving it False regardless of deployment config).
         if socket.turn_detection_negotiated is not None:
             return socket.turn_detection_negotiated
-        if socket.turn_detection_server_vad:
-            return True
-        settings = get_settings()
-        return build_turn_detection(
-            settings.qwen_turn_detection, settings.qwen_vad_silence_ms
-        ) is not None
+        return bool(socket.turn_detection_server_vad)
 
     @staticmethod
     def _student_audio_forward_allowed(socket: LessonSocket) -> bool:
@@ -1525,6 +1611,12 @@ class LessonRealtimeHub:
             return True
         if not socket.mic_unlocked or not socket.audio_turn_active:
             return False
+        if LessonRealtimeHub._server_vad_enabled(socket):
+            # Provider semantic VAD has interrupt_response enabled: it must
+            # hear student speech *during* a tutor response to interrupt it.
+            # The client echo classifier still drops speaker bleed before
+            # frames reach us; the provider performs the final segmentation.
+            return True
         if socket.tutor_response_active:
             return False
         if socket.active_response_id:
@@ -1535,6 +1627,16 @@ class LessonRealtimeHub:
         self, socket: LessonSocket, *, reason: str
     ) -> None:
         """Stop forwarding and clear any Qwen input buffer from a half-open turn."""
+        if (
+            self._server_vad_enabled(socket)
+            and socket.student_turn_origin == "barge_in"
+            and socket.audio_turn_active
+            and not socket.pending_commit_turn_id
+        ):
+            # Hands-free listening stays open across tutor responses so the
+            # provider can hear a barge-in. Clearing here would discard the
+            # student's first words.
+            return
         socket.audio_turn_active = False
         socket.audio_appended_chunks = 0
         try:
@@ -1580,6 +1682,36 @@ class LessonRealtimeHub:
             )
         except Exception:  # pragma: no cover - transport teardown
             logger.debug("mic.lock send failed lesson=%s", socket.lesson_id, exc_info=True)
+
+    async def _run_answer_wait_timeout(
+        self, socket: LessonSocket, request_id: str
+    ) -> None:
+        """Move on gently when a direct question gets no answer in time."""
+        try:
+            await asyncio.sleep(ANSWER_WAIT_SECONDS)
+            if socket.closed.is_set() or socket.lesson_finished:
+                return
+            if (
+                not socket.waiting_for_student
+                or socket.audio_turn_active
+                or socket.mic_request_id != request_id
+            ):
+                return
+            logger.info(
+                "answer wait expired lesson=%s request=%s after=%.1fs",
+                socket.lesson_id, request_id, ANSWER_WAIT_SECONDS,
+            )
+            socket.waiting_for_student = False
+            await self._lock_answer_mic(socket, reason="answer_wait_timeout")
+            await self._prompt_text(
+                socket,
+                ANSWER_TIMEOUT_INSTRUCTION,
+                reason="answer_wait_timeout",
+            )
+        except asyncio.CancelledError:
+            return
+        except Exception:  # pragma: no cover - must never kill the session
+            logger.exception("answer wait timeout failed lesson=%s", socket.lesson_id)
 
     async def _resume_teaching_after_barge_discard(self, socket: LessonSocket) -> None:
         """Resume teaching after an empty/cancelled barge-in press.
@@ -1919,6 +2051,7 @@ class LessonRealtimeHub:
         socket.pending_commit_turn_id = None
         socket.pending_commit_request_id = None
         socket.pending_commit_origin = ""
+        socket.pending_commit_manual = False
         socket.committed_turn_ids.add(turn_id)
         if len(socket.committed_turn_ids) > 64:
             for old_turn in list(socket.committed_turn_ids)[:32]:
@@ -2012,6 +2145,8 @@ class LessonRealtimeHub:
             or socket.waiting_for_student
             or socket.active_response_id is not None
             or socket.pending_commit_turn_id is not None
+            or turn_id in socket.committed_turn_ids
+            or socket.vad_response_for_turn_id == turn_id
             or socket.qwen is None
         ):
             return
@@ -2022,6 +2157,7 @@ class LessonRealtimeHub:
         socket.pending_commit_turn_id = turn_id
         socket.pending_commit_request_id = request_id
         socket.pending_commit_origin = origin
+        socket.pending_commit_manual = True
         logger.warning(
             "vad turn watchdog committing lesson=%s turn=%s origin=%s",
             socket.lesson_id, turn_id, origin,
@@ -2032,6 +2168,52 @@ class LessonRealtimeHub:
             logger.warning("vad watchdog commit failed lesson=%s", socket.lesson_id, exc_info=True)
             await self._settle_pending_commit_failure(
                 socket, turn_id, reason="vad_watchdog_commit_failed"
+            )
+            return
+        self._schedule_pending_commit_watchdog(socket, turn_id)
+
+    def _schedule_vad_fallback_commit_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        asyncio.create_task(
+            self._vad_fallback_commit_watchdog(socket, turn_id),
+            name=f"vad-fallback-commit-{socket.lesson_id}-{turn_id}",
+        )
+
+    async def _vad_fallback_commit_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        """Manual-commit fallback for a VAD turn the provider never committed.
+
+        In VAD mode the provider auto-commits on speech_stopped and creates
+        the reply; the client must not commit immediately (production logs:
+        "no accepted speech"). Only if neither a committed ack nor a response
+        arrives shortly do we commit exactly once ourselves.
+        """
+        try:
+            await asyncio.sleep(VAD_FALLBACK_COMMIT_SECONDS)
+        except asyncio.CancelledError:
+            return
+        if (
+            socket.closed.is_set()
+            or socket.pending_commit_turn_id != turn_id
+            or socket.pending_commit_manual
+            or socket.qwen is None
+            or socket.active_response_id is not None
+            or turn_id in socket.committed_turn_ids
+        ):
+            return
+        socket.pending_commit_manual = True
+        logger.warning(
+            "vad fallback commit lesson=%s turn=%s (provider auto-commit not seen)",
+            socket.lesson_id, turn_id,
+        )
+        try:
+            await socket.qwen.commit_audio()
+        except Exception:  # pragma: no cover - transport best effort
+            logger.warning("vad fallback commit failed lesson=%s", socket.lesson_id, exc_info=True)
+            await self._settle_pending_commit_failure(
+                socket, turn_id, reason="vad_fallback_commit_failed"
             )
             return
         self._schedule_pending_commit_watchdog(socket, turn_id)
@@ -2409,6 +2591,11 @@ class LessonRealtimeHub:
     ) -> None:
         """Read client messages: audio frames + control messages."""
         assert socket.qwen is not None
+        # Rolling level diagnostics: proves whether speech energy reaches Qwen.
+        diag_chunks = 0
+        diag_peak = 0
+        diag_sumsq = 0
+        diag_samples = 0
         while not socket.closed.is_set():
             try:
                 message = await socket.websocket.receive()
@@ -2444,6 +2631,41 @@ class LessonRealtimeHub:
                             socket.pending_commit_request_id or socket.mic_request_id,
                         )
                     socket.audio_appended_chunks += 1
+                    # Level diagnostics every ~25 frames (~1s of audio).
+                    try:
+                        from array import array as _arr
+
+                        _samples = _arr("h")
+                        _samples.frombytes(bytes_data[: len(bytes_data) - (len(bytes_data) % 2)])
+                        if _samples:
+                            _peak = 0
+                            _ss = 0
+                            for _v in _samples:
+                                _av = -_v if _v < 0 else _v
+                                if _av > _peak:
+                                    _peak = _av
+                                _ss += _v * _v
+                            diag_peak = max(diag_peak, _peak)
+                            diag_sumsq += _ss
+                            diag_samples += len(_samples)
+                        diag_chunks += 1
+                        if diag_chunks >= 25 and diag_samples:
+                            _rms = (diag_sumsq / diag_samples) ** 0.5
+                            logger.warning(
+                                "mic.audio_level lesson=%s turn=%s chunks=%d peak=%d rms=%.1f tutor_active=%s",
+                                lesson_id,
+                                socket.active_student_turn_id,
+                                diag_chunks,
+                                diag_peak,
+                                _rms,
+                                socket.tutor_response_active,
+                            )
+                            diag_chunks = 0
+                            diag_peak = 0
+                            diag_sumsq = 0
+                            diag_samples = 0
+                    except Exception:  # pragma: no cover - diagnostics only
+                        pass
                     try:
                         await socket.qwen.append_audio(b64)
                     except Exception:  # pragma: no cover
@@ -2481,6 +2703,10 @@ class LessonRealtimeHub:
             msg_type, socket.tutor_turn_id, socket.active_response_id, _jsonable(envelope),
         )
 
+        if msg_type == "mic.diag":
+            logger.warning("mic.diag lesson=%s %s", lesson_id, _jsonable(envelope))
+            return
+
         if msg_type == CLIENT_PING:
             await socket.websocket.send_json({MSG_TYPE: MSG_PONG, "t": envelope.get("t")})
             return
@@ -2495,12 +2721,17 @@ class LessonRealtimeHub:
             #   during teaching, with no answer window open). This cancels the
             #   tutor generation and opens a student turn; a later submitted
             #   audio.stop commits it exactly like an answer.
+            # - "listen": hands-free passive listening. Opens the turn without
+            #   cancelling the tutor and without setting waiting_for_student,
+            #   so provider semantic VAD can hear a later interruption and
+            #   startup teaching is never blocked by an idle open mic.
             # Anything else (or an answer start while locked) stays ignored so
             # stray frames can never become a student turn.
             reason = str(envelope.get("reason") or "")
             request_id = str(envelope.get("request_id") or "")
             is_barge_in = reason == "barge_in"
-            if reason not in {"answer", "barge_in"}:
+            is_passive = reason == "listen"
+            if reason not in {"answer", "barge_in", "listen"}:
                 logger.debug("ignored audio.start invalid reason lesson=%s reason=%s", lesson_id, reason)
                 return
             if reason == "answer" and not socket.mic_unlocked:
@@ -2511,10 +2742,11 @@ class LessonRealtimeHub:
                 and request_id
                 and request_id != socket.mic_request_id
                 and not is_barge_in
+                and not is_passive
             ):
                 logger.debug("ignored stale audio.start lesson=%s", lesson_id)
                 return
-            if socket.tutor_response_active or socket.active_response_id:
+            if (socket.tutor_response_active or socket.active_response_id) and not is_passive:
                 # Barge-in: cancel the tutor turn and accept the capture
                 # instead of silently ignoring audio.start — ignoring it
                 # dropped every following frame (audio_turn_active stayed
@@ -2537,30 +2769,40 @@ class LessonRealtimeHub:
                 socket.tutor_response_active = False
             # Discard any uncommitted Qwen input left by an aborted prior turn
             # before this capture appends (the client no longer sends a
-            # separate discard audio.stop for this).
-            try:
-                if socket.qwen is not None:
-                    clear_audio = getattr(socket.qwen, "clear_audio", None)
-                    if clear_audio is not None:
-                        await clear_audio()
-            except Exception:  # pragma: no cover - transport best effort
-                logger.debug(
-                    "audio.start clear_audio failed lesson=%s", lesson_id, exc_info=True
-                )
-            if is_barge_in and not request_id:
+            # separate discard audio.stop for this). Passive listening must
+            # never clear: an in-flight VAD segment may be accumulating.
+            if not is_passive:
+                try:
+                    if socket.qwen is not None:
+                        clear_audio = getattr(socket.qwen, "clear_audio", None)
+                        if clear_audio is not None:
+                            await clear_audio()
+                except Exception:  # pragma: no cover - transport best effort
+                    logger.debug(
+                        "audio.start clear_audio failed lesson=%s", lesson_id, exc_info=True
+                    )
+            if (is_barge_in or is_passive) and not request_id:
                 request_id = f"barge_{socket.student_turn_counter + 1}"
-            if is_barge_in:
+            if is_barge_in or is_passive:
                 # Adopt the barge-in request as the open window so the
                 # forwarded-audio gate and audio.stop correlation agree with
                 # the client for this turn.
                 socket.mic_request_id = request_id
             socket.mic_unlocked = True
-            socket.waiting_for_student = True
-            socket.student_turn_origin = "barge_in" if is_barge_in else "answer"
-            socket.vad_turn_id = None
-            socket.vad_turn_origin = ""
-            socket.vad_response_for_turn_id = None
+            if not is_passive:
+                socket.waiting_for_student = True
+            socket.student_turn_origin = (
+                "barge_in" if (is_barge_in or is_passive) else "answer"
+            )
+            if not is_passive:
+                # Passive reopen must preserve an in-flight VAD turn awaiting
+                # its auto-response; clearing it would lose commit tracking.
+                socket.vad_turn_id = None
+                socket.vad_turn_origin = ""
+                socket.vad_response_for_turn_id = None
             socket.audio_turn_active = True
+            if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
+            socket.answer_wait_task = None
             socket.student_turn_counter += 1
             socket.active_student_turn_id = f"student_turn_{socket.student_turn_counter}"
             socket.audio_appended_chunks = 0
@@ -2655,6 +2897,20 @@ class LessonRealtimeHub:
             socket.pending_commit_turn_id = turn_id
             socket.pending_commit_request_id = request_id
             socket.pending_commit_origin = pending_origin
+            if self._server_vad_enabled(socket):
+                # VAD mode: the provider auto-commits on speech_stopped and
+                # creates the reply. Committing ourselves here produced
+                # repeated "no accepted speech" rejections in production.
+                # A delayed watchdog commits exactly once only if the
+                # provider never commits/responds.
+                socket.pending_commit_manual = False
+                logger.warning(
+                    "vad turn awaiting provider auto-commit lesson=%s turn=%s request=%s chunks=%d",
+                    lesson_id, turn_id, request_id, chunks,
+                )
+                self._schedule_vad_fallback_commit_watchdog(socket, turn_id)
+                return
+            socket.pending_commit_manual = True
             try:
                 if socket.qwen is not None:
                     await socket.qwen.commit_audio()
@@ -2668,6 +2924,7 @@ class LessonRealtimeHub:
                 socket.pending_commit_turn_id = None
                 socket.pending_commit_request_id = None
                 socket.pending_commit_origin = ""
+                socket.pending_commit_manual = False
                 logger.warning("qwen commit_audio failed lesson=%s turn=%s", lesson_id, turn_id, exc_info=True)
             return
 
@@ -2789,7 +3046,20 @@ class LessonRealtimeHub:
             lesson_id, turn_id, bool(turn_id),
         )
         if not turn_id:
-            logger.warning("unmatched input_audio_buffer.committed ignored lesson=%s", lesson_id)
+            # Provider auto-committed a VAD turn with no hub pending commit
+            # (continuous mode). Consume it so the VAD watchdog does not
+            # later manual-commit an already-committed (now empty) buffer.
+            vad_turn = socket.vad_turn_id
+            if vad_turn:
+                socket.committed_turn_ids.add(vad_turn)
+                socket.vad_turn_id = None
+                socket.vad_turn_origin = ""
+                logger.warning(
+                    "provider VAD committed ack consumed lesson=%s turn=%s",
+                    lesson_id, vad_turn,
+                )
+            else:
+                logger.warning("unmatched input_audio_buffer.committed ignored lesson=%s", lesson_id)
             return
         if turn_id in socket.committed_turn_ids:
             logger.warning("duplicate committed ack ignored lesson=%s turn=%s", lesson_id, turn_id)
@@ -2798,9 +3068,23 @@ class LessonRealtimeHub:
         if len(socket.committed_turn_ids) > 64:
             socket.committed_turn_ids.clear()
         request_id = socket.pending_commit_request_id or ""
+        origin = socket.pending_commit_origin or ""
+        manual_commit = socket.pending_commit_manual
         socket.pending_commit_turn_id = None
         socket.pending_commit_request_id = None
         socket.pending_commit_origin = ""
+        socket.pending_commit_manual = False
+        if not manual_commit and self._server_vad_enabled(socket):
+            # Provider auto-committed in VAD mode and will auto-create the
+            # reply. Record the turn so response.created consumes it exactly
+            # once; do not prompt for a second response.
+            socket.vad_turn_id = turn_id
+            socket.vad_turn_origin = origin
+            logger.warning(
+                "provider VAD auto-committed lesson=%s turn=%s; awaiting auto-response",
+                lesson_id, turn_id,
+            )
+            return
         await self._prompt_text(
             socket,
             "System instruction: The student just answered. Answer what they "
@@ -2872,6 +3156,12 @@ class LessonRealtimeHub:
                     # audio can trigger this -- tutor echo is gated before
                     # append). Telemetry for the client; it must never unlock
                     # the microphone, end a wait, or interrupt playback.
+                    logger.warning(
+                        "provider VAD speech_started lesson=%s turn=%s item=%s",
+                        lesson_id,
+                        socket.active_student_turn_id,
+                        event.get("item_id"),
+                    )
                     await socket.websocket.send_json(
                         {MSG_TYPE: MSG_USER_SPEECH_STARTED, "source": "qwen"}
                     )
@@ -2977,6 +3267,7 @@ class LessonRealtimeHub:
                                 socket.pending_commit_turn_id = None
                                 socket.pending_commit_request_id = None
                                 socket.pending_commit_origin = ""
+                                socket.pending_commit_manual = False
                             await self._lock_answer_mic(
                                 socket, reason="vad_turn_completed"
                             )
@@ -3511,10 +3802,9 @@ class LessonRealtimeHub:
         from app.board.registry import ToolRegistry
         from app.board.schemas import IllustrateOnBoardArgs, BoardIntentArgs
 
-        try:
-            parsed = json.loads(arguments) if isinstance(arguments, str) else dict(arguments or {})
-        except (TypeError, ValueError):
-            parsed = {}
+        # Shared parser repairs truncated manifest JSON (missing closers)
+        # instead of rejecting the drawing and discarding tutor audio.
+        parsed = ToolRegistry._parse_arguments(arguments) or {}
 
         try:
             if name in {"illustrate_on_board", "request_svg_illustration", "create_board_visual"}:
@@ -3703,6 +3993,14 @@ class LessonRealtimeHub:
         ok = bool(result.get("ok")) and not stale
         socket.last_board_director_finished_at = time.monotonic()
         if not ok:
+            logger.warning(
+                "background illustration failed lesson=%s request=%s stale=%s error=%s message=%s",
+                lesson_id,
+                request_id,
+                stale,
+                result.get("error"),
+                str(result.get("message") or "")[:200],
+            )
             socket.last_board_director_error = str(
                 result.get("message") or result.get("error") or "board_visual_failed"
             )
@@ -3811,6 +4109,24 @@ class LessonRealtimeHub:
             socket.tutor_turn_id, response_id, call_id, name, socket.active_response_id,
         )
 
+        # The title is written server-side on connect. If the model tries to
+        # write it again, acknowledge without creating a duplicate board line.
+        if name in {"write_on_board", "board_write_on_board"} and socket.lesson_title:
+            call_args = ToolRegistry._parse_arguments(arguments) or {}
+            written = str(call_args.get("text") or "").strip().casefold()
+            if written == socket.lesson_title.strip().casefold():
+                ack = {
+                    "ok": True,
+                    "duplicate": True,
+                    "message": "The lesson title is already on the board. Continue teaching.",
+                }
+                try:
+                    if socket.qwen is not None:
+                        await socket.qwen.function_call_output(call_id, json.dumps(ack))
+                except Exception:  # pragma: no cover - transport teardown
+                    logger.warning("title duplicate ack failed lesson=%s", lesson_id, exc_info=True)
+                return ack
+
         if name in DRAWING_TOOL_NAMES:
             # Fast path: validate + reserve, acknowledge Qwen immediately, and
             # generate the illustration in a background task. The response gate
@@ -3914,6 +4230,11 @@ class LessonRealtimeHub:
                     )
                 except Exception:  # pragma: no cover
                     logger.warning("wait_for_student output failed lesson=%s", lesson_id, exc_info=True)
+            if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
+            socket.answer_wait_task = asyncio.create_task(
+                self._run_answer_wait_timeout(socket, call_id),
+                name=f"answer-wait-{lesson_id}-{call_id}",
+            )
             return result
 
         if name == "lesson_finish":
@@ -5651,10 +5972,12 @@ class LessonRealtimeHub:
                     + conversational_opening
                     + name_hint + " "
                     "Begin teaching immediately without waiting for the student to speak first. "
-                    "Your first board call should be write_on_board with the lesson title (style h2). Then teach with clear board content (headings, key points, definitions, lists, or LaTeX) and explain it aloud. "
+                    "The lesson title is already on the board; do NOT write it again. Start teaching immediately with clear new board content (headings, key points, definitions, lists, or LaTeX) and explain it aloud. "
                     "Write each keyword or definition at the exact moment you first say it aloud: call write_on_board as you introduce it, then explain it. "
                     "Never dump a prepared list of terms on the board before you teach them. "
                     "Never promise a board write without making the tool call in the same turn. "
+                    "When a labeled picture genuinely clarifies the idea, call illustrate_on_board with a concrete visual_brief; "
+                    "it is generated in the background and appears while you keep teaching. "
                     "Highlight important words with highlight=true and a yellow highlight; write definitions with style=definition, bold=true and a blue or yellow colour. "
                     "Write a clear piece of content per write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
@@ -5686,6 +6009,7 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
                     "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
+                    "Use illustrate_on_board sparingly for a labeled diagram that helps the explanation; it appears in the background. "
                     "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
                     "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
                 )
@@ -6049,8 +6373,11 @@ class LessonRealtimeHub:
                 lesson = await fresh_db.get(Lesson, lesson_id)
                 if lesson is None:
                     return
-                lesson = await graph_service.finish_lesson(fresh_db, lesson_id, reason)
-                detail = _detail_dict(await lessons_service.build_lesson_detail(fresh_db, lesson))
+                # finish_lesson returns a plain state dict, not an ORM Lesson.
+                await graph_service.finish_lesson(fresh_db, lesson_id, reason)
+                detail = _detail_dict(
+                    await lessons_service.build_lesson_detail(fresh_db, lesson)
+                )
                 board_envelope = await get_board_snapshot(
                     fresh_db, lesson, include_events=True
                 )
@@ -6346,8 +6673,9 @@ def _teacher_instructions(
         f"level. The student-level hint is only a starting point: never assume "
         f"what they already know without evidence; ask, listen, and adapt. "
         f"Concepts to cover: {concept_list}. "
-        f"Rules: (1) At the very start, write the lesson title FIRST with "
-        f"write_on_board using style h2. Then START TEACHING immediately in speech. "
+        f"Rules: (1) The lesson title is already written on the board when the "
+        f"session opens — never write it again. START TEACHING immediately in "
+        f"speech, adding new content with write_on_board as you teach it. "
         f"(2) Write each keyword, formula or definition with write_on_board at the "
         f"EXACT MOMENT you first mention it aloud — never dump a prepared list of "
         f"terms on the board before teaching them, and never write everything in "
@@ -6383,7 +6711,13 @@ def _teacher_instructions(
         f"(9) Keep explanations clear and spoken naturally, with no rigid "
         f"sentence-count restriction; use lesson_finish when the student is done "
         f"or time is up. "
-        f"(10) Conversational behaviour: acknowledge what the student says; "
+        f"(10) When a labeled picture genuinely helps (a structure, process, "
+        f"comparison or geometric shape), call illustrate_on_board with a "
+        f"concrete visual_brief naming the labels, arrows and relationships to "
+        f"show. Use it sparingly: write_on_board remains the tool for ordinary "
+        f"text and formulas. Illustration runs in the background, so keep "
+        f"speaking after the call and never promise or repeat the same diagram. "
+        f"(11) Conversational behaviour: acknowledge what the student says; "
         f"respond naturally to interruptions (stop, listen, answer, then "
         f"continue); show interest in their reasoning; recognise uncertainty "
         f"and respond patiently; explain difficult ideas differently when "

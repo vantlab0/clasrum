@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       api_base_url:
-        description: 'Backend API base URL (e.g. https://realtime.avelut.xyz)'
+        description: 'Backend API base URL (e.g. https://mingbai.vantlabltd.com)'
         required: false
-        default: 'https://realtime.avelut.xyz'
+        default: 'https://mingbai.vantlabltd.com'
 
 jobs:
   build:
@@ -43,9 +43,12 @@ jobs:
       - name: Analyze
         run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
+      - name: Test
+        run: flutter test --reporter expanded
+
       - name: Build APK (release)
         env:
-          API_BASE_URL: ${{ github.event.inputs.api_base_url || secrets.CLASRUM_API_BASE_URL || 'https://realtime.avelut.xyz' }}
+          API_BASE_URL: ${{ github.event.inputs.api_base_url || secrets.CLASRUM_API_BASE_URL || 'https://mingbai.vantlabltd.com' }}
           # Supabase publishable/anon key is NOT a secret, but is still injected
           # from CI secrets; nothing sensitive is committed to the repository.
           SUPABASE_URL: ${{ secrets.CLASRUM_SUPABASE_URL }}
@@ -55,6 +58,9 @@ jobs:
             --dart-define=API_BASE_URL="$API_BASE_URL" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
             --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+
+      - name: Build Web (release)
+        run: flutter build web --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

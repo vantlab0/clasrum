@@ -9,7 +9,7 @@ import uuid
 
 import httpx
 
-BASE = os.environ.get("SMOKE_BASE", "https://realtime.avelut.xyz")
+BASE = os.environ.get("SMOKE_BASE", "https://mingbai.vantlabltd.com")
 WS_BASE = BASE.replace("https://", "wss://").replace("http://", "ws://")
 
 

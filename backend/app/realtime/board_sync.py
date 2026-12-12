@@ -300,12 +300,22 @@ class ResponseBoardSync:
             self.transcript_delta_text = f"{existing} {raw}"
         else:
             self.transcript_delta_text = f"{existing}{raw}"
-        # Assign causal segment-start marks to any words not seen before
-        # this delta: they were generated during the audio received since
-        # the previous transcript delta.
+        # Assign causal marks to any words not seen before this delta:
+        # they were generated during the audio received since the previous
+        # transcript delta, i.e. inside the segment
+        # [_segment_start_samples, audio_samples]. Interpolate each word
+        # inside its segment (word j of m is credited at the END of its
+        # slot) instead of crediting every word at the segment start, so
+        # later words in one delta are not revealed before they sound.
         words = normalize_to_words(self.transcript_delta_text)
-        while len(self.word_sample_marks) < len(words):
-            self.word_sample_marks.append(self._segment_start_samples)
+        seg_start = self._segment_start_samples
+        seg_end = self.audio_samples
+        new_count = len(words) - len(self.word_sample_marks)
+        if new_count > 0:
+            span = max(0, seg_end - seg_start)
+            for j in range(new_count):
+                mark = seg_start + (span * (j + 1)) // new_count if span else seg_start
+                self.word_sample_marks.append(mark)
         self._segment_start_samples = self.audio_samples
 
     def set_transcript_done(self, text: str) -> None:

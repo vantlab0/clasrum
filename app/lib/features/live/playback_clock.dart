@@ -32,6 +32,7 @@ class PlaybackSnapshot {
     required this.isPlaying,
     required this.isPaused,
     required this.isDone,
+    this.nativeDrained = false,
   });
 
   final String? responseId;
@@ -55,6 +56,11 @@ class PlaybackSnapshot {
   /// True once the response total is known and fully played.
   final bool isDone;
 
+  /// The native player has reported an empty buffer. Unlike [isDone] (which
+  /// can be true from an extrapolated playhead) this is direct playback
+  /// evidence, used to release the final queued board event.
+  final bool nativeDrained;
+
   double get playedFraction {
     final total = totalSamples;
     if (total == null || total <= 0) return 0;
@@ -71,6 +77,7 @@ class PlaybackSnapshot {
     isPlaying: false,
     isPaused: false,
     isDone: false,
+    nativeDrained: true,
   );
 }
 
@@ -93,6 +100,7 @@ class PlaybackClock {
   final Map<String, int> _fed = <String, int>{};
   final Map<String, int> _total = <String, int>{};
   final Map<String, int> _startFedOffset = <String, int>{};
+  final Set<String> _doneResponses = <String>{};
 
   int _fedTotal = 0;
   int _playedTotal = 0;
@@ -167,9 +175,55 @@ class PlaybackClock {
   }
 
   /// `audio.done` for a response: its total sample count is now known.
-  void markDone(String? responseId) {
+  /// [totalSamples] (e.g. from the server manifest) wins over the
+  /// enqueue/fed counts, which may lag behind network arrival.
+  void markDone(String? responseId, {int? totalSamples}) {
     if (responseId == null || responseId.isEmpty) return;
-    _total[responseId] = _enqueued[responseId] ?? _fed[responseId] ?? 0;
+    _total[responseId] =
+        totalSamples ?? _enqueued[responseId] ?? _fed[responseId] ?? 0;
+    _doneResponses.add(responseId);
+  }
+
+  /// Records a known response total (manifest) without implying the audio
+  /// has been received, fed, or heard.
+  void setTotal(String? responseId, int totalSamples) {
+    if (responseId == null || responseId.isEmpty || totalSamples < 0) return;
+    _total.putIfAbsent(responseId, () => totalSamples);
+  }
+
+  /// Whether `audio.done` (or an equivalent total) was recorded.
+  bool isDoneKnown(String? responseId) =>
+      responseId != null && _doneResponses.contains(responseId);
+
+  /// Frees per-response windows that have fully played and are not in
+  /// [keep]. Lifecycle-aware: a response whose fed audio has not drained
+  /// yet is never pruned, so consecutive responses keep their clocks.
+  void pruneFinished(Set<String> keep) {
+    if (_enqueued.isEmpty && _fed.isEmpty && _total.isEmpty) return;
+    final playedNow = _playedTotalNow();
+    final ids = <String>{
+      ..._enqueued.keys,
+      ..._fed.keys,
+      ..._total.keys,
+    };
+    for (final id in ids) {
+      if (keep.contains(id)) continue;
+      final fed = _fed[id] ?? 0;
+      final start = _startFedOffset[id] ?? _fedTotal;
+      var played = playedNow - start;
+      if (played < 0) played = 0;
+      if (played > fed) played = fed;
+      final total = _total[id];
+      final finished = fed == 0 ||
+          played >= fed ||
+          (total != null && total > 0 && played >= total);
+      if (!finished) continue;
+      _enqueued.remove(id);
+      _fed.remove(id);
+      _total.remove(id);
+      _startFedOffset.remove(id);
+      _doneResponses.remove(id);
+    }
   }
 
   /// An interrupted response will never play its remaining fed samples:
@@ -184,6 +238,7 @@ class PlaybackClock {
       _fed.remove(responseId);
       _total.remove(responseId);
       _startFedOffset.remove(responseId);
+      _doneResponses.remove(responseId);
       if (_activeResponseId == responseId) _activeResponseId = null;
     }
   }
@@ -193,6 +248,7 @@ class PlaybackClock {
     _fed.clear();
     _total.clear();
     _startFedOffset.clear();
+    _doneResponses.clear();
     _fedTotal = 0;
     _playedTotal = 0;
     _baseMicros = -1;
@@ -240,6 +296,8 @@ class PlaybackClock {
     if (played > fed) played = fed;
     final total = _total[rid];
     final isDone = total != null && (total == 0 || played >= total);
+    final nativeDrained =
+        _drained && fed > 0 && played >= fed && (total == null || played >= total || _doneResponses.contains(rid));
     return PlaybackSnapshot(
       responseId: rid,
       playedSamples: played,
@@ -250,6 +308,7 @@ class PlaybackClock {
       isPlaying: _advancing && !isDone,
       isPaused: isPaused,
       isDone: isDone,
+      nativeDrained: nativeDrained,
     );
   }
 }

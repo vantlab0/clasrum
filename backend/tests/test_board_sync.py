@@ -141,13 +141,13 @@ def test_tracker_manifest_resolves_anchors_in_order() -> None:
     assert [e["anchor_word_index"] for e in entries] == [2, len(normalize_to_words(TRANSCRIPT)) - 2]
     assert all(e["synchronization_mode"] == "causal_segment" for e in entries)
     assert all(e["confidence"] == "high" for e in entries)
-    # Segment-start marks: e1's words were generated in the first segment
-    # (starting at sample 0); e2's segment starts after the long
-    # explanation segment, at the cumulative samples recorded when the
-    # previous delta arrived (36k) -- measured, not word fractions
-    # (uniform proportion would place e2 at ~86% = 41k).
-    assert entries[0]["reveal_sample"] == 0
-    assert entries[1]["reveal_sample"] == 36000
+    # Within-segment interpolation: e1's anchor word (index 2 of 4) sits at
+    # the end of its slot in the first segment [0, 12000] -> 9000, not the
+    # shared segment start 0. e2's segment is [36000, 48000] (after the
+    # long explanation segment) and "using" is its first of 2 words ->
+    # 42000. Measured segments, not uniform word fractions.
+    assert entries[0]["reveal_sample"] == 9000
+    assert entries[1]["reveal_sample"] == 42000
     assert entries[0]["reveal_sample"] < entries[1]["reveal_sample"]
     assert all(0 <= e["reveal_sample"] <= 48000 for e in entries)
 
@@ -187,10 +187,10 @@ def test_tracker_repeated_anchor_resolves_to_next_occurrence() -> None:
     tracker.register_event({"event_id": "e2", "sequence": 2, "anchor_phrase": "photosynthesis is the process"})
     entries = tracker.build_manifest()["events"]
     assert [e["anchor_word_index"] for e in entries] == [1, 4]
-    # Segment starts: first-mention segment at 0, definition segment at
-    # the 12k mark recorded when the previous delta arrived.
-    assert entries[0]["reveal_sample"] == 0
-    assert entries[1]["reveal_sample"] == 12000
+    # Within-segment slots: anchor word 1 of 4 in [0, 12000] -> 6000;
+    # definition anchor is word 0 of 4 in [12000, 24000] -> 15000.
+    assert entries[0]["reveal_sample"] == 6000
+    assert entries[1]["reveal_sample"] == 15000
 
 
 def test_tracker_all_text_before_audio_is_not_causal() -> None:
@@ -230,8 +230,9 @@ def test_registry_adopts_orphans_into_speaking_response() -> None:
     manifest = registry.get("speech").build_manifest()
     assert manifest["response_id"] == "speech"
     assert manifest["events"][0]["anchor_word_index"] == 0
-    # Causal segment start: "Welcome" was generated in the first segment.
-    assert manifest["events"][0]["reveal_sample"] == 0
+    # Causal segment: "Welcome" is word 0 of 2 in the first segment
+    # [0, 24000] -> end of its slot == 12000.
+    assert manifest["events"][0]["reveal_sample"] == 12000
     assert manifest["events"][0]["synchronization_mode"] == "causal_segment"
     # A tracker that already spoke (flushed) is never adopted away.
     flushed = registry.get_or_create("done-resp")

@@ -37,14 +37,49 @@ EPS = 1e-6
 # One lock per lesson serializes "reconstruct document -> allocate region ->
 # append event", so concurrent tool calls cannot claim the same free space.
 _layout_locks: dict[str, asyncio.Lock] = {}
+_MAX_LAYOUT_LOCKS = 256
+
+
+def _prune_layout_locks() -> None:
+    """Drop unlocked locks oldest-first so long-running processes do not
+    retain one lock per lesson forever. A held lock is never removed."""
+    while len(_layout_locks) > _MAX_LAYOUT_LOCKS:
+        for oldest_id, oldest in list(_layout_locks.items()):
+            if not oldest.locked():
+                _layout_locks.pop(oldest_id, None)
+                break
+        else:
+            break
 
 
 def board_layout_lock(lesson_id: str) -> asyncio.Lock:
-    """Return the async layout/commit lock for a lesson."""
+    """Return the async layout/commit lock for a lesson.
+
+    Locks are bound to the running event loop; a lock created under a
+    previous loop (tests, worker restart) is rebuilt instead of raising
+    "bound to a different event loop".
+    """
     lock = _layout_locks.get(lesson_id)
+    if lock is not None:
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        # asyncio.Lock binds lazily to its first loop (stored as _loop);
+        # calling _get_loop() itself would raise on a foreign loop, so
+        # read the attribute directly and rebuild when bound elsewhere.
+        bound_loop = getattr(lock, "_loop", None)
+        if (
+            running is not None
+            and bound_loop is not None
+            and bound_loop is not running
+            and not lock.locked()
+        ):
+            lock = None
     if lock is None:
         lock = asyncio.Lock()
         _layout_locks[lesson_id] = lock
+        _prune_layout_locks()
     return lock
 
 
@@ -440,7 +475,9 @@ def _active_page_of(document: Mapping[str, Any] | None) -> int:
 
 
 def _derived_flow_cursors(
-    document: Mapping[str, Any] | None, config: LayoutConfig = DEFAULT_CONFIG
+    document: Mapping[str, Any] | None,
+    config: LayoutConfig = DEFAULT_CONFIG,
+    measured: Mapping[str, Rect] | None = None,
 ) -> dict[str, tuple[float, float]]:
     """Derive a durable "write the next line here" cursor from the document.
 
@@ -458,7 +495,7 @@ def _derived_flow_cursors(
             continue
         if _element_page_index(element) != active_page:
             continue
-        rect = rect_from_element(element, config)
+        rect = (measured or {}).get(str(element.get("element_id") or "")) or rect_from_element(element, config)
         if rect is None:
             continue
         col_w = max(0.0, min(config.column_width, (config.safe.w - config.element_gap) / 2.0))
@@ -493,6 +530,7 @@ def build_layout_state(document: Mapping[str, Any] | None, config: LayoutConfig 
     # Only the active page's elements are obstacles on the page being
     # written; previous pages are history and must not block placement.
     active_page = _active_page_of(document)
+    measured: dict[str, Rect] = {}
     for element in document.get("elements", []) or []:
         if not isinstance(element, Mapping):
             continue
@@ -501,6 +539,7 @@ def build_layout_state(document: Mapping[str, Any] | None, config: LayoutConfig 
         rect = rect_from_element(element, config)
         if rect is None:
             continue
+        measured[str(element.get("element_id") or "")] = rect
         group_id = str(element.get("group_id") or (element.get("payload") or {}).get("group_id") or "") or None
         parent_id = element.get("element_id")
         state.add(
@@ -510,7 +549,7 @@ def build_layout_state(document: Mapping[str, Any] | None, config: LayoutConfig 
             parent_id=str(parent_id) if parent_id else None,
             kind=str(element.get("type") or "element"),
         )
-    state.region_cursors.update(_derived_flow_cursors(document, config))
+    state.region_cursors.update(_derived_flow_cursors(document, config, measured))
     return state
 
 

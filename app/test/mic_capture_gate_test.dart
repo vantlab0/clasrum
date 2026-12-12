@@ -85,4 +85,27 @@ void main() {
     expect(g.shouldForwardFrame(now), isFalse); // decay not elapsed
     expect(g.shouldForwardFrame(now.add(g.echoDecay)), isTrue);
   });
+
+  test('residual bleed band after drain is echo until decay elapses', () {
+    final g = MicCaptureGate()..micUnlocked = true;
+    final t0 = DateTime.fromMillisecondsSinceEpoch(500000);
+    g.suspend(reason: 'play');
+    g.onTutorDrained(t0);
+    g.resumeCapture();
+    // Bleed peak in the 0.08-0.12 band during the decay window.
+    g.registerPeakLevel(0.10, t0);
+    expect(g.isLikelySpeakerEcho(t0), isTrue);
+    expect(g.shouldForwardFrame(t0), isFalse);
+    for (var i = 0; i < 5; i++) {
+      expect(g.registerSpeechWindow(true, peak01: 0.10, now: t0), isFalse,
+          reason: 'speaker bleed must never confirm student speech');
+    }
+    // A genuinely loud peak is real speech even inside the window.
+    g.registerPeakLevel(0.30, t0);
+    expect(g.isLikelySpeakerEcho(t0), isFalse);
+    // After decay, normal forwarding resumes.
+    final later = t0.add(g.echoDecay);
+    expect(g.isLikelySpeakerEcho(later), isFalse);
+    expect(g.shouldForwardFrame(later), isTrue);
+  });
 }

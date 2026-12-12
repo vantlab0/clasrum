@@ -45,6 +45,17 @@ class BoardTextSegment {
 /// Whether a `$...$` candidate is plausibly math rather than prices/prose:
 /// single-token content always qualifies; multi-word content must contain
 /// a math-bearing character and short length.
+/// Selective-emphasis guard: emphasis is for a key term or a single
+/// remembered phrase inside a sentence — never a whole paragraph, never
+/// across a line break, and never swallowing intervening mathematics.
+bool _isSelectiveEmphasis(String content) {
+  if (content.isEmpty || content.length > 120) return false;
+  if (content.contains('\n')) return false;
+  if (content.contains(r'\(') || content.contains(r'$')) return false;
+  final words = content.trim().split(RegExp(r'\s+')).where((w) => w.isNotEmpty);
+  return words.length <= 12;
+}
+
 bool _looksLikeInlineMath(String content) {
   if (content.isEmpty || content.length > 80) return false;
   if (!content.contains(RegExp(r'\s'))) return true;
@@ -91,22 +102,28 @@ List<BoardTextSegment> parseBoardTextSegments(String raw) {
         continue;
       }
     }
-    // Bold **...**
+    // Bold **...** (selective only; oversized spans stay literal)
     if (raw.startsWith('**', i)) {
       final end = raw.indexOf('**', i + 2);
       if (end > i + 2) {
-        push(BoardSegmentKind.bold, raw.substring(i + 2, end));
-        i = end + 2;
-        continue;
+        final content = raw.substring(i + 2, end);
+        if (_isSelectiveEmphasis(content)) {
+          push(BoardSegmentKind.bold, content);
+          i = end + 2;
+          continue;
+        }
       }
     }
-    // Highlight ==...==
+    // Highlight ==...== (selective only; oversized spans stay literal)
     if (raw.startsWith('==', i)) {
       final end = raw.indexOf('==', i + 2);
       if (end > i + 2) {
-        push(BoardSegmentKind.highlight, raw.substring(i + 2, end));
-        i = end + 2;
-        continue;
+        final content = raw.substring(i + 2, end);
+        if (_isSelectiveEmphasis(content)) {
+          push(BoardSegmentKind.highlight, content);
+          i = end + 2;
+          continue;
+        }
       }
     }
     // Inline math $...$ (single line, guarded)

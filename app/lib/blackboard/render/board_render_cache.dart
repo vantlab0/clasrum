@@ -106,11 +106,12 @@ class BoardBoundsRegistry {
   }
 
   /// Avoids rebuilding the alive-id set on every animation frame when the
-  /// document revision has not changed.
-  void pruneIfChanged(int revision, Set<String> aliveIds) {
+  /// document revision has not changed. Callers pass the live key iterable
+  /// directly; the Set is materialized only after a revision change.
+  void pruneIfChanged(int revision, Iterable<String> aliveIds) {
     if (_lastPruneRevision == revision) return;
     _lastPruneRevision = revision;
-    retainOnly(aliveIds);
+    retainOnly(aliveIds.toSet());
   }
 
   void clear() {

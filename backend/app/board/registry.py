@@ -67,6 +67,13 @@ logger = logging.getLogger(__name__)
 
 MAX_TOOL_RESULT_CHARS = 4000
 
+#: Per-lesson record of allocated page transitions (from_page -> to_page).
+#: Retries/duplicate callers inside this process must not allocate the
+#: same page twice. Bounded per lesson; pruned oldest-first.
+_PAGE_TRANSITIONS: dict[str, dict[int, int]] = {}
+_MAX_TRACKED_TRANSITIONS_PER_LESSON = 32
+_MAX_TRACKED_TRANSITION_LESSONS = 512
+
 
 @runtime_checkable
 class LessonStatePublisher(Protocol):
@@ -79,6 +86,38 @@ class LessonStatePublisher(Protocol):
         self, lesson_id: str, event_type: str, payload: dict[str, Any]
     ) -> None:
         ...
+
+
+def _repair_truncated_json(text: str) -> str:
+    """Close an open string/brackets so truncated tool-call JSON can parse.
+
+    Tracks string/escape state and the bracket stack (ignoring brackets
+    inside strings), then appends the missing closers in reverse order.
+    """
+    stack: list[str] = []
+    in_str = False
+    esc = False
+    for ch in text:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append(ch)
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+    suffix = ""
+    if in_str:
+        suffix += '"'
+    for opener in reversed(stack):
+        suffix += "}" if opener == "{" else "]"
+    return text + suffix
 
 
 def _semantic_key(value: Any) -> str:
@@ -697,6 +736,15 @@ class ToolRegistry:
                     db, lesson_id, arguments, source=source, animate=animate
                 )
 
+            if name == "illustrate_on_board":
+                try:
+                    args = spec.args_model.model_validate(arguments)
+                except ValidationError as exc:
+                    return _invalid_arguments(_format_validation_error(exc))
+                return await self._execute_svg_illustration(
+                    db, lesson_id, spec, args, source=source, animate=animate
+                )
+
             if name == "board_clear_region":
                 try:
                     args = spec.args_model.model_validate(arguments)
@@ -893,7 +941,18 @@ class ToolRegistry:
         try:
             parsed = json.loads(text)
         except (json.JSONDecodeError, RecursionError):
-            return None
+            # Qwen manifest arguments for interrupted/cancelled responses can
+            # arrive truncated (missing closing quote/braces) while the
+            # arguments.done copy is complete. Repair by closing the open
+            # string/brackets instead of rejecting the whole tool call
+            # (which also discarded the tutor's buffered audio).
+            repaired = _repair_truncated_json(text)
+            if repaired == text:
+                return None
+            try:
+                parsed = json.loads(repaired)
+            except (json.JSONDecodeError, RecursionError):
+                return None
         if not isinstance(parsed, dict):
             return None
         return parsed
@@ -901,8 +960,16 @@ class ToolRegistry:
     async def _append_page_transition(
         self, db: AsyncSession, lesson_id: str, active_page: int, *, reason: str
     ) -> int:
-        """Persist one fresh-page transition event; returns the new page index."""
+        """Persist one fresh-page transition event; returns the new page index.
+
+        Idempotent per lesson: a retry for the same ``from_page`` returns
+        the already-allocated ``to_page`` without persisting a duplicate
+        transition event (callers hold the per-lesson layout lock).
+        """
         to_page = active_page + 1
+        recorded = _PAGE_TRANSITIONS.get(lesson_id, {})
+        if active_page in recorded:
+            return recorded[active_page]
         transition_id = "page_" + uuid.uuid4().hex[:24]
         await self._board.append_event(
             db,
@@ -924,6 +991,16 @@ class ToolRegistry:
             "board page transition lesson=%s from_page=%s to_page=%s transition_id=%s reason=%s",
             lesson_id, active_page, to_page, transition_id, reason,
         )
+        lesson_transitions = _PAGE_TRANSITIONS.setdefault(lesson_id, {})
+        lesson_transitions[active_page] = to_page
+        while len(lesson_transitions) > _MAX_TRACKED_TRANSITIONS_PER_LESSON:
+            oldest = next(iter(lesson_transitions))
+            lesson_transitions.pop(oldest, None)
+        while len(_PAGE_TRANSITIONS) > _MAX_TRACKED_TRANSITION_LESSONS:
+            oldest_lesson = next(iter(_PAGE_TRANSITIONS))
+            if oldest_lesson == lesson_id:
+                break
+            _PAGE_TRANSITIONS.pop(oldest_lesson, None)
         return to_page
 
     async def _execute_board(
@@ -970,8 +1047,6 @@ class ToolRegistry:
                 try:
                     payload = manager.place_text(payload)
                 except LayoutNoSpaceError as exc:
-                    if spec.name != "write_on_board":
-                        raise BoardValidationError(exc.code, str(exc), retryable=True) from None
                     # Fresh page, never erasure: the next block does not fit
                     # the active page's remaining writing area, so allocate
                     # the next page (a persisted page_transition clear event)

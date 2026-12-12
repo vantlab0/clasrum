@@ -94,6 +94,33 @@ void main() {
       expect(segments.where((s) => s.isMath), isEmpty);
     });
 
+
+    test('oversized emphasis spanning a paragraph stays literal', () {
+      final longPhrase = List.filled(30, 'word').join(' ');
+      final segments = parseBoardTextSegments('Explain **$longPhrase** fully.');
+      expect(segments.where((sq) => sq.isEmphasis), isEmpty,
+          reason: 'whole-paragraph emphasis is never selective');
+      expect(segments.map((sq) => sq.text).join(), contains(longPhrase));
+    });
+
+    test('emphasis cannot cross a newline or swallow math', () {
+      final acrossLines = parseBoardTextSegments('**line one\nline two** done');
+      expect(acrossLines.where((sq) => sq.isEmphasis), isEmpty);
+      final swallowing = parseBoardTextSegments(r'**key \(x^2\) term** end');
+      expect(swallowing.where((sq) => sq.isEmphasis), isEmpty);
+      expect(swallowing.where((sq) => sq.isMath).single.text, 'x^2');
+    });
+
+    test('matrix, greek, sum and integral markup parse as math', () {
+      final segments = parseBoardTextSegments(
+          r'See \(\begin{pmatrix} a & b \\ c & d \end{pmatrix}\) and \(\alpha + \sum_{i=1}^{n} i + \int_0^1 f(x)\,dx\) done.');
+      final maths = segments.where((sq) => sq.isMath).map((sq) => sq.text).toList();
+      expect(maths.length, 2);
+      expect(maths[0], contains('pmatrix'));
+      expect(maths[1], contains(r'\sum_{i=1}^{n}'));
+      expect(maths[1], contains(r'\int_0^1'));
+    });
+
     test('plain text untouched', () {
       final segments = parseBoardTextSegments('Just a plain sentence.');
       expect(segments.single.kind, BoardSegmentKind.text);

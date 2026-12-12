@@ -2,8 +2,8 @@ import 'package:pwony/core/config.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
-  test('production default API base is https://realtime.avelut.xyz; no private dev address', () {
-    expect(AppConfig.defaultApiBaseUrl, 'https://realtime.avelut.xyz');
+  test('production default API base is https://mingbai.vantlabltd.com; no private dev address', () {
+    expect(AppConfig.defaultApiBaseUrl, 'https://mingbai.vantlabltd.com');
     expect(AppConfig.defaultApiBaseUrl.contains('192.168'), isFalse);
     // explicit construction still allows local development
     final dev = AppConfig(apiBaseUrl: 'http://localhost:8000', supabaseUrl: '', supabaseAnonKey: '');

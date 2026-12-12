@@ -149,99 +149,29 @@ class _AppShellState extends State<AppShell> {
     ).then((_) { if (mounted) setState(() {}); });
   }
 
-  Future<void> _showFeatureMenu() async {
-    // Determine the menu's approximate height for positioning.
-    final itemHeight = 32.0;
-    final menuItemCount = 3;
-    final menuHeight =
-        16.0 + // top/bottom padding
-        (menuItemCount * itemHeight) +
-        8.0; // gap between button and menu
-
-    // Get the hamburger button's rect on screen.
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null) return;
-    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
-    if (overlay == null) return;
-    // Position of the button's top-left corner.
-    final buttonPos = box.localToGlobal(Offset.zero, ancestor: overlay);
-    // Size of the button.
-    final buttonSize = box.size;
-    // Convenience Rect for .top/.left/.width access.
-    // Decide whether placing the menu above the button fits on-screen;
-    // if not (orb near top of screen), fall back to below the button.
-    final screenPadding = MediaQuery.of(context).viewInsets.bottom;
-    final screenHeight = MediaQuery.of(context).size.height - screenPadding;
-    // Menu top-edge position if placed above the button.
-    final menuTop = buttonPos.dy - menuHeight - 8.0;
-    final useAbove = menuTop >= 8.0;
-
-    final maxWidth = 200.0;
-    // Right-align the menu with the button's right edge.
-    final left = (buttonPos.dx + buttonSize.width - maxWidth).clamp(
-      8.0,
-      MediaQuery.of(context).size.width - maxWidth - 8.0,
-    );
-
-    final action = await showGeneralDialog<String>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Dismiss',
-      barrierColor: Colors.black.withValues(alpha: 0.18),
-      transitionDuration: const Duration(milliseconds: 200),
-      pageBuilder: (_, __, ___) => const SizedBox.shrink(),
-      transitionBuilder: (ctx, animation, __, ____) {
-        final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic, reverseCurve: Curves.easeInCubic);
-        return FadeTransition(
-          opacity: curved,
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-            alignment: Alignment.bottomRight,
-            // Inline menu matching _TranslucentMenuDialog styling.
-            child: ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Container(
-                  width: maxWidth,
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.92),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1),
-                    boxShadow: [
-                      BoxShadow(color: const Color(0xFF2B3E5C).withValues(alpha: 0.16), blurRadius: 24, offset: const Offset(0, 8)),
-                    ],
-                  ),
-                  padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: <Widget>[
-                      for (final item in const <TranslucentMenuItem>[
-                        TranslucentMenuItem(label: 'Flashcards', value: 'Flashcards'),
-                        TranslucentMenuItem(label: 'Discover Videos', value: 'Discover Videos'),
-                        TranslucentMenuItem(label: 'Test Yourself', value: 'Test Yourself'),
-                      ])
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                          child: Row(
-                            children: <Widget>[
-                              if (item.icon != null)
-                                Icon(item.icon, size: 19, color: item.destructive ? Colors.redAccent : const Color(0xFF2B3E5C)),
-                              const SizedBox(width: 12),
-                              Expanded(child: Text(item.label, style: TextStyle(color: item.destructive ? Colors.redAccent : const Color(0xFF2B3E5C), fontSize: 15, fontWeight: FontWeight.w500))),
-                              const PwonyIcon(PwonyIconKind.chevronRight, size: 18, color: Color(0xFF2B3E5C)),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          ),
-        );
-      },
+  /// Small translucent popover anchored above the bottom-nav menu button.
+  Future<void> _showFeatureMenu(BuildContext buttonContext) async {
+    final action = await showTranslucentMenuAnchored<String>(
+      context: buttonContext,
+      maxWidth: 220,
+      showChevron: true,
+      items: const <TranslucentMenuItem>[
+        TranslucentMenuItem(
+          label: 'Flashcards',
+          value: 'Flashcards',
+          icon: Icons.auto_stories,
+        ),
+        TranslucentMenuItem(
+          label: 'Discover Videos',
+          value: 'Discover Videos',
+          icon: Icons.smart_display,
+        ),
+        TranslucentMenuItem(
+          label: 'Test Yourself',
+          value: 'Test Yourself',
+          icon: Icons.quiz,
+        ),
+      ],
     );
     if (action != null) _onMenuActionSelected(action);
     if (mounted) setState(() {});
@@ -336,8 +266,9 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
   final int selectedIndex;
   final ValueChanged<int> onTabChanged;
 
-  /// Opens the feature menu as a modal bottom sheet instead of a popover.
-  final VoidCallback? onMenuOpened;
+  /// Opens the anchored feature popover. Receives the menu button's context
+  /// so the popup can sit above it, right-aligned with the button.
+  final ValueChanged<BuildContext>? onMenuOpened;
   final List<LiquidNavItem> items;
 
   @override
@@ -347,7 +278,8 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
 
 class _MonochromeLiquidGlassNavBarState
     extends State<MonochromeLiquidGlassNavBar> {
-  void _toggleMenu() => widget.onMenuOpened?.call();
+  void _toggleMenu(BuildContext buttonContext) =>
+      widget.onMenuOpened?.call(buttonContext);
 
   @override
   Widget build(BuildContext context) {
@@ -464,10 +396,11 @@ class _MonochromeLiquidGlassNavBarState
               color: Color(0x382B3E5C), // AppColors.primary at 22% opacity
             ),
           ),
-          GestureDetector(
-            onTap: _toggleMenu,
-            child: Semantics(
-              button: true,
+          Builder(
+            builder: (buttonContext) => GestureDetector(
+              onTap: () => _toggleMenu(buttonContext),
+              child: Semantics(
+                button: true,
               label: 'Open features',
               child: Container(
                 decoration: BoxDecoration(
@@ -502,6 +435,7 @@ class _MonochromeLiquidGlassNavBarState
               ),
             ),
           ),
+        ),
         ],
       ),
     );

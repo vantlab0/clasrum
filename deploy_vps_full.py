@@ -21,7 +21,7 @@ Required application secrets written to the remote .env (never logged):
     CLASRUM_NOTES_API_KEY
     CLASRUM_BOARD_DIRECTOR_API_KEY
     CLASRUM_QWEN_REALTIME_URL
-    CLASRUM_DOMAIN              public domain for nginx, e.g. realtime.avelut.xyz
+    CLASRUM_DOMAIN              public domain for nginx, e.g. mingbai.vantlabltd.com
     CLASRUM_DATABASE_URL        full DSN; defaults to a SQLite file on the VPS
 
 A pre-created remote .env is preferred: set CLASRUM_REMOTE_ENV_PATH to point at
@@ -46,7 +46,7 @@ PASSWORD = os.environ.get("CLASRUM_SSH_PASSWORD") or None
 KEY_FILE = os.environ.get("CLASRUM_SSH_KEY_FILE") or None
 SUDO_PASSWORD = os.environ.get("CLASRUM_SSH_SUDO_PASSWORD") or PASSWORD
 
-DOMAIN = os.environ.get("CLASRUM_DOMAIN", "realtime.avelut.xyz").strip()
+DOMAIN = os.environ.get("CLASRUM_DOMAIN", "mingbai.vantlabltd.com").strip()
 REMOTE_ENV_PATH = os.environ.get("CLASRUM_REMOTE_ENV_PATH", "").strip()
 
 LOCAL_BACKEND = os.path.join(os.getcwd(), "backend")
@@ -135,7 +135,7 @@ def build_remote_env() -> str:
     director_key = os.environ.get("CLASRUM_BOARD_DIRECTOR_API_KEY", "").strip() or notes_key
     realtime_url = os.environ.get(
         "CLASRUM_QWEN_REALTIME_URL",
-        "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+        "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
     ).strip()
     database_url = os.environ.get(
         "CLASRUM_DATABASE_URL",
@@ -158,12 +158,12 @@ def build_remote_env() -> str:
         "QWEN_VOICE=Katerina",
         "QWEN_INPUT_SAMPLE_RATE=16000",
         "QWEN_OUTPUT_SAMPLE_RATE=24000",
-        "QWEN_TURN_DETECTION=manual",
+        "QWEN_TURN_DETECTION=semantic_vad_ec",
         "NOTES_MODEL=qwen3.7-flash",
-        "NOTES_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "NOTES_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         f"NOTES_API_KEY={notes_key}",
         "BOARD_DIRECTOR_MODEL=qwen3.7-flash",
-        "BOARD_DIRECTOR_BASE_URL=https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "BOARD_DIRECTOR_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         "BOARD_DIRECTOR_TIMEOUT_SECONDS=90",
         f"BOARD_DIRECTOR_API_KEY={director_key}",
         "BOARD_SNAPSHOT_INTERVAL_EVENTS=40",
@@ -245,6 +245,7 @@ WantedBy=multi-user.target
         nginx_content = f"""server {{
     listen 80;
     server_name {DOMAIN};
+    client_max_body_size 64M;
 
     location = /clasrum {{ return 301 /clasrum/; }}
     location /clasrum/ {{

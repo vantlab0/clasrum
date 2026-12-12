@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build the Flutter web app for its production path on realtime.avelut.xyz.
+# Build the Flutter web app for its production path on mingbai.vantlabltd.com.
 #
-# The app is served from https://realtime.avelut.xyz/clasrum/ — NOT from the
+# The app is served from https://mingbai.vantlabltd.com/clasrum/ — NOT from the
 # domain root.  `flutter build web` defaults to <base href="/">, which makes the
 # browser request manifest.json, flutter_bootstrap.js, main.dart.js, icons, etc.
 # from the domain root (404).  Always pass --base-href /clasrum/ so every asset
@@ -11,7 +11,7 @@ set -euo pipefail
 BASE_HREF="${WEB_BASE_HREF:-/clasrum/}"
 SUPABASE_URL="${SUPABASE_URL:-}"
 SUPABASE_ANON_KEY="${SUPABASE_ANON_KEY:-}"
-API_BASE_URL="${API_BASE_URL:-https://realtime.avelut.xyz}"
+API_BASE_URL="${API_BASE_URL:-https://mingbai.vantlabltd.com}"
 
 cd "$(dirname "$0")/../app"
 

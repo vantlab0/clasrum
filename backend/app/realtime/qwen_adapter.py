@@ -64,6 +64,17 @@ def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | N
             "prefix_padding_ms": 500,
             "silence_duration_ms": int(silence_ms) if int(silence_ms) > 500 else 900,
         }
+    if value == "semantic_vad_ec":
+        # Same documented tuning fields as semantic_vad. The provider default
+        # threshold (0.5) missed quiet student speech in production logs
+        # ("no accepted speech"); lower is more sensitive. Keep the provider's
+        # echoed prefix/silence values (300ms / 800ms) as the floor.
+        return {
+            "type": "semantic_vad_ec",
+            "threshold": -0.5,
+            "prefix_padding_ms": 300,
+            "silence_duration_ms": int(silence_ms) if int(silence_ms) > 600 else 600,
+        }
     if value in VAD_TURN_DETECTION_VALUES:
         return {"type": value}
     # Unknown values must fail closed: do not silently enable semantic VAD.

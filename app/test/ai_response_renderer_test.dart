@@ -33,6 +33,23 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+
+    testWidgets('trailing prose after display math close is kept', (tester) async {
+      await tester.pumpWidget(_app(
+          r'Before:' + '\n\n' + r'$$x^2$$' + '\n' + 'aftermath sentence.'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('aftermath sentence'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('multi-line display math keeps prose after closing line', (tester) async {
+      await tester.pumpWidget(_app(
+          r'$$' + '\n' + r'\frac{a}{b}' + '\n' + r'$$ trailing words here'));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('trailing words here'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('invalid LaTeX falls back, not crash', (tester) async {
       await tester.pumpWidget(_app(r'$\notacommand{$'));
       await tester.pumpAndSettle();

@@ -5,7 +5,8 @@ through input_image_buffer.append (raw base64 JPEG), at least one audio
 append must precede the first image, and the image buffer commits together
 with the audio buffer. A Semantic-VAD commit of a silence-only buffer is
 rejected ("no accepted speech"), so lesson-start delivery switches to
-manual turn detection for the commit and restores VAD afterwards.
+manual turn detection for the commit and stays manual for the session
+(the provider rejects VAD restore after audio append).
 """
 from __future__ import annotations
 
@@ -120,7 +121,11 @@ def test_extract_attached_images_from_metadata() -> None:
 
 
 @pytest.mark.asyncio
-async def test_lesson_start_delivery_manual_commit_then_restores_vad() -> None:
+async def test_lesson_start_delivery_manual_commit_stays_manual() -> None:
+    """Delivery commits in manual mode and does NOT restore VAD afterwards:
+    the provider rejects silence_duration_ms changes after audio append
+    (verified live), so the session stays manual and the hub records the
+    actual negotiated mode."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -136,10 +141,50 @@ async def test_lesson_start_delivery_manual_commit_then_restores_vad() -> None:
     assert kinds[0] == "update_td" and qwen.calls[0][1] is None, "switch to manual first"
     assert "append_audio" in kinds and "append_image" in kinds and "commit" in kinds
     assert kinds.index("append_audio") < kinds.index("append_image") < kinds.index("commit")
-    assert kinds[-1] == "update_td" and qwen.calls[-1][1] is not None, "VAD restored last"
-    assert qwen.calls[-1][1]["type"] == "semantic_vad"
+    assert kinds.count("update_td") == 1, "no VAD restore attempt after audio append"
     assert socket.images_delivered is True
     assert socket.pending_images == []
+    assert hub._server_vad_enabled(socket) is False, "actual negotiated mode is manual"
+    assert socket.turn_detection_negotiated is False
+
+
+@pytest.mark.asyncio
+async def test_turn_detection_rejection_suppressed_and_fails_fast() -> None:
+    """A provider rejection of a turn_detection change must not be
+    forwarded to the student as qwen_unavailable, and the waiting
+    _set_turn_detection caller must return False promptly (not after
+    the 8s ack timeout) with the negotiated mode unchanged."""
+
+    class RejectingQwen(FakeQwen):
+        async def update_turn_detection(self, turn_detection) -> None:
+            self.calls.append(("update_td", turn_detection))
+            self.queue.put_nowait({
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "turn_detection.silence_duration_ms cannot change after audio append",
+                },
+            })
+
+    hub = LessonRealtimeHub()
+    qwen = RejectingQwen()
+    socket = _socket(qwen)
+    socket.turn_detection_negotiated = True
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    try:
+        ok = await asyncio.wait_for(
+            hub._set_turn_detection(socket, enabled=True), timeout=3
+        )
+        # Assert before teardown: closing the fake stream legitimately
+        # ends the loop with a disconnect notice, which is unrelated.
+        sent_types = [m.get("type") for m in socket.websocket.sent]
+        assert "error" not in sent_types, "rejection must never reach the student"
+    finally:
+        qwen.queue.put_nowait(None)
+        await asyncio.wait_for(task, timeout=3)
+    assert ok is False
+    assert socket.turn_detection_negotiated is True, "actual mode unchanged on rejection"
+    assert hub._server_vad_enabled(socket) is True
 
 
 @pytest.mark.asyncio

@@ -3,7 +3,7 @@
 Idempotent-ish: safe to re-run. Uploads snapshots of ./backend and ./app, sets up
 a Python 3.12 virtualenv with uv, runs Alembic, installs a systemd service,
 builds the Flutter web app for /clasrum/, and configures nginx for
-realtime.avelut.xyz so the backend, Flutter classroom, and existing Node realtime
+mingbai.vantlabltd.com so the backend, Flutter classroom, and existing Node realtime
 proxy can coexist.
 """
 from __future__ import annotations
@@ -31,7 +31,7 @@ def _require(name: str, value: str | None) -> str:
         sys.exit(2)
     return value.strip()
 
-DOMAIN = "realtime.avelut.xyz"
+DOMAIN = "mingbai.vantlabltd.com"
 REMOTE_ROOT = "/opt/pwony"
 REMOTE_BACKEND = REMOTE_ROOT + "/backend"
 REMOTE_DATA = REMOTE_ROOT + "/data"
@@ -170,11 +170,11 @@ def main() -> int:
         director_api_key = os.environ.get("CLASRUM_BOARD_DIRECTOR_API_KEY", "").strip() or notes_api_key
         qwen_realtime_url = os.environ.get(
             "CLASRUM_QWEN_REALTIME_URL",
-            "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
+            "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
         ).strip()
         notes_base_url = os.environ.get(
             "CLASRUM_NOTES_BASE_URL",
-            "https://dashscope.aliyuncs.com/compatible-mode/v1",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         ).strip()
         supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
         env_content = f"""# Managed by scripts/deploy.py — production settings
@@ -199,7 +199,7 @@ QWEN_MODEL=qwen3.8-omni-flash-realtime
 QWEN_VOICE=Katerina
 QWEN_INPUT_SAMPLE_RATE=16000
 QWEN_OUTPUT_SAMPLE_RATE=24000
-QWEN_TURN_DETECTION=manual
+QWEN_TURN_DETECTION=semantic_vad_ec
 
 NOTES_MODEL=qwen3.7-flash
 NOTES_BASE_URL={notes_base_url}
@@ -293,7 +293,7 @@ WantedBy=multi-user.target
 
         print("==> Configuring nginx (path-scoped; /clasrum/ static, /permit2/ proxy, existing proxy kept at /)")
         nginx = f"""# Managed by Pwony deploy script.
-# The hosting panel maps realtime.avelut.xyz -> this VM's port 10000, so nginx
+# The hosting panel maps mingbai.vantlabltd.com -> this VM's port 10000, so nginx
 # listens there and splits traffic: /api, /healthz and docs go to the FastAPI
 # backend, /clasrum/ serves the Flutter web app, /permit2/ proxies to the
 # Permit2 app, everything else (the LiveTeacher websocket proxy) stays on Node.
@@ -422,20 +422,20 @@ server {{
         print("==> Verifying")
         time.sleep(3)
         local_health = run(client, "curl -sS -m 10 http://127.0.0.1:8000/healthz", check=False)
-        proxy_health = run(client, "curl -sS -m 10 -H 'Host: realtime.avelut.xyz' http://127.0.0.1/healthz", check=False)
+        proxy_health = run(client, "curl -sS -m 10 -H 'Host: mingbai.vantlabltd.com' http://127.0.0.1/healthz", check=False)
         classroom_head = run(
             client,
-            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/",
+            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: mingbai.vantlabltd.com' http://127.0.0.1/clasrum/",
             check=False,
         ).strip()
         classroom_bootstrap = run(
             client,
-            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/flutter_bootstrap.js",
+            "curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'Host: mingbai.vantlabltd.com' http://127.0.0.1/clasrum/flutter_bootstrap.js",
             check=False,
         ).strip()
         classroom_base_href = run(
             client,
-            "curl -sS -m 10 -H 'Host: realtime.avelut.xyz' http://127.0.0.1/clasrum/ | grep -o 'base href=\"[^\"]*\"' | head -1",
+            "curl -sS -m 10 -H 'Host: mingbai.vantlabltd.com' http://127.0.0.1/clasrum/ | grep -o 'base href=\"[^\"]*\"' | head -1",
             check=False,
         ).strip()
         status = run(client, "systemctl is-active pwony", check=False).strip()

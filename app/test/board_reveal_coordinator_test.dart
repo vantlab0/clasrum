@@ -8,7 +8,6 @@ import 'package:pwony/blackboard/blackboard.dart';
 void main() {
   late List<BoardEvent> released;
   late List<int> skipped;
-  late int fakeNowMicros;
   late BoardRevealCoordinator coordinator;
 
   BoardEvent syncEvent({
@@ -66,6 +65,8 @@ void main() {
     required int totalSamples,
     required Map<String, int?> revealByEventId,
     int totalWords = 16,
+    String mode = 'phrase_anchor',
+    String confidence = 'high',
   }) {
     coordinator.onManifest(<String, dynamic>{
       'response_id': responseId,
@@ -76,7 +77,8 @@ void main() {
           <String, dynamic>{
             'event_id': entry.key,
             'reveal_sample': entry.value,
-            'synchronization_mode': 'phrase_anchor',
+            'synchronization_mode': mode,
+            'confidence': confidence,
           },
       ],
     });
@@ -87,11 +89,9 @@ void main() {
   setUp(() {
     released = <BoardEvent>[];
     skipped = <int>[];
-    fakeNowMicros = 0;
     coordinator = BoardRevealCoordinator(
       onRelease: released.add,
       onSkipSequences: skipped.add,
-      nowMicros: () => fakeNowMicros,
     );
   });
 
@@ -253,7 +253,7 @@ void main() {
     manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 24000});
     coordinator.onPlaybackProgress(
         progress('r1', played: 10000, fed: 48000, total: 48000, playing: false, paused: true));
-    fakeNowMicros += 5000000; // 5 wall-clock seconds pass while paused
+    // Wall-clock time passing while paused must not advance reveals.
     coordinator.onTranscript(responseId: 'r1', text: 'photosynthesis today', isFinal: false);
     expect(released, isEmpty, reason: 'paused clock must not advance reveals');
     coordinator.onPlaybackProgress(progress('r1', played: 24000, fed: 48000, total: 48000));
@@ -273,7 +273,7 @@ void main() {
     expect(sequences(), [1, 2], reason: 'completion flushes unresolved events in order');
   });
 
-  test('13. late SVG completion held until intro, released after playback', () {
+  test('13. late SVG completion reveals immediately, without waiting for speech', () {
     coordinator.enqueue(syncEvent(
       sequence: 1,
       eventId: 'svg1',
@@ -285,11 +285,10 @@ void main() {
         'position': <String, dynamic>{'x': 0.5, 'y': 0.5},
       },
     ));
+    expect(sequences(), [1], reason: 'generated SVG appears as soon as it arrives');
     manifest('r1', totalSamples: 48000, revealByEventId: {'svg1': 36000});
     coordinator.onPlaybackProgress(progress('r1', played: 10000, fed: 48000, total: 48000));
-    expect(released, isEmpty, reason: 'generation finished early; speech has not introduced it');
-    coordinator.onPlaybackProgress(progress('r1', played: 40000, fed: 48000, total: 48000));
-    expect(sequences(), [1]);
+    expect(sequences(), [1], reason: 'no duplicate reveal after speech sync');
   });
 
   test('13b. SVG arriving after its response finished playing releases at once', () {
@@ -311,7 +310,7 @@ void main() {
     manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 24000});
     // Only 12000 samples fed so far; wall clock runs far past the anchor.
     coordinator.onPlaybackProgress(progress('r1', played: 0, fed: 12000, total: 48000));
-    fakeNowMicros += 22000000; // ~22s: naive extrapolation would pass 24000
+    // No fresh playback progress arrives: extrapolation must not invent it.
     coordinator.onTranscript(responseId: 'r1', text: 'photosynthesis', isFinal: false);
     expect(released, isEmpty, reason: 'played is clamped to fed during underrun');
     coordinator.onPlaybackProgress(progress('r1', played: 24000, fed: 48000, total: 48000));
@@ -378,13 +377,18 @@ void main() {
     expect(sequences(), [1]);
   });
 
-  test('backfill releases immediately and flushes held older events first', () {
+  test('backfill never flushes held unspoken events early', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
     expect(released, isEmpty);
     coordinator.enqueueBackfill(<BoardEvent>[
       syncEvent(sequence: 2, eventId: 'e2', responseId: 'r1', anchor: 'photosynthesis'),
     ]);
+    expect(released, isEmpty,
+        reason: 'backfill is not proof the student heard the speech');
+    // Once playback actually completes, both release in order.
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 0, 'e2': 1000});
+    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
     expect(sequences(), [1, 2]);
   });
 
@@ -400,13 +404,95 @@ void main() {
     expect(sequences(), [6]);
   });
 
+
+  test('18. consecutive response id does not complete or drop earlier response', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 30000});
+    coordinator.onPlaybackProgress(progress('r1', played: 10000, fed: 48000, total: 48000));
+    // A newer response becomes active while r1 audio is still draining.
+    coordinator.onPlaybackProgress(progress('r2', played: 5000, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'newer id must not flush earlier unspoken content');
+    expect(skipped, isEmpty, reason: 'newer id must not drop earlier pending events');
+    expect(coordinator.pendingCount, 1);
+    // Earlier response keeps receiving its own playback updates.
+    coordinator.onPlaybackProgress(progress('r1', played: 30000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'earlier anchor released by its own playback');
+  });
+
+  test('19. buffering snapshot with zero played never reveals sample zero', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 0});
+    coordinator.onPlaybackProgress(progress('r1', played: 0, fed: 0, playing: false));
+    expect(released, isEmpty, reason: 'enqueue/feed is not hearing');
+    coordinator.onPlaybackProgress(progress('r1', played: 1, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
+  });
+
+  test('20. sequential fallback estimate is held to completion, not exact', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
+    manifest('r1',
+        totalSamples: 48000,
+        revealByEventId: {'e1': 1000},
+        mode: 'sequential_fallback',
+        confidence: 'low');
+    coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
+    expect(released, isEmpty,
+        reason: 'estimated fallback position must not reveal early');
+    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
+  });
+
+  test('21. final queued event flushes on native drain after audio.done', () {
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    manifest('r1', totalSamples: 48000, revealByEventId: {'e1': 40000});
+    coordinator.onAudioDone('r1');
+    coordinator.onPlaybackProgress(BoardPlaybackProgress(
+      responseId: 'r1',
+      playedSamples: 48000,
+      fedSamples: 48000,
+      isPlaying: false,
+      nativeDrained: true,
+      doneReceived: true,
+    ));
+    expect(sequences(), [1], reason: 'final event must not be lost at drain');
+  });
+
+  test('22. cancelling producing tool response keeps re-associated event', () {
+    coordinator.enqueue(syncEvent(
+        sequence: 1, eventId: 'e1', responseId: 'r_tool', anchor: 'welcome to matrices'));
+    coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
+    manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
+    coordinator.cancelResponse('r_tool');
+    expect(coordinator.pendingCount, 1,
+        reason: 'speech-owned event survives tool-response cancellation');
+    coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
+  });
+
+  test('23. long lesson: finished response state is bounded and pruned', () {
+    for (var r = 0; r < 90; r++) {
+      final rid = 'resp_$r';
+      coordinator.enqueue(syncEvent(
+          sequence: r + 1, eventId: 'ev_$r', responseId: rid, anchor: 'term $r'));
+      manifest(rid, totalSamples: 48000, revealByEventId: {'ev_$r': 0});
+      coordinator.onPlaybackProgress(progress(rid, played: 48000, fed: 48000, total: 48000));
+    }
+    expect(released.length, 90);
+    expect(coordinator.pendingCount, 0);
+    expect(coordinator.trackedResponseCount, lessThanOrEqualTo(64),
+        reason: 'per-response state must not grow forever');
+  });
+
   test('integration: cancelled sequence is skipped in a real controller', () {
     final controller = BlackboardController(animationsEnabled: false);
     addTearDown(controller.dispose);
     final coord = BoardRevealCoordinator(
       onRelease: controller.enqueue,
       onSkipSequences: controller.skipSequencesUpTo,
-      nowMicros: () => fakeNowMicros,
     );
     addTearDown(coord.dispose);
 

@@ -343,40 +343,68 @@ List<_AiBlock> _splitBlocks(String input) {
       final trimmed = line.trim();
       // block LaTeX $$ ... $$
       if (trimmed.startsWith(r'$$')) {
-        // single-line $$x$$
-        if (trimmed.endsWith(r'$$') && trimmed.length > 3) {
+        // single-line $$x$$ (any trailing prose after the close is kept)
+        final closeIdx = trimmed.indexOf(r'$$', 2);
+        if (closeIdx > 2) {
           flushMarkdown();
-          out.add(_AiBlock(_BlockType.mathBlock, trimmed.substring(2, trimmed.length - 2)));
+          out.add(_AiBlock(_BlockType.mathBlock, trimmed.substring(2, closeIdx)));
+          final trailing = trimmed.substring(closeIdx + 2).trim();
+          if (trailing.isNotEmpty) out.add(_AiBlock(_BlockType.markdown, trailing));
           i++;
           continue;
         }
         final rest = <String>[trimmed.substring(2)];
         var j = i + 1;
         var closed = false;
+        var trailingAfter = '';
         while (j < lines.length) {
           final l = lines[j];
           final idx = l.indexOf(r'$$');
-          if (idx != -1) { rest.add(l.substring(0, idx)); closed = true; j++; break; }
+          if (idx != -1) {
+            rest.add(l.substring(0, idx));
+            trailingAfter = l.substring(idx + 2).trim();
+            closed = true; j++; break;
+          }
           rest.add(l); j++;
         }
-        if (closed) { flushMarkdown(); out.add(_AiBlock(_BlockType.mathBlock, rest.join('\n'))); i = j; continue; }
+        if (closed) {
+          flushMarkdown();
+          out.add(_AiBlock(_BlockType.mathBlock, rest.join('\n')));
+          if (trailingAfter.isNotEmpty) out.add(_AiBlock(_BlockType.markdown, trailingAfter));
+          i = j; continue;
+        }
         // incomplete while streaming: keep as markdown
       }
       // block LaTeX \[ ... \]
       if (trimmed.startsWith(r'\[')) {
+        final closeIdx = trimmed.indexOf(r'\]', 2);
+        if (closeIdx > 2) {
+          flushMarkdown();
+          out.add(_AiBlock(_BlockType.mathBlock, trimmed.substring(2, closeIdx)));
+          final trailing = trimmed.substring(closeIdx + 2).trim();
+          if (trailing.isNotEmpty) out.add(_AiBlock(_BlockType.markdown, trailing));
+          i++; continue;
+        }
         final rest = <String>[trimmed.substring(2)];
         var j = i + 1;
         var closed = false;
+        var trailingAfter = '';
         while (j < lines.length) {
           final l = lines[j];
           final idx = l.indexOf(r'\]');
-          if (idx != -1) { rest.add(l.substring(0, idx)); closed = true; j++; break; }
+          if (idx != -1) {
+            rest.add(l.substring(0, idx));
+            trailingAfter = l.substring(idx + 2).trim();
+            closed = true; j++; break;
+          }
           rest.add(l); j++;
         }
-        if (trimmed.endsWith(r'\]') && trimmed.length > 3) {
-          flushMarkdown(); out.add(_AiBlock(_BlockType.mathBlock, trimmed.substring(2, trimmed.length - 2))); i++; continue;
+        if (closed) {
+          flushMarkdown();
+          out.add(_AiBlock(_BlockType.mathBlock, rest.join('\n')));
+          if (trailingAfter.isNotEmpty) out.add(_AiBlock(_BlockType.markdown, trailingAfter));
+          i = j; continue;
         }
-        if (closed) { flushMarkdown(); out.add(_AiBlock(_BlockType.mathBlock, rest.join('\n'))); i = j; continue; }
       }
       // SVG block
       if (trimmed.toLowerCase().startsWith('<svg')) {

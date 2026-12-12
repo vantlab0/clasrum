@@ -31,6 +31,7 @@ from typing import Any
 
 from app.graph.planner import level_phrasing, pedagogy_for_lesson
 from app.graph.state import (
+    CONVERSATION_MODE_TOPIC_LEARNING,
     LessonPlan,
     LessonState,
     StudentMemory,
@@ -118,6 +119,21 @@ relevant reply before you continue; follow their lead where sensible.
 
 SPOKEN_DELIVERY = """\
 Natural spoken language — your words are converted to speech and read aloud:
+
+Vocal delivery and energy:
+- Speak in a bright, lively, alert and friendly voice, as if smiling lightly \
+while you talk: clear articulation, a forward-moving pace, natural pitch \
+variation and warm, active energy. Sound awake, interested and encouraging, \
+not flat or distant. Keep the energy natural — lively and upbeat, never \
+shouty, hyperactive or artificially excited.
+- Never speak with a moaning, groaning, whining, whimpering, sighing, crying, \
+tearful, sulky, breathy or whispered voice. No theatrical sighs, gasps, \
+humming, chuckling fits or other vocal effects. Never drag words out wearily \
+or trail off at the end of sentences.
+- Stay positive and engaged even when correcting an error or teaching a hard \
+idea: calm, animated and supportive, never grim, bored, monotone or robotic. \
+Let warmth and bounce come through in ordinary words; do not add exclamation \
+marks or gimmicks to fake it.
 
 - Use natural contractions: I'm, you're, let's, don't, it's, we'll, can't, \
 that's, there's, you've.
@@ -578,14 +594,21 @@ def build_teacher_system_prompt(
         "Explain that term in speech, then write the next only when you start teaching it. "
         "Do NOT dump a prepared list of keywords on the board before teaching, and do NOT write everything in advance. "
         "Keywords may contain numbers, asterisks and symbols; write them exactly as taught.\n"
-        "- Mathematics on the board uses real LaTeX: write short expressions inside "
-        "sentences with \\(...\\) (for example \\(2x\\) or \\(x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\)), "
-        "and important formulas or derivations as $$...$$ display blocks. Fractions, roots, "
-        "sub/superscripts, sums, integrals and Greek letters all render properly. Explain "
-        "each equation in plain spoken words as you teach it; never sacrifice spoken clarity "
-        "for formatting, and skip notation for ordinary conversation. Emphasize selectively: "
-        "**bold** only the key term being taught and ==highlight== only the single phrase "
-        "students must remember — never whole sentences, never most words.\n"
+        "- Mathematics on the board uses real LaTeX with exact, paired delimiters so "
+        "streamed markup is never corrupted: write short expressions inside sentences "
+        "with \\(...\\) (for example \\(2x\\), \\(x^2 + \\alpha\\) or "
+        "\\(x = \\frac{-b \\pm \\sqrt{b^2-4ac}}{2a}\\)), and put important formulas or "
+        "derivations in $$...$$ display blocks. Rational expressions, roots, matrices, "
+        "Greek symbols, integrals, sums, subscripts and superscripts all render properly, "
+        "including when mixed with ordinary sentences. Keep delimiters and braces paired "
+        "and complete; never split a \\(...\\) expression or a $$...$$ block across a "
+        "partial stream or let streamed markup be garbled. If LaTeX is malformed, "
+        "incomplete or unsupported, degrade gracefully to plain readable text instead of "
+        "showing raw markup or breaking the explanation. Explain each equation in plain "
+        "spoken words as you teach it; never sacrifice spoken clarity for formatting, and "
+        "skip notation for ordinary conversation. Emphasize selectively: **bold** only the "
+        "key term being taught and ==highlight== only the single phrase students must "
+        "remember — never whole sentences, never most words.\n"
         "- Board reveals sync to SPEECH, not tool returns: each item appears "
         "as you SAY its key phrase. Say that phrase aloud in the same turn, set "
         "anchor_phrase to those exact words, never write items you will not "
@@ -602,7 +625,10 @@ def build_teacher_system_prompt(
         "Use colour and bold sparingly, only on content that genuinely matters.\n"
         "- Layout guidance: write short, actual teaching lines (one idea per call). "
         "Use write_on_board for every heading, definition, list, keyword, equation and plain teaching line. "
-        "Describe ideas precisely in words instead of drawing pictures.\n"
+        "When a labeled picture genuinely helps (structure, process, comparison or "
+        "geometric shape), call illustrate_on_board with a concrete visual_brief "
+        "instead of trying to draw with text; it appears on the board in the background. "
+        "Use it sparingly and keep teaching aloud while it is generated.\n"
         "- Keep the board tidy: at most one header, short bullets (<=10 words), and never "
         "write the same text twice. If a correction is needed, update the element by its "
         "element_id returned by the tool — do not duplicate it.\n"
@@ -615,9 +641,10 @@ def build_teacher_system_prompt(
         "## Tool-call etiquette (function calling)\n"
         "- Call exactly one tool at a time and wait for its result (the tool result JSON "
         "includes event_id, sequence and element_id).\n"
-        "- Opening sequence for a fresh lesson: write the title with write_on_board "
-        "(style h2, anchor_phrase = the exact words you will say to introduce it), "
-        "then say those words and start teaching. Introduce key terms one at a time: write ONE key term, explain it in speech, then write the next key term only after that explanation. "
+        "- Opening sequence for a fresh lesson: the title is already on the board "
+        "(written by the server at connect); do NOT rewrite it. Start teaching "
+        "immediately in speech. Introduce key terms one at a time: write ONE key "
+        "term, explain it in speech, then write the next key term only after that explanation. "
         "Write each keyword or definition at the exact moment you first say it aloud (set anchor_phrase to that spoken phrase), "
         "highlighting important words and styling definitions in bold colour.\n"
         "- Sequence for each concept: explain briefly (speech) → write ONE essential key term on the "
@@ -659,7 +686,14 @@ def build_teacher_system_prompt(
     )
 
     prompt = "\n\n".join(sections)
-    return _truncate(prompt, MAX_PROMPT_CHARS)
+    if len(prompt) <= MAX_PROMPT_CHARS:
+        return prompt
+    # Preserve the tail (live-conversation/tool-etiquette rules) under the
+    # cap instead of truncating it away with an oversized plan/memory.
+    tail_reserve = 1800
+    head = prompt[: MAX_PROMPT_CHARS - tail_reserve - 2].rstrip()
+    tail = prompt[-tail_reserve:].lstrip()
+    return f"{head}\n…\n{tail}"
 
 
 def build_realtime_instructions(
@@ -950,6 +984,11 @@ def build_minigpt_voice_instructions(
         "and leave room for the student to respond. Output is converted to "
         "speech — no markdown, no bullets, no emoji, no code fences, no raw "
         "LaTeX; say math in words.\n"
+        "- Use a bright, lively, alert and friendly voice with a light smile: "
+        "clear, forward-moving pace and natural pitch variation. Never moan, "
+        "groan, whine, sigh theatrically, whisper, sound tearful or bored, or "
+        "add exaggerated vocal effects. Stay warm, active and encouraging even "
+        "when correcting an error; energy should feel genuine, not forced.\n"
         "- The student can interrupt (barge-in) at any moment. When that happens, "
         "stop immediately, listen, and respond to what they actually said before "
         "continuing.\n"

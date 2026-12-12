@@ -55,24 +55,32 @@ Future<T?> showTranslucentMenu<T>({
 }
 
 class _TranslucentMenuDialog<T> extends StatelessWidget {
-  const _TranslucentMenuDialog({required this.items, this.title, required this.maxWidth});
+  const _TranslucentMenuDialog({
+    required this.items,
+    this.title,
+    required this.maxWidth,
+    this.anchored = false,
+    this.showChevron = false,
+  });
   final List<TranslucentMenuItem> items;
   final String? title;
   final double maxWidth;
+  final bool showChevron;
+
+  /// True when positioned against an anchor button: skip the screen-centre
+  /// padding so the menu sits exactly at the anchored position.
+  final bool anchored;
 
   @override
   Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Material(
-              color: Colors.transparent,
-              child: Container(
-                constraints: BoxConstraints(maxWidth: maxWidth),
+    final menu = ClipRRect(
+      borderRadius: BorderRadius.circular(18),
+      child: BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            constraints: BoxConstraints(maxWidth: maxWidth),
                 decoration: BoxDecoration(
                   // translucent white / frosted
                   color: Colors.white.withValues(alpha: 0.92),
@@ -101,7 +109,12 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
               ),
             ),
           ),
-        ),
+        );
+    if (anchored) return menu;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
+        child: menu,
       ),
     );
   }
@@ -118,7 +131,10 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
             children: <Widget>[
               if (item.icon != null) ...[Icon(item.icon, size: 19, color: color), const SizedBox(width: 12)],
               Expanded(child: Text(item.label, style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w500))),
-              if (item.selected) const Icon(Icons.check, size: 18, color: Color(0xFF2B3E5C)),
+              if (showChevron)
+                const Icon(Icons.chevron_right, size: 18, color: Color(0xFF2B3E5C))
+              else if (item.selected)
+                const Icon(Icons.check, size: 18, color: Color(0xFF2B3E5C)),
             ],
           ),
         ),
@@ -135,6 +151,7 @@ Future<T?> showTranslucentMenuAnchored<T>({
   required List<TranslucentMenuItem> items,
   String? title,
   double maxWidth = 240,
+  bool showChevron = false,
 }) {
   final overlay = Overlay.of(context).context.findRenderObject() as RenderBox?;
   final box = context.findRenderObject() as RenderBox?;
@@ -166,7 +183,13 @@ Future<T?> showTranslucentMenuAnchored<T>({
               child: ScaleTransition(
                 scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
                 alignment: Alignment.bottomRight,
-                child: _TranslucentMenuDialog<T>(items: items, title: title, maxWidth: maxWidth),
+                child: _TranslucentMenuDialog<T>(
+                  items: items,
+                  title: title,
+                  maxWidth: maxWidth,
+                  anchored: true,
+                  showChevron: showChevron,
+                ),
               ),
             ),
           ),

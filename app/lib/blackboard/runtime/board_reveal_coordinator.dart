@@ -19,6 +19,8 @@ class BoardPlaybackProgress {
     this.sampleRate = 24000,
     this.isPlaying = false,
     this.isPaused = false,
+    this.nativeDrained = false,
+    this.doneReceived = false,
   });
 
   final String? responseId;
@@ -31,6 +33,12 @@ class BoardPlaybackProgress {
   final int sampleRate;
   final bool isPlaying;
   final bool isPaused;
+
+  /// Native player reported an empty buffer for this response.
+  final bool nativeDrained;
+
+  /// `audio.done` was received for this response (receipt, not hearing).
+  final bool doneReceived;
 
   bool get isDone =>
       totalSamples != null &&
@@ -79,15 +87,20 @@ class _ResponseState {
   /// Reveal samples from the server `board.sync` manifest, by event id.
   /// A present key with a null value means "no audio-based offset".
   final Map<String, int?> manifestRevealSample = <String, int?>{};
+  final Map<String, String> manifestMode = <String, String>{};
+  final Map<String, String> manifestConfidence = <String, String>{};
+  final Map<String, int?> manifestSegmentEnd = <String, int?>{};
 
   int nextOrdinal = 0;
 
-  // Latest playback progress for this response.
+  // Latest playback progress for this response. `playedSamples` comes
+  // straight from the playback clock (native remaining-frames corrected);
+  // the coordinator never extrapolates it a second time.
   bool progressSeen = false;
   int playedSamples = 0;
   int fedSamples = 0;
-  int receivedMicros = 0;
   bool playing = false;
+  bool nativeDrained = false;
 }
 
 /// Speech-synchronized blackboard reveal coordinator (phrase-level).
@@ -126,13 +139,8 @@ class BoardRevealCoordinator {
     required BoardRevealSink onRelease,
     required BoardSequenceSkipSink onSkipSequences,
     this.enabled = true,
-    int Function()? nowMicros,
   })  : _onRelease = onRelease,
-        _onSkipSequences = onSkipSequences,
-        _nowMicros = nowMicros ?? _defaultNowMicros;
-
-  static int _defaultNowMicros() => _stopwatch.elapsedMicroseconds;
-  static final Stopwatch _stopwatch = Stopwatch()..start();
+        _onSkipSequences = onSkipSequences;
 
   final BoardRevealSink _onRelease;
   final BoardSequenceSkipSink _onSkipSequences;
@@ -140,8 +148,6 @@ class BoardRevealCoordinator {
   /// Master switch: when false every event passes through immediately
   /// (pre-sync behaviour, useful for debugging/rollback).
   final bool enabled;
-
-  final int Function() _nowMicros;
 
   final List<_PendingEvent> _pending = <_PendingEvent>[];
   final Set<String> _seenEventIds = <String>{};
@@ -157,10 +163,15 @@ class BoardRevealCoordinator {
   /// Highest board sequence contiguously released or skipped.
   int? _through;
   String? _progressResponseId;
-  int _sampleRate = 24000;
   bool _disposed = false;
 
   int get pendingCount => _pending.length;
+
+  /// Number of per-response states currently retained (bounded by prune).
+  int get trackedResponseCount => _responses.length;
+
+  /// Number of remembered event ids (bounded by prune).
+  int get trackedEventIdCount => _seenEventIds.length;
   List<int> get pendingSequences =>
       List<int>.unmodifiable(_pending.map((p) => p.event.sequence));
   bool get isDisposed => _disposed;
@@ -199,7 +210,7 @@ class BoardRevealCoordinator {
       event: event,
       passthrough: passthrough,
       ordinal: ordinal,
-    );
+    )..responseId = responseId;
     final producingState =
         event.syncResponseId == null ? null : _responses[event.syncResponseId];
     if ((state != null && state.cancelled) ||
@@ -210,36 +221,65 @@ class BoardRevealCoordinator {
     _pump();
   }
 
-  /// Offers replay/backfill events (history): released immediately in
-  /// sequence order, flushing any held older events first so ordering and
-  /// the sequence watermark stay truthful.
+  /// Offers replay/backfill events. Backfill NEVER force-releases held
+  /// events whose speech has not actually played: an event already held
+  /// for playback stays held, and a new backfill event is held behind it
+  /// in sequence order. Only events whose response is already known to be
+  /// finished (or which carry no sync ownership at all) pass through as
+  /// history.
   void enqueueBackfill(Iterable<BoardEvent> events) {
     if (_disposed) return;
     final sorted = events.toList(growable: false)
       ..sort((a, b) => a.sequence.compareTo(b.sequence));
     for (final event in sorted) {
       _through ??= event.sequence - 1;
-      _flushPendingBelow(event.sequence);
-      if (_seenEventIds.contains(event.eventId) &&
-          !_pending.any((p) => p.event.eventId == event.eventId)) {
-        continue; // already released/skipped duplicate
+      if (_seenEventIds.contains(event.eventId)) {
+        continue; // already released, skipped, or held for playback
       }
       _seenEventIds.add(event.eventId);
       if (event.sequence <= _through!) continue;
-      _pending.removeWhere((p) => p.event.eventId == event.eventId);
-      _onRelease(event);
-      _advanceThrough(event.sequence);
+      final responseId =
+          _manifestOwnerByEventId[event.eventId] ?? event.syncResponseId;
+      final state =
+          (responseId == null || responseId.isEmpty) ? null : _responses[responseId];
+      final passthrough = !enabled ||
+          responseId == null ||
+          responseId.isEmpty ||
+          _isManagementEvent(event) ||
+          state == null ||
+          state.playbackCompleted;
+      final item = _PendingEvent(
+        event: event,
+        passthrough: passthrough,
+        ordinal: 0,
+      )..responseId = responseId;
+      if (state != null && state.cancelled) item.cancelled = true;
+      _insertPending(item);
     }
     _pump();
   }
 
   /// Snapshot restore: everything up to [lastSequence] is already applied
-  /// by the snapshot, so held events at or below it are forgotten.
+  /// by the snapshot, so held events at or below it are forgotten. Stale
+  /// per-response playback/manifest state from the previous connection is
+  /// dropped for finished responses; still-active responses keep theirs.
   void resetForSnapshot(int lastSequence) {
     if (_disposed) return;
     _through = lastSequence;
+    final removedIds = <String>{
+      for (final p in _pending)
+        if (p.event.sequence <= lastSequence) p.event.eventId,
+    };
     _pending.removeWhere((p) => p.event.sequence <= lastSequence);
+    for (final id in removedIds) {
+      _manifestRevealByEventId.remove(id);
+      _manifestOwnerByEventId.remove(id);
+    }
     _droppedSequences.removeWhere((s) => s <= lastSequence);
+    final pendingOwners = _pending.map((p) => p.responseId).whereType<String>().toSet();
+    _responses.removeWhere((id, st) =>
+        !pendingOwners.contains(id) && (st.cancelled || st.playbackCompleted));
+    _progressResponseId = null;
     _pump();
   }
 
@@ -288,6 +328,13 @@ class BoardRevealCoordinator {
         state.manifestRevealSample[eventId] = revealSample;
         _manifestRevealByEventId[eventId] = revealSample;
         _manifestOwnerByEventId[eventId] = responseId;
+        final mode = entry['synchronization_mode']?.toString();
+        if (mode != null && mode.isNotEmpty) state.manifestMode[eventId] = mode;
+        final confidence = entry['confidence']?.toString();
+        if (confidence != null && confidence.isNotEmpty) {
+          state.manifestConfidence[eventId] = confidence;
+        }
+        state.manifestSegmentEnd[eventId] = _asInt(entry['segment_end_sample']);
         // Re-associate held events produced by the silent tool response to
         // this speaking response, whose playback governs their reveal.
         for (final item in _pending) {
@@ -317,48 +364,31 @@ class BoardRevealCoordinator {
   }
 
   /// Actual playback progress (played/fed samples from the audio clock).
+  ///
+  /// Progress is tracked independently per response: a newer response
+  /// becoming active NEVER completes or cancels an earlier one. Earlier
+  /// responses keep receiving their own snapshots until their audio has
+  /// actually drained. `audio.done`/receipt/enqueue/feeding alone never
+  /// latch completion; only played samples reaching the known total, or
+  /// a native drained report after `audio.done`, do.
   void onPlaybackProgress(BoardPlaybackProgress progress) {
     if (_disposed) return;
-    if (progress.sampleRate > 0) _sampleRate = progress.sampleRate;
     final responseId = progress.responseId;
     if (responseId == null || responseId.isEmpty) return;
 
     // Safety net for tool-only (zero-audio) manifests from a backend that
     // did not defer them to the speaking continuation: once a different
-    // response is playing, such states will never sound under their own id,
-    // so flush them as history instead of wedging the queue head.
-    for (final entry in _responses.entries) {
-      if (entry.key == responseId || entry.value.cancelled) continue;
-      if (entry.value.manifestSeen && (entry.value.totalSamples ?? 1) == 0) {
-        entry.value.playbackCompleted = true;
-      }
-    }
-
-    // A newer response owning the player means the previous response will
-    // never play again. If its audio was fully received, flush it as
-    // history instead of wedging the head of the queue forever. If its
-    // audio never completed (silently discarded gate), its unrevealed
-    // events belong to speech the student never hears: drop them like a
-    // cancellation rather than dumping them onto the board.
-    final previousId = _progressResponseId;
-    if (previousId != null && previousId != responseId) {
-      final previous = _responses[previousId];
-      if (previous != null && !previous.cancelled) {
-        if (previous.audioDone || previous.playbackCompleted) {
-          previous.playbackCompleted = true;
-        } else {
-          previous.cancelled = true;
-          for (final item in _pending) {
-            // Only items still owned by the superseded response drop.
-            // Items re-associated to a speaking continuation by a
-            // manifest keep their new owner and must survive.
-            if (item.responseId == previousId) {
-              item.cancelled = true;
-            }
-          }
+    // response is audibly playing, such states will never sound under
+    // their own id, so flush them as history instead of wedging the queue.
+    if (progress.playedSamples > 0) {
+      for (final entry in _responses.entries) {
+        if (entry.key == responseId || entry.value.cancelled) continue;
+        if (entry.value.manifestSeen && (entry.value.totalSamples ?? 1) == 0) {
+          entry.value.playbackCompleted = true;
         }
       }
     }
+
     _progressResponseId = responseId;
 
     final state = _stateFor(responseId);
@@ -366,16 +396,20 @@ class BoardRevealCoordinator {
     state.playedSamples = progress.playedSamples;
     state.fedSamples = progress.fedSamples;
     state.playing = progress.isPlaying && !progress.isPaused;
-    state.receivedMicros = _nowMicros();
+    state.nativeDrained = progress.nativeDrained;
+    if (progress.doneReceived) state.audioDone = true;
     if (progress.totalSamples != null) {
       state.totalSamples = progress.totalSamples;
     }
-    if (progress.isDone ||
-        progress.isPaused == false &&
-            state.totalSamples != null &&
-            state.totalSamples! > 0 &&
-            progress.playedSamples >= state.totalSamples!) {
-      state.playbackCompleted = true;
+    final total = state.totalSamples;
+    if (!progress.isPaused) {
+      if (total != null && total > 0 && progress.playedSamples >= total) {
+        // Played samples are clamped to fed by the clock, so reaching the
+        // total here means the whole response has actually sounded.
+        state.playbackCompleted = true;
+      } else if (progress.nativeDrained && state.audioDone) {
+        state.playbackCompleted = true;
+      }
     }
     _pump();
   }
@@ -391,10 +425,10 @@ class BoardRevealCoordinator {
     final state = _responses[responseId];
     if (state != null) state.cancelled = true;
     for (final item in _pending) {
-      // Match both the current (possibly re-associated speaking) owner and
-      // the producing tool response recorded on the event itself.
-      if (item.responseId == responseId ||
-          item.event.syncResponseId == responseId) {
+      // Match only the current (possibly re-associated speaking) owner.
+      // Cancelling the silent tool response that produced an event must
+      // not drop content re-associated to the speaking continuation.
+      if (item.responseId == responseId) {
         item.cancelled = true;
       }
     }
@@ -410,6 +444,7 @@ class BoardRevealCoordinator {
     for (final item in _pending) {
       item.cancelled = true;
     }
+    _progressResponseId = null;
     _pump();
   }
 
@@ -419,17 +454,25 @@ class BoardRevealCoordinator {
     _responses.clear();
     _seenEventIds.clear();
     _droppedSequences.clear();
+    _manifestRevealByEventId.clear();
+    _manifestOwnerByEventId.clear();
+    _progressResponseId = null;
   }
 
   // ------------------------------------------------------------------------
   // Release engine
   // ------------------------------------------------------------------------
 
+  // SVG illustrations are generated asynchronously by the text model and
+  // arrive after their producing response has already been spoken. Hold them
+  // for speech would delay an already-finished explanation, so reveal them
+  // immediately like board-management events.
   bool _isManagementEvent(BoardEvent event) =>
       event.kind == BoardEventType.clear ||
       event.kind == BoardEventType.erase ||
       event.kind == BoardEventType.eraseElement ||
-      event.kind == BoardEventType.viewportFocus;
+      event.kind == BoardEventType.viewportFocus ||
+      event.kind == BoardEventType.svgIllustration;
 
   void _insertPending(_PendingEvent item) {
     final sequence = item.event.sequence;
@@ -454,17 +497,56 @@ class BoardRevealCoordinator {
       _onRelease(head.event);
       _advanceThrough(head.event.sequence);
     }
+    _pruneFinishedState();
   }
 
-  void _flushPendingBelow(int sequence) {
-    while (_pending.isNotEmpty && _pending.first.event.sequence < sequence) {
-      final head = _pending.removeAt(0);
-      if (head.cancelled) {
-        _dropSequence(head.event.sequence);
-        continue;
+  /// Bounds long-lesson state. Only responses that are finished (completed
+  /// or cancelled) with no pending events are evicted, together with their
+  /// manifest entries; seen-event ids are capped oldest-first, skipping
+  /// ids that are still pending. State needed by queued audio or pending
+  /// board events is never cleared here.
+  void _pruneFinishedState() {
+    const maxResponses = 64;
+    const maxSeenEventIds = 4096;
+    if (_responses.length > maxResponses) {
+      final pendingOwners =
+          _pending.map((p) => p.responseId).whereType<String>().toSet();
+      for (final id in _responses.keys.toList(growable: false)) {
+        if (_responses.length <= maxResponses) break;
+        if (id == _progressResponseId || pendingOwners.contains(id)) continue;
+        final st = _responses[id];
+        if (st == null || (!st.playbackCompleted && !st.cancelled)) continue;
+        _responses.remove(id);
+        final staleIds = <String>{
+          for (final e in _manifestOwnerByEventId.entries)
+            if (e.value == id) e.key,
+        };
+        for (final eid in staleIds) {
+          _manifestRevealByEventId.remove(eid);
+          _manifestOwnerByEventId.remove(eid);
+        }
       }
-      _onRelease(head.event);
-      _advanceThrough(head.event.sequence);
+    }
+    if (_manifestRevealByEventId.length > maxSeenEventIds) {
+      final pendingIds = _pending.map((p) => p.event.eventId).toSet();
+      for (final eid in _manifestRevealByEventId.keys.toList(growable: false)) {
+        if (_manifestRevealByEventId.length <= maxSeenEventIds) break;
+        if (pendingIds.contains(eid)) continue;
+        _manifestRevealByEventId.remove(eid);
+        _manifestOwnerByEventId.remove(eid);
+      }
+    }
+    if (_seenEventIds.length > maxSeenEventIds) {
+      final pendingIds = _pending.map((p) => p.event.eventId).toSet();
+      for (final eid in _seenEventIds.toList(growable: false)) {
+        if (_seenEventIds.length <= maxSeenEventIds) break;
+        if (pendingIds.contains(eid)) continue;
+        _seenEventIds.remove(eid);
+      }
+    }
+    if (_droppedSequences.length > maxSeenEventIds) {
+      final sorted = _droppedSequences.toList()..sort();
+      _droppedSequences.removeWhere(sorted.take(sorted.length - maxSeenEventIds).toSet().contains);
     }
   }
 
@@ -479,7 +561,9 @@ class BoardRevealCoordinator {
     final revealSample = _revealSampleFor(item, state);
     if (revealSample != null) {
       final played = _playedSamplesFor(state);
-      return played != null && played >= revealSample;
+      // playedSamples == 0 means nothing has been heard yet (e.g. a
+      // buffering/enqueue snapshot), even for a reveal sample of 0.
+      return played != null && played > 0 && played >= revealSample;
     }
     // No computable offset yet. A no-audio response completes via
     // onAudioDone; anything else must wait for transcript/manifest/
@@ -489,45 +573,56 @@ class BoardRevealCoordinator {
 
   int? _revealSampleFor(_PendingEvent item, _ResponseState state) {
     final eventId = item.event.eventId;
+    int? sample;
+    String? mode;
+    String? confidence;
+    int? segmentEnd;
     if (_manifestRevealByEventId.containsKey(eventId)) {
       // Speaking-response manifest wins regardless of producing response.
       // A null value (no-audio response) defers to completion flushing,
       // unless the manifest totals show audio existed for this response.
-      final fromManifest = _manifestRevealByEventId[eventId];
-      if (fromManifest != null) return fromManifest;
-      if ((state.totalSamples ?? 0) > 0) {
-        // fall through to local resolution against the speaking response
-      } else {
-        return null;
-      }
+      sample = _manifestRevealByEventId[eventId];
+      mode = state.manifestMode[eventId];
+      confidence = state.manifestConfidence[eventId];
+      segmentEnd = state.manifestSegmentEnd[eventId];
+      if (sample == null && (state.totalSamples ?? 0) <= 0) return null;
     } else if (state.manifestRevealSample.containsKey(eventId)) {
-      final fromManifest = state.manifestRevealSample[eventId];
-      if (fromManifest != null) return fromManifest;
-      // Null manifest offset (no-audio response): completion flush governs.
+      sample = state.manifestRevealSample[eventId];
+      mode = state.manifestMode[eventId];
+      confidence = state.manifestConfidence[eventId];
+      segmentEnd = state.manifestSegmentEnd[eventId];
+      if (sample == null) return null;
+    }
+    if (sample == null) {
+      // No server manifest sample for this event. The client deliberately
+      // does NOT invent one from transcript word positions: word-count
+      // proportions assume a uniform speaking rate and reveal future
+      // content during pauses. The event stays held until the response
+      // completes playback, when _isReleasable flushes it in order.
       return null;
     }
-
-    // No server manifest sample for this event. The client deliberately
-    // does NOT invent one from transcript word positions: word-count
-    // proportions assume a uniform speaking rate and reveal future
-    // content during pauses. The event stays held until the response
-    // completes playback, when _isReleasable flushes it in order.
-    return null;
+    // Conservative handling of uncertain alignment: estimated fallback
+    // positions are not exact speech synchronization, so they must not
+    // release early. Medium-confidence interpolated anchors wait until
+    // their measured segment has fully played; low-confidence estimates
+    // wait until the response finishes playing.
+    if (mode == 'sequential_fallback' || confidence == 'low') {
+      return state.totalSamples;
+    }
+    if (confidence == 'medium' || mode == 'segment_interpolated') {
+      return segmentEnd ?? sample;
+    }
+    return sample;
   }
 
-  /// Extrapolated played samples for [state] at call time. Between native
-  /// progress reports the position is advanced by wall clock only while
-  /// playing, and clamped to what has actually been fed (underrun-safe)
-  /// and to the response total when known.
+  /// Played samples for [state] from the latest playback-clock snapshot,
+  /// clamped to what has actually been fed (underrun-safe) and to the
+  /// response total when known. The coordinator never extrapolates a
+  /// second time: the clock already applies native remaining-frames
+  /// corrections, and while paused its position is frozen.
   int? _playedSamplesFor(_ResponseState state) {
     if (!state.progressSeen) return null;
     var played = state.playedSamples;
-    if (state.playing && _sampleRate > 0) {
-      final elapsed = _nowMicros() - state.receivedMicros;
-      if (elapsed > 0) {
-        played += (elapsed * _sampleRate) ~/ 1000000;
-      }
-    }
     if (played > state.fedSamples) played = state.fedSamples;
     final total = state.totalSamples;
     if (total != null && played > total) played = total;
@@ -574,15 +669,20 @@ List<String> normalizeWords(String text) {
       .toList(growable: false);
 }
 
-/// First whole-word index of [anchorPhrase] in [transcriptWords], or null.
-int? findPhraseWordIndex(List<String> transcriptWords, String? anchorPhrase) {
+/// First whole-word index of [anchorPhrase] in [transcriptWords] at or
+/// after [start], or null. Passing the previous event's resolved index
+/// (plus one for a repeated anchor) resolves repeated phrases to their
+/// successive spoken occurrences instead of always the first mention.
+int? findPhraseWordIndex(List<String> transcriptWords, String? anchorPhrase,
+    {int start = 0}) {
   if (anchorPhrase == null) return null;
   var phraseWords = normalizeWords(anchorPhrase);
   if (phraseWords.isEmpty) return null;
   if (phraseWords.length > 12) phraseWords = phraseWords.sublist(0, 12);
   final n = phraseWords.length;
   if (n > transcriptWords.length) return null;
-  for (var i = 0; i <= transcriptWords.length - n; i++) {
+  final from = start < 0 ? 0 : start;
+  for (var i = from; i <= transcriptWords.length - n; i++) {
     var matches = true;
     for (var j = 0; j < n; j++) {
       if (transcriptWords[i + j] != phraseWords[j]) {

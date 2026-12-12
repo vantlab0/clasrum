@@ -2,7 +2,7 @@
 # Hotfix an already-deployed Flutter web build whose <base href> points at the
 # domain root. Run this on the VPS if you cannot immediately rebuild/redeploy.
 #
-# Symptom: https://realtime.avelut.xyz/clasrum/ loads, but the browser requests
+# Symptom: https://mingbai.vantlabltd.com/clasrum/ loads, but the browser requests
 # manifest.json, flutter_bootstrap.js, main.dart.js, icons/... from the domain
 # root and gets 404, leaving a blank page.
 #

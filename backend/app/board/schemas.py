@@ -1540,8 +1540,18 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
 )
 
 # (name, args_model, description) — internal intent/control tools.
-# Only wait_for_student is exposed to realtime (control tool, not a board tool).
+# wait_for_student (control) and illustrate_on_board (visual) are exposed to
+# realtime; the remaining legacy intents stay internal.
 _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
+    (
+        "illustrate_on_board",
+        IllustrateOnBoardArgs,
+        "Generate and display an SVG illustration/diagram on the board. Use it "
+        "ONLY when a picture genuinely helps (structure, process, comparison, "
+        "geometry). Give a concrete visual_brief with the labels, arrows and "
+        "key relationships to show. Generation runs in the background: continue "
+        "speaking; the labeled illustration appears on the board by itself.",
+    ),
     (
         "board_intent",
         BoardIntentArgs,
@@ -1575,8 +1585,8 @@ _BOARD_HIGHLIGHT_SPEC = ToolSpec(
 )
 
 # Low-level board tools remain executable internally for compatibility/tests.
-# Only write_on_board is exposed to the realtime tutor now; illustration tools
-# are removed. Saved lessons still render their stored SVG board events.
+# write_on_board is the only exposed low-level board tool; illustrations are
+# exposed as the higher-level `illustrate_on_board` intent tool below.
 _PUBLIC_BOARD_TOOL_NAMES = {"write_on_board"}
 
 _INTERNAL_BOARD_SPECS: tuple[ToolSpec, ...] = tuple(
@@ -1601,7 +1611,7 @@ _INTENT_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         target_mode="none",
         args_model=args_model,
         description=description,
-        exposed_to_realtime=(name == "wait_for_student"),
+        exposed_to_realtime=(name in {"wait_for_student", "illustrate_on_board"}),
     )
     for name, args_model, description in _INTENT_SPECS
 ) + (_BOARD_HIGHLIGHT_SPEC,)

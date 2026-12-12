@@ -17,7 +17,7 @@ PASSWORD = os.environ.get("CLASRUM_SSH_PASSWORD") or None
 KEY_FILE = os.environ.get("CLASRUM_SSH_KEY_FILE") or None
 SUDO_PASSWORD = os.environ.get("CLASRUM_SSH_SUDO_PASSWORD") or PASSWORD
 
-DOMAIN = os.environ.get("CLASRUM_DOMAIN", "realtime.avelut.xyz").strip()
+DOMAIN = os.environ.get("CLASRUM_DOMAIN", "mingbai.vantlabltd.com").strip()
 
 
 def _require(name: str, value: str | None) -> str:

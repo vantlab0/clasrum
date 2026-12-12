@@ -42,7 +42,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
 
 from sqlalchemy import delete, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.board.schemas import BOARD_TOOL_EVENT_TYPES  # noqa: F401  (contract parity)
@@ -1018,6 +1018,19 @@ class BoardService:
                     assert replay is not None
                     return replay
                 await asyncio.sleep(0.01 * (attempt + 1))
+            except OperationalError as exc:
+                # SQLite serializes writers: a concurrent append (or a
+                # still-draining session) can surface SQLITE_BUSY here.
+                # Roll back and retry with backoff instead of failing the
+                # board write; PostgreSQL is unaffected in practice.
+                last_error = exc
+                if "lock" not in str(exc).lower():
+                    raise
+                try:
+                    await db.rollback()
+                except Exception:  # pragma: no cover - session already clean
+                    pass
+                await asyncio.sleep(0.05 * (attempt + 1))
         logger.error("board append failed after retries lesson=%s type=%s", lesson_id, event_type)
         raise BoardConcurrencyError() from last_error
 

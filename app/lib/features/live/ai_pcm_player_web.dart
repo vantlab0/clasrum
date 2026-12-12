@@ -18,11 +18,6 @@ extension type _AudioContext._(JSObject _) implements JSObject {
   external JSPromise<JSAny?> close();
 }
 
-@JS('webkitAudioContext')
-extension type _LegacyAudioContext._(JSObject _) implements JSObject {
-  external factory _LegacyAudioContext();
-}
-
 @JS()
 extension type _AudioBuffer._(JSObject _) implements JSObject {
   // Typed data cannot appear directly in an external interop signature under
@@ -54,28 +49,44 @@ class AiPcmPlayer {
   double _nextPlayTime = 0;
   final List<_BufferSource> _activeSources = <_BufferSource>[];
 
+  /// Bumped by every setup/stop/release. A feed that started before a
+  /// barge-in stop must never create or start sources afterwards (the
+  /// tutor audio would survive the interruption and leak into the mic).
+  int _epoch = 0;
+  Future<void> _feedTail = Future<void>.value();
+
   int get sampleRate => _sampleRate;
   bool get isSetup => _setup;
+  int get debugEpoch => _epoch;
+  bool get hasFeedCallback => _feedCallback != null;
 
   Future<void> setup({
     required int sampleRate,
     required int feedThresholdFrames,
   }) async {
+    final epoch = ++_epoch;
     if (_setup) {
       await release();
     }
+    if (epoch != _epoch) return;
     _sampleRate = sampleRate;
     _feedThresholdFrames = feedThresholdFrames;
+    _AudioContext ctx;
     try {
-      _ctx = _AudioContext();
-    } catch (_) {
-      final legacy = _LegacyAudioContext() as JSObject;
-      _ctx = legacy as _AudioContext;
-    }
-    final ctx = _ctx!;
-    try {
+      ctx = _AudioContext();
       await ctx.resume().toDart;
-    } catch (_) {}
+    } catch (_) {
+      _ctx = null;
+      _setup = false;
+      return;
+    }
+    if (epoch != _epoch) {
+      try {
+        await ctx.close().toDart;
+      } catch (_) {}
+      return;
+    }
+    _ctx = ctx;
     _nextPlayTime = ctx.currentTime;
     _setup = true;
     _startMonitor();
@@ -85,12 +96,23 @@ class AiPcmPlayer {
     _feedCallback = callback;
   }
 
-  Future<void> feed(Int16List samples) async {
+  /// Feeds are serialized so concurrent callers cannot schedule two
+  /// buffers from the same playhead time.
+  Future<void> feed(Int16List samples) {
+    final task = _feedTail.then((_) => _feedNow(samples));
+    _feedTail = task.catchError((_) {});
+    return task;
+  }
+
+  Future<void> _feedNow(Int16List samples) async {
+    final epoch = _epoch;
     final ctx = _ctx;
     if (!_setup || ctx == null || samples.isEmpty) return;
     try {
       await ctx.resume().toDart;
     } catch (_) {}
+    // A stop/release/setup landed while suspended: drop this feed.
+    if (epoch != _epoch || !_setup || !identical(ctx, _ctx)) return;
 
     final floatData = Float32List(samples.length);
     for (var i = 0; i < samples.length; i++) {
@@ -115,6 +137,7 @@ class AiPcmPlayer {
       source.onended = null;
     }).toJS;
 
+    if (_monitor == null) _startMonitor();
     _emitFeedState();
   }
 
@@ -135,15 +158,28 @@ class AiPcmPlayer {
     }
   }
 
+  /// Stops all scheduled audio and invalidates in-flight feeds. The feed
+  /// callback is KEPT (the controller reuses this player for the next
+  /// response); only the monitor timer is cancelled so no spurious
+  /// remaining=0 callbacks fire after a barge-in stop.
   Future<void> stop() async {
+    _epoch++;
+    _monitor?.cancel();
+    _monitor = null;
     _stopSources();
     final ctx = _ctx;
-    if (ctx != null) _nextPlayTime = ctx.currentTime;
+    if (ctx != null) {
+      try {
+        _nextPlayTime = ctx.currentTime;
+      } catch (_) {}
+    }
   }
 
   Future<void> release() async {
+    _epoch++;
     _monitor?.cancel();
     _monitor = null;
+    _feedCallback = null;
     _stopSources();
     final ctx = _ctx;
     _ctx = null;

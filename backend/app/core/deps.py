@@ -47,7 +47,9 @@ async def resolve_student(db: AsyncSession, token: str | None) -> User:
     else:
         import logging
 
-        logging.getLogger("app.auth").warning("local token decode failed")
+        # Expected for Supabase-issued tokens (handled just below); keep the
+        # log quiet so real auth failures remain visible.
+        logging.getLogger("app.auth").debug("local token decode failed; trying supabase path")
 
     # 2) Optional Supabase compatibility path.
     payload = decode_supabase_access_token(token)

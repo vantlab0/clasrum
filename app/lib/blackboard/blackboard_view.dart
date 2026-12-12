@@ -646,18 +646,10 @@ class _LatexOverlayState extends State<_LatexOverlay> {
         textScaleFactor: 1.0,
       );
     }
-    // Invalid TeX still renders a readable fallback rather than crashing the
-    // board; Math.tex owns ParseException handling.
-    return Math.tex(
-      expression,
-      mathStyle: displayMode ? MathStyle.display : MathStyle.text,
-      textStyle: textStyle,
-      textScaleFactor: 1.0,
-      onErrorFallback: (error) => Text(
-        error.messageWithType,
-        style: TextStyle(fontSize: fontSize, color: color),
-      ),
-    );
+    // Invalid/incomplete TeX degrades to the readable source expression as
+    // plain text. Raw parser exception text is never shown to the student,
+    // and a math failure stays isolated from audio/board synchronization.
+    return Text(expression, style: textStyle);
   }
 
   SyntaxTree? _parse(String expression) {
@@ -735,7 +727,7 @@ class _BoardPainter extends CustomPainter {
       final rect = transform.contentRect;
       // Drop measurement bounds for erased/removed elements so a restored board
       // cannot reuse stale geometry from a previous revision.
-      bounds.pruneIfChanged(document.revision, document.elements.keys.toSet());
+      bounds.pruneIfChanged(document.revision, document.elements.keys);
       final visible = transform.visibleLogicalRect.inflate(_cullMarginNorm);
       final reflowKey = _reflowSignature();
 

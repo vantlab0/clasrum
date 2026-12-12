@@ -36,8 +36,12 @@ def test_semantic_vad_uses_provider_supported_payload() -> None:
 
 def test_semantic_vad_ec_type_remains_available_but_not_default() -> None:
     assert build_turn_detection("semantic_vad_ec", 500) == {
-        "type": "semantic_vad_ec"
+        "type": "semantic_vad_ec",
+        "threshold": -0.5,
+        "prefix_padding_ms": 300,
+        "silence_duration_ms": 600,
     }
+    assert build_turn_detection("semantic_vad_ec", 1200)["silence_duration_ms"] == 1200
     assert build_turn_detection("manual", 500) is None
 
 

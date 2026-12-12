@@ -47,7 +47,7 @@ async def main() -> None:
         print("app-direct error:", type(exc).__name__, exc)
 
     # Through the public domain (edge TLS -> nginx :10000 -> backend).
-    url2 = f"wss://realtime.avelut.xyz/api/v1/ws/lessons/{lesson_id}?token={token}"
+    url2 = f"wss://mingbai.vantlabltd.com/api/v1/ws/lessons/{lesson_id}?token={token}"
     print("connecting via public wss ...")
     try:
         async with websockets.connect(url2, open_timeout=20) as ws:

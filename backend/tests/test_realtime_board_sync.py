@@ -331,10 +331,11 @@ async def test_tool_only_response_events_adopted_by_speaking_continuation() -> N
     entries = manifest["events"]
     assert len(entries) == 1
     assert entries[0]["anchor_word_index"] == 0
-    # Causal segment: "Welcome" was generated in the first segment
-    # (starting at sample 0), not at a word-fraction estimate.
+    # Causal segment: "Welcome" is word 0 of its delta segment; its mark
+    # is interpolated inside that segment (end of its word slot), never
+    # the segment start shared by every word in the delta.
     assert entries[0]["synchronization_mode"] == "causal_segment"
-    assert entries[0]["reveal_sample"] == 0
+    assert entries[0]["reveal_sample"] == 1500
     first_audio = ws.of_type(MSG_AUDIO_DELTA)[0]
     assert ws.sent.index(manifest) < ws.sent.index(first_audio)
 
@@ -401,11 +402,14 @@ async def test_transcript_delta_field_drives_causal_manifest() -> None:
     assert len(manifests) == 1
     entries = manifests[0]["events"]
     assert [e["synchronization_mode"] for e in entries] == ["causal_segment", "causal_segment"]
-    # Segment starts: first anchor in the opening segment (0); the late
-    # anchor's segment starts at the cumulative samples recorded when the
-    # previous delta arrived (after seq 12 == 13 chunks).
-    assert entries[0]["reveal_sample"] == 0
-    assert entries[1]["reveal_sample"] == 13 * 1200
+    # Within-segment interpolation: "study" is word 2 of 4 in the opening
+    # segment [0, 3600] -> end of its slot == 2700 (not the shared segment
+    # start 0). "using" is word 0 of 2 in the segment starting after seq
+    # 12 (13 chunks == 15600) ending at seq 18 (22800) -> 19200.
+    assert entries[0]["reveal_sample"] == 2700
+    assert entries[1]["reveal_sample"] == 19200
+    assert entries[0]["reveal_sample"] > 0
+    assert entries[1]["reveal_sample"] > 13 * 1200
     # Transcript deltas were forwarded to the client as fragments.
     entries_ws = [m for m in ws.sent if m.get("type") == "transcript.entry"]
     assert any("study photosynthesis" in str(m.get("entry", {}).get("text") or "") for m in entries_ws)

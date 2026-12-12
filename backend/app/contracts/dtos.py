@@ -16,7 +16,9 @@ from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_valida
 #: Pragmatic RFC 5321-ish check; ``email-validator`` is not a declared
 #: dependency of this project so we validate locally.
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
-_IMAGE_DATA_URL_RE = re.compile(r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$")
+_IMAGE_DATA_URL_RE = re.compile(
+    r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE
+)
 _MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
 
 

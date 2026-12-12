@@ -26,6 +26,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Mapping
@@ -68,6 +69,11 @@ MAX_TRANSCRIPT_CHARS = 3000
 MODEL_TIMEOUT_SECONDS = 90.0
 #: Validation-failure retries per intent (bounded: never loops on bad output).
 MAX_VALIDATION_RETRIES = 1
+# SVG illustrations stay on a perceived-latency path: a successful response is
+# a single model call; a truncated/invalid SVG gets at most one bounded repair.
+SVG_VALIDATION_RETRIES = 1
+SVG_MODEL_TIMEOUT_SECONDS = 12.0
+SVG_MAX_TOKENS = 1200
 
 # One complete illustration per request: the director produces the whole plan
 # in a single response. Generation runs in a background task owned by the realtime
@@ -569,19 +575,18 @@ async def call_board_director(context: IntentContext) -> dict[str, Any]:
 
 _SVG_SYSTEM_PROMPT = (
     "You are the Illustration Artist for a live tutoring blackboard. "
-    "You create ONE complete, highly detailed, scientifically accurate SVG "
-    "illustration for the exact teaching brief. There are no templates and no "
-    "generic box-and-arrow chains: invent the real structures, proportions, "
-    "perspective and relationships described in the brief. Make it feel like a "
-    "realistic educational plate: organic curves, cross-section detail, "
-    "shading, texture hints and accurate anatomy where relevant.\n"
+    "You create ONE compact, scientifically accurate SVG illustration for the "
+    "exact teaching brief: a clean educational diagram with real structures, "
+    "proportions and relationships, not a generic box-and-arrow chain. Favour "
+    "simple primitives over long hand-drawn paths so the response arrives "
+    "fast; accuracy and readable labels matter more than decoration.\n"
     "Output ONLY ONE complete SVG document and NOTHING else: no markdown "
     "fences, no commentary, no JSON wrapper, no extra keys. The response must "
     "begin with <svg and end with </svg>. Do not write board text, keywords "
     "or explanations: the realtime teacher writes key terms itself while "
     "speaking.\n"
     "SVG rules: the document must begin with <svg and end with </svg>; use "
-    "xmlns=\"http://www.w3.org/2000/svg\" and viewBox=\"0 0 800 500\"; all "
+    "xmlns=\"http://www.w3.org/2000/svg\" and viewBox=\"0 0 480 300\"; all "
     "attributes use double quotes; escape bare ampersands as &amp;. Allowed "
     "elements only: g, rect, circle, ellipse, line, polyline, polygon, path, "
     "text, tspan, defs, marker, linearGradient, radialGradient, stop, title, desc. "
@@ -598,8 +603,9 @@ _SVG_SYSTEM_PROMPT = (
     "margin or badge beside the feature it names, never on top of another "
     "label or dense strokes. Use leader lines from label to feature when the "
     "feature is crowded. Reserve generous spacing: do not overlap labels, "
-    "shapes or equations. Keep the illustration compact enough to avoid output "
-    "truncation while staying detailed and readable on a phone.\n"
+    "shapes or equations. Use at most 12 primitive elements and no gradients "
+    "(arrowhead markers are fine). Keep the whole SVG under 1100 characters "
+    "so it reaches the student within seconds.\n"
     "If you are given validation_feedback, it means your previous SVG was "
     "rejected. Correct exactly those errors and return a new, complete, valid "
     "SVG document; do not explain the correction. Return only the SVG tags."
@@ -629,7 +635,7 @@ async def call_svg_director(
             "x": region_rect[0], "y": region_rect[1],
             "w": region_rect[2], "h": region_rect[3],
         },
-        "canvas": {"viewBox": "0 0 800 500"},
+        "canvas": {"viewBox": "0 0 480 300"},
     }
     if feedback:
         user_payload["validation_feedback"] = feedback[:800]
@@ -640,38 +646,75 @@ async def call_svg_director(
     body = {
         "model": settings.board_director_model,
         "temperature": 0.15,
-        "max_tokens": 4096,
+        # A compact, bounded SVG keeps the perceived wait short; the model is
+        # told to stay small by the system prompt and cannot exceed this cap.
+        "max_tokens": SVG_MAX_TOKENS,
+        # qwen3.7-flash reasons by default on this endpoint, adding seconds of
+        # latency before the first SVG byte. Drawing is a template-filling task.
+        "enable_thinking": False,
+        # Stream deltas so time-to-first-byte is logged and the response is
+        # assembled without waiting for the whole HTTP body.
+        "stream": True,
         "messages": [
             {"role": "system", "content": _SVG_SYSTEM_PROMPT},
             {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
         ],
     }
-    timeout = min(float(settings.board_director_timeout_seconds), MODEL_TIMEOUT_SECONDS)
+    timeout = min(float(settings.board_director_timeout_seconds), SVG_MODEL_TIMEOUT_SECONDS)
     url = settings.board_director_base_url.rstrip("/") + "/chat/completions"
     t0 = time.perf_counter()
     logger.info(
         "illustration.model.request.start model=%s timeout_s=%.1f brief_chars=%d feedback=%s",
         settings.board_director_model, timeout, len(brief or ""), bool(feedback),
     )
+    content = ""
+    first_byte_ms = 0.0
     try:
         async with httpx.AsyncClient(timeout=timeout) as client:
-            response = await client.post(
+            async with client.stream(
+                "POST",
                 url,
                 headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
                 json=body,
-            )
+            ) as response:
+                if response.status_code == 429:
+                    raise IntentHandlingError("Illustration model is rate limited", code="qwen_rate_limited", retryable=True)
+                if response.status_code >= 500:
+                    raise IntentHandlingError(
+                        f"Illustration model returned HTTP {response.status_code}",
+                        code="qwen_unavailable", retryable=True,
+                    )
+                response.raise_for_status()
+                async for line in response.aiter_lines():
+                    line = line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(payload)
+                    except (ValueError, TypeError):
+                        continue
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    piece = (choices[0].get("delta") or {}).get("content") or ""
+                    if not piece:
+                        continue
+                    if not first_byte_ms:
+                        first_byte_ms = (time.perf_counter() - t0) * 1000
+                    content += piece
         dt_ms = (time.perf_counter() - t0) * 1000
-        logger.info("illustration.model.http.done status=%s ms=%.1f", response.status_code, dt_ms)
-        if response.status_code == 429:
-            raise IntentHandlingError("Illustration model is rate limited", code="qwen_rate_limited", retryable=True)
-        if response.status_code >= 500:
+        logger.info(
+            "illustration.model.http.done status=%s ms=%.1f ttfb_ms=%.1f",
+            response.status_code, dt_ms, first_byte_ms,
+        )
+        if not content.strip():
             raise IntentHandlingError(
-                f"Illustration model returned HTTP {response.status_code}",
+                "Illustration model returned an empty response",
                 code="qwen_unavailable", retryable=True,
             )
-        response.raise_for_status()
-        data = response.json()
-        content = data["choices"][0]["message"]["content"]
     except IntentHandlingError:
         raise
     except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError) as exc:
@@ -1411,7 +1454,49 @@ class BoardIntentHandler:
                     preferred=preferred_region,
                 )
             except layout.LayoutNoSpaceError as exc:
-                raise IntentHandlingError(str(exc), code=exc.code, retryable=True) from None
+                # Automatic fresh page, same protocol as write_on_board:
+                # only burn a page transition if the reserved visual region
+                # fits an empty page. Previous pages stay in history.
+                active_page = int(document.get("active_page") or 0)
+                try:
+                    layout.BlackboardLayoutManager(
+                        {"elements": [], "active_page": active_page + 1}
+                    ).find_region_for_visual(
+                        width=RESERVED_DRAWING_WIDTH,
+                        height=RESERVED_DRAWING_HEIGHT,
+                        preferred=preferred_region,
+                    )
+                except layout.LayoutNoSpaceError:
+                    raise IntentHandlingError(str(exc), code=exc.code, retryable=True) from None
+                from app.board.service import EVENT_CLEAR
+                from app.db.constants import BoardEventSource
+
+                await self._board.append_event(
+                    db,
+                    lesson_id,
+                    EVENT_CLEAR,
+                    {
+                        "scope": "all",
+                        "page_transition": True,
+                        "from_page": active_page,
+                        "to_page": active_page + 1,
+                        "page_id": f"page_{active_page + 1}",
+                        "transition_id": "page_" + uuid.uuid4().hex[:24],
+                        "reason": "visual_full",
+                    },
+                    source=BoardEventSource.SYSTEM,
+                    animate=False,
+                )
+                document = await self._board.reconstruct_document(db, lesson_id)
+                manager = layout.BlackboardLayoutManager(document)
+                try:
+                    _, region_rect = manager.find_region_for_visual(
+                        width=RESERVED_DRAWING_WIDTH,
+                        height=RESERVED_DRAWING_HEIGHT,
+                        preferred=preferred_region,
+                    )
+                except layout.LayoutNoSpaceError as exc2:
+                    raise IntentHandlingError(str(exc2), code=exc2.code, retryable=True) from None
             region = (region_rect.x, region_rect.y, region_rect.w, region_rect.h)
 
         result = await self.emit_complete_plan(
@@ -1627,7 +1712,8 @@ class BoardIntentHandler:
         model_ms = 0.0
         sanitize_ms = 0.0
         attempts = 0
-        for attempt in range(MAX_VALIDATION_RETRIES + 1):
+        # One call on the happy path; a single repair only if SVG sanitization fails.
+        for attempt in range(SVG_VALIDATION_RETRIES + 1):
             attempts = attempt + 1
             try:
                 t_model = time.perf_counter()
