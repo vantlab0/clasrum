@@ -26,7 +26,7 @@ INPUT_RATE = get_settings().qwen_input_sample_rate
 OUTPUT_RATE = get_settings().qwen_output_sample_rate
 
 # Turn detection is configured by ``qwen_turn_detection`` (default
-# ``semantic_vad``): the provider detects speech end and commits the student
+# ``semantic_vad_ec``): the provider detects speech end and commits the student
 # turn itself. "manual" sends turn_detection as null (push-to-talk: the hub
 # commits audio + creates the response explicitly) and remains the fallback.
 # Microphone access itself is always gated in the hub (mic.unlock / barge-in),
@@ -34,9 +34,28 @@ OUTPUT_RATE = get_settings().qwen_output_sample_rate
 MANUAL_TURN_DETECTION_VALUES = frozenset(
     {"", "off", "none", "null", "disabled", "manual", "push_to_talk", "push-to-talk"}
 )
+# Documented ``session.turn_detection.type`` values for Qwen3.8-Omni-Realtime
+# (Alibaba Cloud Model Studio client-events reference, 2026-11-19):
+# ``server_vad``, ``semantic_vad`` and ``semantic_vad_ec`` (Qwen3.8 series,
+# most readily detects user speech to interrupt a model response). Other
+# providers' types (e.g. LiveKit smart_turn) are NOT supported by Qwen and
+# must fail closed to manual mode in build_turn_detection below.
 VAD_TURN_DETECTION_VALUES = frozenset(
-    {"semantic_vad", "semantic_vad_ec", "smart_turn", "smart_turn_v2"}
+    {"semantic_vad", "semantic_vad_ec", "server_vad"}
 )
+# Documented ranges for the only tunable fields Alibaba publishes for
+# turn_detection: threshold in [-1.0, 1.0] (default 0.5) and
+# silence_duration_ms in [200, 6000] (default 800). ``prefix_padding_ms``,
+# ``interrupt_response`` and ``create_response`` appear in server echoes as
+# provider defaults but are not documented client inputs, so we never send
+# them (inventing client parameters risks session.update rejections).
+TURN_DETECTION_THRESHOLD_RANGE = (-1.0, 1.0)
+SILENCE_DURATION_MS_RANGE = (200, 6000)
+
+
+def _clamp_silence_duration_ms(silence_ms: int) -> int:
+    low, high = SILENCE_DURATION_MS_RANGE
+    return max(low, min(high, int(silence_ms)))
 
 
 def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | None:
@@ -48,37 +67,77 @@ def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | N
     value = str(configured or "").strip().lower()
     if value in MANUAL_TURN_DETECTION_VALUES:
         return None
+    silence = _clamp_silence_duration_ms(silence_ms)
     if value.startswith("server_vad"):
         return {
-            "type": value,
+            "type": "server_vad",
             "threshold": 0.5,
-            "silence_duration_ms": int(silence_ms),
+            "silence_duration_ms": silence,
         }
     if value == "semantic_vad":
-        # Verified against Alibaba Cloud Model Studio Qwen-Omni-Realtime docs:
-        # semantic_vad is supported (recommended for qwen3.8-omni-flash-realtime)
-        # and accepts threshold/prefix_padding_ms/silence_duration_ms.
+        # Verified against Alibaba Cloud Model Studio Qwen-Omni-Realtime docs
+        # (client events, updated 2026-11-19): semantic_vad is supported for
+        # qwen3.8-omni-flash-realtime with threshold/silence_duration_ms.
         return {
             "type": "semantic_vad",
             "threshold": 0.1,
-            "prefix_padding_ms": 500,
-            "silence_duration_ms": int(silence_ms) if int(silence_ms) > 500 else 900,
+            "silence_duration_ms": silence,
         }
     if value == "semantic_vad_ec":
-        # Same documented tuning fields as semantic_vad. The provider default
-        # threshold (0.5) missed quiet student speech in production logs
-        # ("no accepted speech"); lower is more sensitive. Keep the provider's
-        # echoed prefix/silence values (300ms / 800ms) as the floor.
+        # semantic_vad_ec (Qwen3.8 series): detects user speech more readily
+        # to interrupt the model response than semantic_vad while still
+        # filtering meaningless sounds such as background noise. The provider
+        # default threshold (0.5) missed quiet student speech in production
+        # logs ("no accepted speech"); lower is more sensitive, and -0.5 sits
+        # well inside the documented [-1.0, 1.0] range. silence_duration_ms
+        # is clamped to the documented [200, 6000] range so a misconfigured
+        # env value can neither endpoint on every natural pause nor stall
+        # turn-taking for seconds.
         return {
             "type": "semantic_vad_ec",
             "threshold": -0.5,
-            "prefix_padding_ms": 300,
-            "silence_duration_ms": int(silence_ms) if int(silence_ms) > 600 else 600,
+            "silence_duration_ms": silence,
         }
-    if value in VAD_TURN_DETECTION_VALUES:
-        return {"type": value}
-    # Unknown values must fail closed: do not silently enable semantic VAD.
+    # Unknown/unsupported values must fail closed: do not silently enable
+    # provider VAD with a type Qwen does not document.
     return None
+
+
+def echoed_turn_detection_type(echoed: Any) -> str | None:
+    """Extract the negotiated turn-detection type from a session echo.
+
+    ``session.updated`` echoes the complete negotiated ``turn_detection``
+    object (or null when VAD is disabled). Returns the type string, or None
+    when the echo carries no turn detection.
+    """
+    if isinstance(echoed, dict):
+        value = echoed.get("type")
+        return str(value) if value else None
+    if isinstance(echoed, str) and echoed:
+        return echoed
+    return None
+
+
+def validate_negotiated_turn_detection(
+    requested: dict[str, Any] | None, echoed: Any
+) -> str | None:
+    """Verify Qwen accepted the requested turn detection in session.updated.
+
+    Returns the negotiated type (None for manual). Raises ``ValueError`` when
+    the echoed type differs from what we sent, so callers fail the handshake
+    instead of assuming the configuration was accepted (e.g. the provider
+    silently downgrading ``semantic_vad_ec`` on a model that lacks it).
+    Threshold/silence drift is the caller's concern to log: the provider may
+    legitimately clamp to its documented ranges.
+    """
+    requested_type = requested.get("type") if isinstance(requested, dict) else None
+    negotiated_type = echoed_turn_detection_type(echoed)
+    if requested_type != negotiated_type:
+        raise ValueError(
+            "Qwen negotiated turn_detection mismatch: "
+            f"requested={requested_type!r} echoed={negotiated_type!r} ({echoed!r})"
+        )
+    return negotiated_type
 
 
 # ---------------------------------------------------------------------------
@@ -94,6 +153,11 @@ class QwenRealtimeSession:
         self._ws: websockets.ClientConnection | None = None
         self._queue: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self._reader_task: asyncio.Task[None] | None = None
+        # Turn-detection type Qwen actually negotiated in session.updated
+        # (None = manual/unknown until connect() validates the echo). The hub
+        # reads this instead of trusting the configured value.
+        self.negotiated_turn_detection: str | None = None
+        self.negotiated_session_turn_detection: Any = None
 
     async def connect(self, instructions: str, tools: list[dict[str, Any]]) -> None:
         settings = get_settings()
@@ -153,16 +217,43 @@ class QwenRealtimeSession:
                     raise ConnectionError("Qwen WebSocket closed before session.updated")
                 etype = event.get("type")
                 if etype == "session.updated":
-                    # Verify the actually-negotiated configuration: log what
-                    # we sent and what Qwen echoed back in session.updated.
+                    # Validate the actually-negotiated configuration instead
+                    # of assuming our session.update was accepted: Qwen may
+                    # silently downgrade/replace a type the connected model
+                    # does not support (semantic_vad_ec is Qwen3.8-only).
                     echoed_session = event.get("session") if isinstance(event.get("session"), dict) else {}
                     echoed_td = echoed_session.get("turn_detection") if isinstance(echoed_session, dict) else None
+                    try:
+                        negotiated = validate_negotiated_turn_detection(
+                            turn_detection, echoed_td
+                        )
+                    except ValueError as exc:
+                        logger.error(
+                            "turn detection NOT accepted as configured: %s "
+                            "configured=%s wire=%s echoed=%s model=%s",
+                            exc, configured, turn_detection, echoed_td, MODEL,
+                        )
+                        raise ConnectionError(str(exc)) from exc
+                    self.negotiated_turn_detection = negotiated
+                    self.negotiated_session_turn_detection = echoed_td
+                    if isinstance(echoed_td, dict) and isinstance(turn_detection, dict):
+                        if (
+                            echoed_td.get("threshold") != turn_detection.get("threshold")
+                            or echoed_td.get("silence_duration_ms")
+                            != turn_detection.get("silence_duration_ms")
+                        ):
+                            logger.warning(
+                                "turn detection tuning adjusted by Qwen "
+                                "configured=%s wire=%s echoed=%s",
+                                configured, turn_detection, echoed_td,
+                            )
                     logger.warning(
                         "turn detection acknowledged by Qwen (session.updated); "
-                        "configured=%s wire=%s echoed=%s model=%s voice=%s",
+                        "configured=%s wire=%s echoed=%s negotiated=%s model=%s voice=%s",
                         configured,
                         turn_detection,
                         echoed_td,
+                        negotiated,
                         MODEL,
                         VOICE,
                     )
@@ -337,4 +428,9 @@ def _scrub_for_log(value: Any, _depth: int = 0) -> Any:
 _AUDIO_BLOB_KEYS = frozenset({"audio", "audio_delta", "pcm", "audio_b64", "payload_b64"})
 
 
-__all__ = ["QwenRealtimeSession"]
+__all__ = [
+    "QwenRealtimeSession",
+    "build_turn_detection",
+    "echoed_turn_detection_type",
+    "validate_negotiated_turn_detection",
+]

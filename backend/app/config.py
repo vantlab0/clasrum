@@ -54,13 +54,22 @@ class Settings(BaseSettings):
     qwen_voice: str = "Katerina"
     qwen_input_sample_rate: int = 16000
     qwen_output_sample_rate: int = 24000
-    # Semantic VAD is the default turn detection: Qwen detects natural
-    # student speech end and commits/responds itself. The hub still owns the
-    # microphone gate (mic.unlock / push-to-talk) and manual commit on
-    # release, so push-to-talk remains the reliable fallback; set this to
-    # "manual" to return to pure manual turn detection (turn_detection null).
-    qwen_turn_detection: str = "semantic_vad"
-    qwen_vad_silence_ms: int = 900  # silence before semantic VAD ends a turn
+    # Semantic VAD EC is the default turn detection (Alibaba documents
+    # semantic_vad_ec for the Qwen3.8-Omni-Flash-Realtime series: it detects
+    # user speech more readily to interrupt the model than semantic_vad
+    # while still filtering meaningless sounds): Qwen detects natural
+    # student speech end and commits/responds itself, so a student can
+    # barge in at any moment hands-free. The hub still owns the microphone
+    # gate (mic.unlock / barge-in) and manual commit on release, so
+    # push-to-talk remains the reliable fallback; set this to "manual" to
+    # return to pure manual turn detection (turn_detection null). Keep this
+    # default in sync with .env.example and the deploy templates.
+    qwen_turn_detection: str = "semantic_vad_ec"
+    # Silence before semantic VAD ends a turn. Alibaba documents
+    # silence_duration_ms in [200, 6000] (default 800); 900ms preserves
+    # natural mid-sentence pauses while keeping turn-taking responsive.
+    # The adapter clamps the rendered value to the documented range.
+    qwen_vad_silence_ms: int = 900
     # Backend-side timeout wrapping the full Qwen connect + session readiness.
     qwen_connect_timeout_seconds: float = 25.0
     # Qwen adapter handshake/session.updated readiness timeout.

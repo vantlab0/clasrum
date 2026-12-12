@@ -334,16 +334,17 @@ Server→client (JSON text frames unless noted):
 
 | type | payload |
 |---|---|
-| `session.ready` | `{lesson_id, student_id, lease_id, board: BoardSnapshotEnvelope, transcript_cursor, lesson: LessonDetail, audio: {input_sample_rate:16000, output_sample_rate:24000, format:"pcm16", channels:1, turn_detection:"semantic_vad", mic_locked:true}}` |
+| `session.ready` | `{lesson_id, student_id, lease_id, board: BoardSnapshotEnvelope, transcript_cursor, lesson: LessonDetail, audio: {input_sample_rate:16000, output_sample_rate:24000, format:"pcm16", channels:1, turn_detection:"semantic_vad_ec", mic_locked:true}}` (turn_detection is the type Qwen actually negotiated in `session.updated`) |
 | `board.event` | `{event: BoardEvent}` |
 | `board.events` | `{events: [BoardEvent], from_sequence, to_sequence}` (replay/backfill) |
 | `board.snapshot` | `{board: BoardSnapshotEnvelope}` (periodic compaction / on request) |
 | `board.sync` | `{response_id, total_words, total_samples, events:[{event_id, sequence, anchor_phrase, anchor_word_index, reveal_sample, synchronization_mode}]}` speech-sync manifest sent just before a response's gated audio is released (and singly for late completions) |
 | `audio.delta` | `{data: "<base64 pcm16>", sample_rate: 24000, sequence}` tutor speech chunk |
 | `audio.done` | `{response_id}` end of a tutor utterance |
-| `audio.truncated` | `{response_id, played_ms}` echo of interruption truncation |
+| `audio.truncated` | `{response_id, reason}` interruption truncation: flush playback for this response |
+| `user.speech_started` | `{source:"qwen", response_id, interrupt:bool, item_id}` provider VAD heard the student; `interrupt:true` means a tutor response was just cancelled server-side and the client must flush tutor playback immediately (mic capture stays running) |
 | `teacher.state` | `{speaking: bool, listening: bool, thinking: bool}` |
-| `mic.unlock` | `{lesson_id, request_id, reason, requires_answer: true, turn_detection:"semantic_vad"}` — only after `wait_for_student` |
+| `mic.unlock` | `{lesson_id, request_id, reason, requires_answer: true, turn_detection:"semantic_vad_ec"}` — only after `wait_for_student` |
 | `mic.lock` | `{lesson_id, request_id, reason}` — answer turn ended or was cancelled |
 | `transcript.entry` | `{entry: TranscriptEntry}` |
 | `lesson.state` | `{lesson: LessonDetail}` |
@@ -384,7 +385,7 @@ optional learning-context description; none of these create a text turn.
   {"type":"session.update","session":{
     "instructions":"...", "modalities":["audio","text"], "voice":"Cherry",
     "input_audio_format":"pcm", "output_audio_format":"pcm",
-    "turn_detection":{"type":"semantic_vad","threshold":0.1,"prefix_padding_ms":500,"silence_duration_ms":900},
+    "turn_detection":{"type":"semantic_vad_ec","threshold":-0.5,"silence_duration_ms":900},
     "input_audio_transcription":{"model":"qwen3-asr-flash-realtime"},
     "tools":[...]}}
   ```
@@ -398,31 +399,52 @@ optional learning-context description; none of these create a text turn.
   `conversation.item.input_audio_transcription.completed`,
   `response.output_item.added` (function_call name), 
   `response.function_call_arguments.delta/done`, `error`.
-* Semantic VAD is the default (`qwen_turn_detection=semantic_vad`,
-  `silence_duration_ms=900`): the provider detects speech end
-  (`input_audio_buffer.speech_started/stopped`), commits the student buffer,
-  and auto-creates the reply. The hub consumes a provider-created reply for an
-  open student turn exactly once (late commit acks/audio.stop are no-ops) and
-  closes capture on `speech_stopped` via `mic.lock`. Microphone audio is still
-  forwarded only while a student turn is open (answer window or barge-in) and
-  never while the tutor is responding, so provider VAD can only be triggered
-  by the student. Push-to-talk is the retained fallback: releasing before
-  `speech_stopped` sends `audio.stop`, and the hub commits
-  (`input_audio_buffer.commit` → committed ack → one prompted response).
-  Setting `qwen_turn_detection=manual` sends `turn_detection:null` (pure
+* Semantic VAD EC is the default (`qwen_turn_detection=semantic_vad_ec`,
+  `silence_duration_ms=900`, clamped to Alibaba's documented [200, 6000];
+  `threshold` -0.5 within the documented [-1.0, 1.0]). Only documented
+  client fields (`type`/`threshold`/`silence_duration_ms`) are sent, and
+  the adapter validates the negotiated type echoed in `session.updated`
+  (handshake fails on mismatch instead of assuming acceptance). The
+  provider detects speech start/end (`input_audio_buffer.speech_started/
+  stopped`, both carrying the student-turn `item_id`), commits the student
+  buffer, and auto-creates the reply. `speech_started` during a tutor
+  response is the barge-in: the hub immediately sends `response.cancel`,
+  discards that response's gated audio/board sync, preserves the student's
+  in-flight input buffer and turn correlation, blocks automatic teaching
+  resume while the student speaks, and notifies the client
+  (`user.speech_started` with `interrupt:true`, plus `audio.truncated`)
+  to flush playback. The hub consumes a provider-created reply for the
+  committed-but-awaiting-response turn exactly once (late/duplicate commit
+  acks and audio.stop are no-ops) and closes capture on `speech_stopped`
+  via `mic.lock` (the client immediately reopens passive listening in VAD
+  mode, keeping the recorder continuous). Microphone audio is forwarded
+  only while a student turn is open (answer window or hands-free listening),
+  including during tutor playback in VAD mode so the provider can hear
+  interruptions; browser AEC + the provider's semantic filtering handle
+  tutor bleed, and manual mode retains the hard tutor-active block.
+  Push-to-talk is the retained fallback: releasing before `speech_stopped`
+  sends `audio.stop`, and a bounded watchdog commits
+  (`input_audio_buffer.commit` → committed ack → one prompted response)
+  only if the provider never auto-commits. Setting
+  `qwen_turn_detection=manual` sends `turn_detection:null` (pure
   manual/push-to-talk) and disables all provider-VAD consumption.
-* Barge-in is available at any time, not only inside an answer window: the
-  client checks mic permission, stops local playback, sends
+* Barge-in is available at any time, not only inside an answer window, and
+  needs no button press in VAD mode: continuous hands-free capture lets the
+  provider VAD interrupt the tutor (see above). The button path remains as
+  fallback: the client checks mic permission, stops local playback, sends
   `session.interrupt`, then captures with `audio.start` reason `barge_in`
-  (echo-gated during a short decay; the recorder starts immediately). Release
-  submits the turn; an empty/cancelled barge-in resumes teaching.
+  (echo-gated during a short decay; the recorder starts immediately). A
+  press during an already-capturing hands-free turn continues the same
+  utterance (no buffer clear, no new turn id). Release submits the turn;
+  an empty/cancelled barge-in resumes teaching.
 * Teaching continues automatically across multiple responses: tool results
   continue per completed response, and plain speech auto-continues are bounded
   by `MAX_AUTO_CONTINUES_PER_TURN=8` per student turn (counted separately from
   tool continuations), with a bounded empty-response recovery. Only
   `wait_for_student` pauses the tutor, and it is the sole trigger for
   `mic.unlock`; local silence detection in the client is the fallback turn-end
-  signal, and `user.speech_started` is telemetry only.
+  signal, and `user.speech_started` with `interrupt:true` flushes tutor
+  playback immediately without touching the running microphone capture.
 * **No `conversation.item.truncate` support** on this API. Barge-in is handled
   by `response.cancel` plus a client-side playback flush; `audio.truncated` is a
   backend→client instruction with the client-measured `played_ms`, not a Qwen

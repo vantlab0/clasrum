@@ -15,9 +15,25 @@ void main() {
           RealtimeMessageType.sessionReady);
     });
 
-    test('recognizes user.speech_started as legacy telemetry', () {
+    test('recognizes user.speech_started as the barge-in signal', () {
       expect(RealtimeClient.parseType('user.speech_started'),
           RealtimeMessageType.userSpeechStarted);
+    });
+
+    test('speech_started interruption payload exposes response + item ids', () {
+      final message = RealtimeMessage(
+        type: RealtimeMessageType.userSpeechStarted,
+        payload: <String, dynamic>{
+          'type': 'user.speech_started',
+          'source': 'qwen',
+          'response_id': 'r_tutor',
+          'interrupt': true,
+          'item_id': 'item_student_1',
+        },
+      );
+      expect(message.responseId, 'r_tutor');
+      expect(message.payload['interrupt'], isTrue);
+      expect(message.payload['item_id'], 'item_student_1');
     });
 
     test('recognizes manual-mode microphone gate messages', () {

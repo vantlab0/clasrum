@@ -821,10 +821,33 @@ class _LiveScreenState extends State<LiveScreen>
         ));
         break;
       case RealtimeMessageType.userSpeechStarted:
-        // Server speech-started events are telemetry ONLY. They must never
-        // interrupt tutor playback, trigger a student response, or set speech
-        // state: local genuine-speech detection + manual turn workflow own
-        // that, and the mic cannot transmit while the tutor is speaking.
+        // Provider semantic VAD heard the student. When the backend flags
+        // this as an interruption (a tutor response was active), flush
+        // tutor playback IMMEDIATELY and drop every queued/pending chunk
+        // and board reveal for the interrupted speech: the student is
+        // speaking NOW over the tail, and the tail must never resume after
+        // their utterance. The microphone stream is deliberately NOT
+        // touched (no stop/restart, no barge-in audio.start): capture
+        // stays continuous and the frames already flowing to Qwen are the
+        // student's utterance. Repeated events are idempotent --
+        // interrupt() re-marks the same response stale and keepNewer:false
+        // only discards pre-interruption audio.
+        final interruptedId = _responseIdFromPayload(message.payload);
+        final isInterrupt = message.payload['interrupt'] == true;
+        debugPrint(
+          '[LiveScreen] user.speech_started interrupt=$isInterrupt '
+          'response=$interruptedId item=${message.payload['item_id']}',
+        );
+        if (isInterrupt) {
+          for (final snap in _audioPlayback.snapshotsForQueuedResponses()) {
+            _boardSync.cancelResponse(snap.responseId);
+          }
+          _boardSync.cancelResponse(interruptedId);
+          unawaited(_audioPlayback.interrupt(
+            interruptedResponseId: interruptedId,
+            keepNewer: false,
+          ));
+        }
         break;
       case RealtimeMessageType.drawingLifecycle:
         _applyDrawingLifecycle(message.payload);

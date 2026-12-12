@@ -493,9 +493,18 @@ async def test_qwen_session_update_configuration_remains_functional(monkeypatch:
     async def fake_connect(url: str, additional_headers: dict[str, str] | None = None, **_: Any) -> _FakeWebSocket:
         captured["url"] = url
         captured["headers"] = additional_headers
-        # Server acknowledges readiness.
+        # Server acknowledges readiness, echoing the negotiated session
+        # (session.updated carries the complete accepted configuration).
+        settings = get_settings()
         await ws._incoming.put(json.dumps({"type": "session.created"}))
-        await ws._incoming.put(json.dumps({"type": "session.updated"}))
+        await ws._incoming.put(json.dumps({
+            "type": "session.updated",
+            "session": {
+                "turn_detection": build_turn_detection(
+                    settings.qwen_turn_detection, settings.qwen_vad_silence_ms
+                )
+            },
+        }))
         return ws
 
     monkeypatch.setattr(qwen_adapter.websockets, "connect", fake_connect)
@@ -545,8 +554,7 @@ def test_turn_detection_configuration_remains_functional() -> None:
     assert build_turn_detection("semantic_vad", 500) == {
         "type": "semantic_vad",
         "threshold": 0.1,
-        "prefix_padding_ms": 500,
-        "silence_duration_ms": 900,
+        "silence_duration_ms": 500,
     }
 
 

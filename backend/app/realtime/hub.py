@@ -84,7 +84,11 @@ from app.realtime.board_sync import (
     derive_anchor_phrase,
     pcm16_samples_from_b64,
 )
-from app.realtime.qwen_adapter import build_turn_detection
+from app.realtime.qwen_adapter import (
+    build_turn_detection,
+    echoed_turn_detection_type,
+    validate_negotiated_turn_detection,
+)
 from app.realtime.transcript_triggers import TranscriptTriggerSystem
 
 logger = logging.getLogger(__name__)
@@ -208,7 +212,7 @@ MSG_TEACHER_STATE = "teacher.state"
 MSG_TRANSCRIPT_ENTRY = "transcript.entry"
 MSG_LESSON_STATE = "lesson.state"
 MSG_SESSION_INTERRUPTED = "session.interrupted"
-MSG_USER_SPEECH_STARTED = "user.speech_started"  # legacy VAD notification only
+MSG_USER_SPEECH_STARTED = "user.speech_started"  # provider VAD barge-in signal (interrupt + response_id + item_id)
 MSG_MIC_UNLOCK = "mic.unlock"  # tutor asked a direct question needing an answer
 MSG_MIC_LOCK = "mic.lock"  # answer turn finished/cancelled
 MSG_SESSION_ENDED = "session.ended"
@@ -355,6 +359,13 @@ class ResponseGate:
     pending_mic_unlock: dict[str, Any] | None = None
     calls: dict[str, ToolCallState] = field(default_factory=dict)
     late_calls: set[str] = field(default_factory=set)
+    # Incremental streaming after the manifest gate opens: once released,
+    # late/concurrent deltas are forwarded in sequence order (see
+    # _flush_audio_buffer/_handle_audio_delta) instead of being dropped,
+    # while _send_lock keeps the flush pump and streamed deltas from
+    # overtaking each other on the client socket.
+    streaming: bool = False
+    send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def has_pending_calls(self) -> bool:
         return any(not call.settled for call in self.calls.values())
@@ -451,6 +462,22 @@ class LessonSocket:
     vad_turn_id: str | None = None
     vad_turn_origin: str = ""
     vad_response_for_turn_id: str | None = None
+    # Provider item_id (from speech_started/speech_stopped/committed, per
+    # Alibaba server-events docs) for the turn in vad_turn_id. Correlates the
+    # provider's view of one student utterance across the whole VAD sequence.
+    vad_provider_item_id: str | None = None
+    # Turn whose provider commit ack arrived but whose auto-response has not
+    # been consumed yet ("committed-but-awaiting-response"). vad_turn_id is
+    # deliberately RETAINED alongside this until response.created consumes
+    # the turn, so a passive-listen reopen (which mints a NEW
+    # active_student_turn_id) can never steal the correlation.
+    vad_committed_turn_id: str | None = None
+    # Client request id of the vad_turn_id turn, kept so a watchdog can
+    # reopen the exact answer window it came from.
+    vad_turn_request_id: str = ""
+    # Negotiated provider turn-detection type string ("semantic_vad_ec",
+    # "manual", ...) once session.updated has validated it; None until known.
+    negotiated_turn_detection_type: str | None = None
     # Origin of the turn awaiting input_audio_buffer.committed. student_turn_origin
     # is cleared when the mic locks at audio.stop, so the pending commit must
     # remember whether a rejected/lost turn should reopen the answer window
@@ -992,10 +1019,31 @@ class LessonRealtimeHub:
 
             # Record the actually-negotiated turn detection for this socket so
             # VAD event handling follows the live Qwen session, not a guess.
-            socket.turn_detection_server_vad = build_turn_detection(
-                settings.qwen_turn_detection, settings.qwen_vad_silence_ms
-            ) is not None
-            socket.turn_detection_negotiated = socket.turn_detection_server_vad
+            # The adapter validates session.updated and records its echo;
+            # trust that over the configured value whenever it is present
+            # (fake/test transports without the attribute fall back to the
+            # configured payload, preserving existing test doubles).
+            negotiated_td = getattr(socket.qwen, "negotiated_turn_detection", None)
+            negotiated_session_td = getattr(
+                socket.qwen, "negotiated_session_turn_detection", None
+            )
+            if negotiated_session_td is not None or hasattr(
+                socket.qwen, "negotiated_turn_detection"
+            ):
+                socket.session_turn_detection = negotiated_session_td
+                socket.negotiated_turn_detection_type = negotiated_td
+                socket.turn_detection_negotiated = negotiated_td is not None
+                socket.turn_detection_server_vad = socket.turn_detection_negotiated
+            else:
+                socket.turn_detection_server_vad = build_turn_detection(
+                    settings.qwen_turn_detection, settings.qwen_vad_silence_ms
+                ) is not None
+                socket.turn_detection_negotiated = socket.turn_detection_server_vad
+                socket.negotiated_turn_detection_type = (
+                    str(settings.qwen_turn_detection)
+                    if socket.turn_detection_server_vad
+                    else "manual"
+                )
 
             # Send session.ready per §6.
             await socket.websocket.send_json(
@@ -1012,15 +1060,7 @@ class LessonRealtimeHub:
                         "output_sample_rate": settings.qwen_output_sample_rate,
                         "format": "pcm16",
                         "channels": 1,
-                        "turn_detection": (
-                            "manual"
-                            if build_turn_detection(
-                                settings.qwen_turn_detection,
-                                settings.qwen_vad_silence_ms,
-                            )
-                            is None
-                            else settings.qwen_turn_detection
-                        ),
+                        "turn_detection": self._configured_turn_detection_label(socket),
                         "mic_locked": True,
                     },
                 }
@@ -1256,7 +1296,7 @@ class LessonRealtimeHub:
                         "output_sample_rate": settings.qwen_output_sample_rate,
                         "format": "pcm16",
                         "channels": 1,
-                        "turn_detection": "server_vad",
+                        "turn_detection": self._configured_turn_detection_label(socket),
                         "mic_locked": False,
                     },
                 }
@@ -1844,7 +1884,20 @@ class LessonRealtimeHub:
                     socket.lesson_id, enabled, socket.session_update_error,
                 )
                 return False
-            socket.turn_detection_negotiated = turn_detection is not None
+            # Validate the echo instead of assuming acceptance: the mode we
+            # record must be the mode Qwen actually negotiated.
+            try:
+                negotiated_type = validate_negotiated_turn_detection(
+                    turn_detection, socket.session_turn_detection
+                )
+            except ValueError as exc:
+                logger.warning(
+                    "turn_detection update echo mismatch lesson=%s enabled=%s error=%s echoed=%s",
+                    socket.lesson_id, enabled, exc, socket.session_turn_detection,
+                )
+                return False
+            socket.negotiated_turn_detection_type = negotiated_type
+            socket.turn_detection_negotiated = negotiated_type is not None
             socket.turn_detection_server_vad = socket.turn_detection_negotiated
             return True
         except Exception:
@@ -2024,8 +2077,19 @@ class LessonRealtimeHub:
             )
 
     @staticmethod
-    def _configured_turn_detection_label() -> str:
-        """The turn-detection label reported to the client (never hard-coded)."""
+    def _configured_turn_detection_label(socket: LessonSocket | None = None) -> str:
+        """The turn-detection label reported to the client (never hard-coded).
+
+        Prefers the type Qwen actually negotiated in session.updated for
+        this socket; falls back to the configured value for sockets that
+        predate negotiation (tests).
+        """
+        if socket is not None and socket.negotiated_turn_detection_type:
+            return socket.negotiated_turn_detection_type
+        if socket is not None and socket.turn_detection_negotiated is not None:
+            # Negotiated flag known but no type recorded (legacy path).
+            if not socket.turn_detection_negotiated:
+                return "manual"
         settings = get_settings()
         if build_turn_detection(
             settings.qwen_turn_detection, settings.qwen_vad_silence_ms
@@ -2074,6 +2138,12 @@ class LessonRealtimeHub:
             await self._resume_teaching_after_barge_discard(socket)
             return
         # Answer turn: reopen the same question window for another attempt.
+        await self._reopen_answer_window(socket, request_id)
+
+    async def _reopen_answer_window(
+        self, socket: LessonSocket, request_id: str
+    ) -> None:
+        """Reopen an answer window (same request id) after a lost/rejected turn."""
         socket.mic_unlocked = True
         socket.mic_request_id = request_id or None
         socket.waiting_for_student = True
@@ -2087,7 +2157,7 @@ class LessonRealtimeHub:
                     "request_id": request_id,
                     "reason": "We didn't catch that — please try answering again.",
                     "requires_answer": True,
-                    "turn_detection": self._configured_turn_detection_label(),
+                    "turn_detection": self._configured_turn_detection_label(socket),
                 }
             )
         except Exception:  # pragma: no cover - transport teardown
@@ -2142,6 +2212,7 @@ class LessonRealtimeHub:
         if (
             socket.closed.is_set()
             or socket.vad_turn_id != turn_id
+            or socket.vad_committed_turn_id == turn_id
             or socket.waiting_for_student
             or socket.active_response_id is not None
             or socket.pending_commit_turn_id is not None
@@ -2217,6 +2288,81 @@ class LessonRealtimeHub:
             )
             return
         self._schedule_pending_commit_watchdog(socket, turn_id)
+
+    def _schedule_committed_turn_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        asyncio.create_task(
+            self._committed_turn_watchdog(socket, turn_id),
+            name=f"committed-turn-watchdog-{socket.lesson_id}-{turn_id}",
+        )
+
+    async def _committed_turn_watchdog(
+        self, socket: LessonSocket, turn_id: str
+    ) -> None:
+        """Recover a committed student turn whose auto-response never arrived.
+
+        The provider committed the student's audio (input_audio_buffer.
+        committed) and is expected to auto-create the reply, which
+        response.created consumes via vad_committed_turn_id. If that reply
+        never comes, neither the pending-commit watchdog (pending cleared
+        at the ack) nor the idle watchdog (a passive-listen turn is open)
+        can see the stall. Settle exactly once here: answer turns reopen
+        their question window; barge-in turns resume teaching with a
+        prompt that answers the (already-committed, in-context) student
+        utterance first. All guards re-check the turn id so a late
+        response.created always wins and no duplicate response is made.
+        """
+        try:
+            await asyncio.sleep(VAD_TURN_WATCHDOG_SECONDS)
+        except asyncio.CancelledError:
+            return
+        if (
+            socket.closed.is_set()
+            or socket.vad_committed_turn_id != turn_id
+            or socket.vad_response_for_turn_id == turn_id
+            or socket.active_response_id is not None
+            or socket.response_request_pending
+            or socket.response_create_in_flight
+            or socket.response_create_awaiting_created
+            or socket.qwen is None
+        ):
+            return
+        origin = socket.vad_turn_origin or socket.pending_commit_origin or "barge_in"
+        request_id = socket.vad_turn_request_id or socket.mic_request_id or ""
+        socket.vad_turn_id = None
+        socket.vad_turn_origin = ""
+        socket.vad_committed_turn_id = None
+        socket.vad_provider_item_id = None
+        socket.vad_turn_request_id = ""
+        logger.warning(
+            "committed turn watchdog: no auto-response lesson=%s turn=%s origin=%s; recovering",
+            socket.lesson_id, turn_id, origin,
+        )
+        if socket.lesson_finished:
+            return
+        if origin == "answer":
+            await self._reopen_answer_window(socket, request_id)
+            return
+        socket.waiting_for_student = False
+        if socket.audio_turn_active:
+            # The student is already speaking again: their next committed
+            # turn will produce a response with this utterance in context.
+            # Prompting now would talk over them.
+            logger.info(
+                "committed turn watchdog deferred lesson=%s turn=%s (student speaking again)",
+                socket.lesson_id, turn_id,
+            )
+            return
+        await self._prompt_text(
+            socket,
+            "System instruction: The student just spoke and their message "
+            "is already in the conversation, but no reply was generated. "
+            "Answer what they said directly first, then continue teaching "
+            "the lesson smoothly from where you left off. Do not restart "
+            "or repeat the whole explanation.",
+            reason=f"committed_turn_recovery:{turn_id}",
+        )
 
     async def _resume_teaching_after_watchdog_settle(
         self, socket: LessonSocket, *, reason: str
@@ -2746,6 +2892,19 @@ class LessonRealtimeHub:
             ):
                 logger.debug("ignored stale audio.start lesson=%s", lesson_id)
                 return
+            # Hands-free VAD turn already capturing (passive listen): a mic
+            # press now continues the SAME utterance. Clearing Qwen's input
+            # buffer, minting a new turn id, or dropping vad correlation
+            # here would discard the student's first words -- the exact
+            # failure speech_started barge-in exists to avoid.
+            already_capturing_vad_turn = (
+                not is_passive
+                and self._server_vad_enabled(socket)
+                and socket.audio_turn_active
+                and bool(socket.active_student_turn_id)
+                and socket.pending_commit_turn_id is None
+                and socket.vad_response_for_turn_id != socket.active_student_turn_id
+            )
             if (socket.tutor_response_active or socket.active_response_id) and not is_passive:
                 # Barge-in: cancel the tutor turn and accept the capture
                 # instead of silently ignoring audio.start — ignoring it
@@ -2764,14 +2923,19 @@ class LessonRealtimeHub:
                         await socket.qwen.cancel_response()
                 except Exception:  # pragma: no cover
                     logger.warning("barge-in cancel_response failed lesson=%s", lesson_id, exc_info=True)
-                await self._cancel_pending_work(socket, reason="audio_start_barge_in")
+                await self._cancel_pending_work(
+                    socket,
+                    reason="audio_start_barge_in",
+                    preserve_student_turn=already_capturing_vad_turn,
+                )
                 socket.active_response_id = None
                 socket.tutor_response_active = False
             # Discard any uncommitted Qwen input left by an aborted prior turn
             # before this capture appends (the client no longer sends a
             # separate discard audio.stop for this). Passive listening must
             # never clear: an in-flight VAD segment may be accumulating.
-            if not is_passive:
+            # Same preservation for a mic press during a capturing VAD turn.
+            if not is_passive and not already_capturing_vad_turn:
                 try:
                     if socket.qwen is not None:
                         clear_audio = getattr(socket.qwen, "clear_audio", None)
@@ -2794,18 +2958,27 @@ class LessonRealtimeHub:
             socket.student_turn_origin = (
                 "barge_in" if (is_barge_in or is_passive) else "answer"
             )
-            if not is_passive:
+            if not is_passive and not already_capturing_vad_turn:
                 # Passive reopen must preserve an in-flight VAD turn awaiting
                 # its auto-response; clearing it would lose commit tracking.
                 socket.vad_turn_id = None
                 socket.vad_turn_origin = ""
                 socket.vad_response_for_turn_id = None
+                socket.vad_provider_item_id = None
+                socket.vad_committed_turn_id = None
+                socket.vad_turn_request_id = ""
             socket.audio_turn_active = True
             if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
             socket.answer_wait_task = None
-            socket.student_turn_counter += 1
-            socket.active_student_turn_id = f"student_turn_{socket.student_turn_counter}"
-            socket.audio_appended_chunks = 0
+            if already_capturing_vad_turn:
+                logger.warning(
+                    "audio.start continues capturing VAD turn lesson=%s turn=%s preserved_chunks=%d",
+                    lesson_id, socket.active_student_turn_id, socket.audio_appended_chunks,
+                )
+            else:
+                socket.student_turn_counter += 1
+                socket.active_student_turn_id = f"student_turn_{socket.student_turn_counter}"
+                socket.audio_appended_chunks = 0
             logger.warning(
                 "student turn started (%s) lesson=%s turn=%s request=%s chunks=0",
                 socket.student_turn_origin, lesson_id, socket.active_student_turn_id, request_id,
@@ -2853,6 +3026,18 @@ class LessonRealtimeHub:
                     "duplicate audio.stop ignored lesson=%s turn=%s request=%s",
                     lesson_id, turn_id, request_id,
                 )
+                # Never leave stale VAD correlation behind: a consumed turn
+                # must not keep vad_response_for_turn_id/vad_turn pointing
+                # at it (later turns misread it as their own completion).
+                if socket.vad_response_for_turn_id == turn_id:
+                    socket.vad_response_for_turn_id = None
+                if socket.vad_turn_id == turn_id:
+                    socket.vad_turn_id = None
+                    socket.vad_turn_origin = ""
+                if socket.vad_committed_turn_id == turn_id:
+                    socket.vad_committed_turn_id = None
+                    socket.vad_provider_item_id = None
+                    socket.vad_turn_request_id = ""
                 return
             chunks = socket.audio_appended_chunks
             logger.warning(
@@ -3045,19 +3230,37 @@ class LessonRealtimeHub:
             "input_audio_buffer.committed received lesson=%s turn=%s pending=%s",
             lesson_id, turn_id, bool(turn_id),
         )
+        # Provider item_id carried by committed acks (Alibaba server-events
+        # docs): correlate it with the item_id seen at speech_started/
+        # speech_stopped when present; absence must never break correlation.
+        provider_item_id = event.get("item_id") if isinstance(event, dict) else None
         if not turn_id:
             # Provider auto-committed a VAD turn with no hub pending commit
-            # (continuous mode). Consume it so the VAD watchdog does not
-            # later manual-commit an already-committed (now empty) buffer.
+            # (continuous mode). Mark it committed-but-awaiting-response and
+            # RETAIN vad_turn_id: clearing it here let a passive-listen
+            # reopen (which mints a fresh active_student_turn_id) steal the
+            # correlation when response.created later fell back to the
+            # active turn. The VAD watchdog must not manual-commit an
+            # already-committed (now empty) buffer -- vad_committed_turn_id
+            # guards that -- and the committed-turn watchdog recovers if
+            # the auto-response never arrives.
             vad_turn = socket.vad_turn_id
             if vad_turn:
+                if vad_turn in socket.committed_turn_ids:
+                    logger.warning(
+                        "duplicate provider committed ack ignored lesson=%s turn=%s",
+                        lesson_id, vad_turn,
+                    )
+                    return
                 socket.committed_turn_ids.add(vad_turn)
-                socket.vad_turn_id = None
-                socket.vad_turn_origin = ""
+                socket.vad_committed_turn_id = vad_turn
+                if provider_item_id:
+                    socket.vad_provider_item_id = str(provider_item_id)
                 logger.warning(
-                    "provider VAD committed ack consumed lesson=%s turn=%s",
-                    lesson_id, vad_turn,
+                    "provider VAD committed ack consumed lesson=%s turn=%s item=%s; awaiting auto-response",
+                    lesson_id, vad_turn, provider_item_id,
                 )
+                self._schedule_committed_turn_watchdog(socket, vad_turn)
             else:
                 logger.warning("unmatched input_audio_buffer.committed ignored lesson=%s", lesson_id)
             return
@@ -3066,7 +3269,11 @@ class LessonRealtimeHub:
             return
         socket.committed_turn_ids.add(turn_id)
         if len(socket.committed_turn_ids) > 64:
-            socket.committed_turn_ids.clear()
+            # Evict half (never wipe dedupe memory wholesale: a late ack for
+            # the just-committed turn must still be recognised as duplicate).
+            for old_turn in list(socket.committed_turn_ids)[:32]:
+                if old_turn != turn_id:
+                    socket.committed_turn_ids.discard(old_turn)
         request_id = socket.pending_commit_request_id or ""
         origin = socket.pending_commit_origin or ""
         manual_commit = socket.pending_commit_manual
@@ -3076,14 +3283,20 @@ class LessonRealtimeHub:
         socket.pending_commit_manual = False
         if not manual_commit and self._server_vad_enabled(socket):
             # Provider auto-committed in VAD mode and will auto-create the
-            # reply. Record the turn so response.created consumes it exactly
-            # once; do not prompt for a second response.
+            # reply. Record the turn (committed-but-awaiting-response) so
+            # response.created consumes it exactly once; do not prompt for
+            # a second response.
             socket.vad_turn_id = turn_id
             socket.vad_turn_origin = origin
+            socket.vad_turn_request_id = request_id
+            socket.vad_committed_turn_id = turn_id
+            if provider_item_id:
+                socket.vad_provider_item_id = str(provider_item_id)
             logger.warning(
                 "provider VAD auto-committed lesson=%s turn=%s; awaiting auto-response",
                 lesson_id, turn_id,
             )
+            self._schedule_committed_turn_watchdog(socket, turn_id)
             return
         await self._prompt_text(
             socket,
@@ -3092,6 +3305,92 @@ class LessonRealtimeHub:
             "from where you left off. Do not wait for another question.",
             reason=f"student_answer_commit:{turn_id}:{request_id}",
         )
+
+    async def _interrupt_response_for_student_speech(
+        self, socket: LessonSocket, lesson_id: str
+    ) -> str | None:
+        """Barge-in: stop the tutor response the moment Qwen hears the student.
+
+        Alibaba's own realtime sample handles ``input_audio_buffer.
+        speech_started`` while responding by sending ``response.cancel``
+        immediately (not at speech_stopped/response.done). The incoming
+        student audio buffer is never cleared here: cancellation targets
+        only the tutor response, so the student's utterance keeps
+        accumulating in Qwen's input buffer for its normal commit.
+
+        Returns the interrupted response id (None when tutor was silent;
+        repeated speech_started events are then no-ops, because the first
+        one already cleared the active response). Only the response that
+        was active when speech started is cancelled/discarded: local
+        active-response state is cleared solely when it still ids that
+        response, so a newer response can never be cancelled by a stale
+        interruption.
+        """
+        target_response_id = socket.active_response_id
+        if not target_response_id and not (
+            socket.tutor_response_active
+            or socket.response_request_pending
+            or socket.response_create_in_flight
+            or socket.response_create_awaiting_created
+        ):
+            return None
+        # The student turn is now open: block every automatic teaching
+        # resume (finalize continuations, idle watchdog, tool continuation)
+        # until speech_stopped/their committed turn produces the reply.
+        # This mirrors a manual barge_in audio.start.
+        socket.waiting_for_student = True
+        socket.student_turn_origin = socket.student_turn_origin or "barge_in"
+        if socket.answer_wait_task is not None:
+            socket.answer_wait_task.cancel()
+            socket.answer_wait_task = None
+        logger.warning(
+            "student speech_started barge-in lesson=%s target_response=%s turn=%s",
+            lesson_id, target_response_id, socket.active_student_turn_id,
+        )
+        if socket.qwen is not None:
+            try:
+                await socket.qwen.cancel_response()
+            except Exception:  # pragma: no cover - transport best effort
+                logger.warning(
+                    "speech_started cancel_response failed lesson=%s", lesson_id, exc_info=True
+                )
+        # Discard the interrupted response's gated/played audio and abandon
+        # its tool/draw work, WITHOUT clearing the student turn correlation
+        # (vad/pending ids) or Qwen's input buffer (no clear_audio here).
+        await self._cancel_pending_work(
+            socket, reason="student_barge_in", preserve_student_turn=True
+        )
+        # Cancellation may have rolled back an unspoken wait_for_student
+        # question (clearing waiting_for_student); the student is speaking
+        # NOW, so re-assert the barrier until speech_stopped/their commit.
+        socket.waiting_for_student = True
+        if target_response_id and socket.active_response_id == target_response_id:
+            socket.active_response_id = None
+            socket.tutor_response_active = False
+        elif not target_response_id:
+            socket.tutor_response_active = False
+        gate = (
+            socket.response_gates.get(target_response_id)
+            if target_response_id
+            else None
+        )
+        if target_response_id and gate is not None and not gate.had_audio:
+            # _cancel_buffered_audio only truncates responses that produced
+            # audio; the client may still be playing/queueing an earlier
+            # response tail, so notify the interruption explicitly. The
+            # client treats speech_started as authoritative anyway; this
+            # keeps the truncated contract complete for every consumer.
+            try:
+                await socket.websocket.send_json(
+                    {
+                        MSG_TYPE: MSG_AUDIO_TRUNCATED,
+                        "response_id": target_response_id,
+                        "reason": "student_barge_in",
+                    }
+                )
+            except Exception:  # pragma: no cover - teardown
+                logger.debug("barge-in audio.truncated send failed lesson=%s", lesson_id, exc_info=True)
+        return target_response_id
 
     async def _qwen_loop(
         self,
@@ -3154,16 +3453,47 @@ class LessonRealtimeHub:
                 if etype == "input_audio_buffer.speech_started":
                     # Provider VAD heard the student (only forwarded student
                     # audio can trigger this -- tutor echo is gated before
-                    # append). Telemetry for the client; it must never unlock
-                    # the microphone, end a wait, or interrupt playback.
+                    # append). While the tutor is responding this IS the
+                    # interruption (Alibaba's realtime sample cancels the
+                    # response here): stop generation + buffered playback
+                    # NOW, never waiting for speech_stopped/response.done,
+                    # and tell the client to flush its playback queue.
+                    # The student buffer/turn correlation is preserved.
+                    provider_item_id = event.get("item_id")
                     logger.warning(
-                        "provider VAD speech_started lesson=%s turn=%s item=%s",
+                        "provider VAD speech_started lesson=%s turn=%s item=%s active_response=%s tutor_active=%s",
                         lesson_id,
                         socket.active_student_turn_id,
-                        event.get("item_id"),
+                        provider_item_id,
+                        socket.active_response_id,
+                        socket.tutor_response_active,
                     )
+                    if provider_item_id and (
+                        socket.audio_turn_active or socket.vad_turn_id
+                    ):
+                        socket.vad_provider_item_id = str(provider_item_id)
+                    interrupted_response_id: str | None = None
+                    if self._server_vad_enabled(socket) and (
+                        socket.active_response_id
+                        or socket.tutor_response_active
+                        or socket.response_request_pending
+                        or socket.response_create_in_flight
+                        or socket.response_create_awaiting_created
+                    ):
+                        interrupted_response_id = (
+                            await self._interrupt_response_for_student_speech(
+                                socket, lesson_id
+                            )
+                        )
                     await socket.websocket.send_json(
-                        {MSG_TYPE: MSG_USER_SPEECH_STARTED, "source": "qwen"}
+                        {
+                            MSG_TYPE: MSG_USER_SPEECH_STARTED,
+                            "source": "qwen",
+                            "response_id": interrupted_response_id
+                            or socket.active_response_id,
+                            "interrupt": interrupted_response_id is not None,
+                            "item_id": provider_item_id,
+                        }
                     )
                     continue
 
@@ -3188,9 +3518,18 @@ class LessonRealtimeHub:
                         if turn_id:
                             socket.vad_turn_id = turn_id
                             socket.vad_turn_origin = vad_origin
+                            socket.vad_turn_request_id = (
+                                socket.pending_commit_request_id
+                                or socket.mic_request_id
+                                or ""
+                            )
+                            stopped_item_id = event.get("item_id")
+                            if stopped_item_id:
+                                socket.vad_provider_item_id = str(stopped_item_id)
                         logger.info(
-                            "vad speech_stopped lesson=%s turn=%s pending=%s",
+                            "vad speech_stopped lesson=%s turn=%s pending=%s item=%s",
                             lesson_id, turn_id, bool(socket.pending_commit_turn_id),
+                            event.get("item_id"),
                         )
                         await self._lock_answer_mic(socket, reason="vad_speech_stopped")
                         socket.waiting_for_student = False
@@ -3205,6 +3544,9 @@ class LessonRealtimeHub:
                     echoed = event.get("session") if isinstance(event.get("session"), dict) else {}
                     socket.session_turn_detection = (
                         echoed.get("turn_detection") if isinstance(echoed, dict) else None
+                    )
+                    socket.negotiated_turn_detection_type = (
+                        echoed_turn_detection_type(socket.session_turn_detection)
                     )
                     socket.turn_detection_negotiated = socket.session_turn_detection is not None
                     socket.turn_detection_server_vad = socket.turn_detection_negotiated
@@ -3238,11 +3580,27 @@ class LessonRealtimeHub:
                     socket.active_response_id = response_id or socket.active_response_id
                     socket.current_tutor_transcript = ""
                     if not hub_requested and self._server_vad_enabled(socket):
-                        vad_turn_id = socket.vad_turn_id or (
-                            socket.pending_commit_turn_id
+                        # Correlation priority: committed-but-awaiting, then
+                        # VAD-ended, then hub pending commit. The active-turn
+                        # fallback is LAST and only for an uncommitted turn:
+                        # a passive-listen reopen mints a fresh
+                        # active_student_turn_id while the previous turn is
+                        # still awaiting this response, and consuming THAT
+                        # id would lose the new utterance (its later
+                        # speech_stopped/watchdog would see it committed).
+                        vad_turn_id = (
+                            socket.vad_committed_turn_id
+                            or socket.vad_turn_id
+                            or socket.pending_commit_turn_id
                             or (
                                 socket.active_student_turn_id
-                                if socket.audio_turn_active
+                                if (
+                                    socket.audio_turn_active
+                                    and socket.active_student_turn_id
+                                    not in socket.committed_turn_ids
+                                    and socket.active_student_turn_id
+                                    != socket.vad_response_for_turn_id
+                                )
                                 else None
                             )
                         )
@@ -3263,6 +3621,9 @@ class LessonRealtimeHub:
                             socket.vad_response_for_turn_id = vad_turn_id
                             socket.vad_turn_id = None
                             socket.vad_turn_origin = ""
+                            socket.vad_committed_turn_id = None
+                            socket.vad_provider_item_id = None
+                            socket.vad_turn_request_id = ""
                             if socket.pending_commit_turn_id == vad_turn_id:
                                 socket.pending_commit_turn_id = None
                                 socket.pending_commit_request_id = None
@@ -4200,9 +4561,10 @@ class LessonRealtimeHub:
                 "request_id": call_id,
             }
             logger.info("wait_for_student accepted lesson=%s response_id=%s", lesson_id, response_id)
-            # Report the actually-configured turn detection (semantic_vad /
-            # server_vad when enabled) instead of always claiming "manual".
-            _td_value = self._configured_turn_detection_label()
+            # Report the actually-negotiated turn detection (semantic_vad_ec /
+            # semantic_vad / server_vad when enabled) instead of always
+            # claiming "manual".
+            _td_value = self._configured_turn_detection_label(socket)
             unlock_payload = {
                 MSG_TYPE: MSG_MIC_UNLOCK,
                 "lesson_id": lesson_id,
@@ -4963,14 +5325,21 @@ class LessonRealtimeHub:
         gate = self._response_gate(socket, response_id)
         if gate is None or gate.discarded:
             return
-        if gate.released or gate.finalized:
-            # Qwen must not emit audio after response.done. Forwarding it would
-            # break ordering and could speak after a tool/flow-control decision.
+        if gate.finalized:
+            # The manifest boundary is closed: forwarding would break
+            # ordering and could speak after a tool/flow-control decision.
             logger.warning(
                 "late audio.delta ignored lesson=%s response_id=%s sequence=%s released=%s finalized=%s",
                 lesson_id, response_id, event.get("sequence"), gate.released, gate.finalized,
             )
             return
+        # Incremental streaming AFTER the gate opens: the manifest is
+        # complete and every required tool has settled (that is what
+        # released means), so a delta arriving now -- concurrently with
+        # the flush pump, or after it -- is forwarded in sequence order
+        # instead of being dropped. Pre-manifest buffering (the tool
+        # guarantee) is untouched: `released` can only become True
+        # through can_release_audio().
         raw_sequence = event.get("sequence")
         if isinstance(raw_sequence, int) and not isinstance(raw_sequence, bool):
             source_sequence: int | None = raw_sequence
@@ -5021,11 +5390,32 @@ class LessonRealtimeHub:
             "response_id": response_id,
         }
         gate.had_audio = True
-        gate.buffer.append((order_sequence, len(gate.buffer), payload))
         # Count response audio samples for phrase->sample reveal estimates.
         tracker = self._board_sync_tracker(socket, response_id)
         if tracker is not None:
             tracker.add_audio_samples(pcm16_samples_from_b64(event.get("delta", "")))
+        if gate.streaming:
+            # Flush pump is draining: queue behind it (it re-sorts each
+            # batch by sequence, so ordering/dedupe guarantees hold) rather
+            # than sending concurrently and overtaking buffered deltas.
+            gate.buffer.append((order_sequence, len(gate.buffer), payload))
+            logger.info(
+                "qwen audio.delta streamed behind flush pump lesson=%s response_id=%s sequence=%s",
+                lesson_id, response_id, raw_sequence,
+            )
+            return
+        if gate.released:
+            # Gate already opened and pump finished: stream incrementally.
+            # send_lock serialises against any in-flight flush sends so
+            # client-visible order stays sequence order.
+            async with gate.send_lock:
+                await socket.websocket.send_json(payload)
+            logger.info(
+                "qwen audio.delta streamed after gate release lesson=%s response_id=%s sequence=%s",
+                lesson_id, response_id, raw_sequence,
+            )
+            return
+        gate.buffer.append((order_sequence, len(gate.buffer), payload))
         self._schedule_audio_grace(socket, gate)
 
     async def _flush_audio_buffer(
@@ -5065,15 +5455,27 @@ class LessonRealtimeHub:
                 socket.lesson_id, gate.response_id, len(tracker.events),
             )
         if gate.buffer:
-            entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
-            gate.buffer.clear()
+            # Incremental pump: drain in sequence-sorted batches until the
+            # buffer is empty. Deltas arriving concurrently (streaming)
+            # join later batches instead of being dropped or overtaking,
+            # and send_lock keeps streamed sends from interleaving.
+            gate.streaming = True
             gate.released = True
-            logger.info(
-                "audio gate flushed lesson=%s response_id=%s deltas=%s reason=%s",
-                socket.lesson_id, gate.response_id, len(entries), reason,
-            )
-            for _, _, payload in entries:
-                await socket.websocket.send_json(payload)
+            flushed = 0
+            try:
+                async with gate.send_lock:
+                    while gate.buffer and not gate.discarded:
+                        entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
+                        gate.buffer.clear()
+                        flushed += len(entries)
+                        for _, _, payload in entries:
+                            await socket.websocket.send_json(payload)
+                logger.info(
+                    "audio gate flushed lesson=%s response_id=%s deltas=%s reason=%s",
+                    socket.lesson_id, gate.response_id, flushed, reason,
+                )
+            finally:
+                gate.streaming = False
         else:
             gate.released = True
         if gate.pending_mic_unlock is not None:
@@ -5129,6 +5531,7 @@ class LessonRealtimeHub:
                 gate.grace_task.cancel()
                 gate.grace_task = None
             gate.buffer.clear()
+            gate.streaming = False
             # Preserve a deferred unlock instead of dropping it: flushed by
             # _finalize_response while the answer window is still open; if
             # the rollback below locks the mic, it is discarded there.
@@ -5189,7 +5592,11 @@ class LessonRealtimeHub:
             socket.active_response_id = None
 
     async def _cancel_pending_work(
-        self, socket: LessonSocket, *, reason: str
+        self,
+        socket: LessonSocket,
+        *,
+        reason: str,
+        preserve_student_turn: bool = False,
     ) -> None:
         await self._cancel_buffered_audio(socket, reason=reason)
         # A superseded/interrupted turn must not let an in-flight illustration
@@ -5197,12 +5604,21 @@ class LessonRealtimeHub:
         socket.draw_generation += 1
         socket.continuation_by_response.clear()
         socket.continuations_this_turn = 0
-        socket.vad_turn_id = None
-        socket.vad_turn_origin = ""
-        socket.vad_response_for_turn_id = None
-        socket.pending_commit_turn_id = None
-        socket.pending_commit_request_id = None
-        socket.pending_commit_origin = ""
+        if not preserve_student_turn:
+            socket.vad_turn_id = None
+            socket.vad_turn_origin = ""
+            socket.vad_response_for_turn_id = None
+            socket.vad_provider_item_id = None
+            socket.vad_committed_turn_id = None
+            socket.vad_turn_request_id = ""
+            socket.pending_commit_turn_id = None
+            socket.pending_commit_request_id = None
+            socket.pending_commit_origin = ""
+            socket.pending_commit_manual = False
+        # With preserve_student_turn (provider speech_started barge-in), the
+        # student's utterance is still being buffered by Qwen: its turn ids
+        # and pending-commit correlation MUST survive cancellation of the
+        # tutor response, or the committed ack/response can never be matched.
         for request_id, task in list(socket.draw_tasks.items()):
             if not task.done():
                 task.cancel()

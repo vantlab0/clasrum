@@ -159,6 +159,7 @@ def build_remote_env() -> str:
         "QWEN_INPUT_SAMPLE_RATE=16000",
         "QWEN_OUTPUT_SAMPLE_RATE=24000",
         "QWEN_TURN_DETECTION=semantic_vad_ec",
+        "QWEN_VAD_SILENCE_MS=900",
         "NOTES_MODEL=qwen3.7-flash",
         "NOTES_BASE_URL=https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         f"NOTES_API_KEY={notes_key}",
