@@ -1558,8 +1558,10 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
 )
 
 # (name, args_model, description) — internal intent/control tools.
-# wait_for_student (control) and illustrate_on_board (visual) are exposed to
-# realtime; the remaining legacy intents stay internal.
+# Only wait_for_student (control) is exposed to realtime: live lessons are
+# TEXT-ONLY (no diagram generation in the realtime session — teaching is
+# headings/definitions/bullets/equations via write_on_board with LaTeX).
+# illustrate_on_board remains registered for internal/graph callers only.
 _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     (
         "illustrate_on_board",
@@ -1629,7 +1631,7 @@ _INTENT_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         target_mode="none",
         args_model=args_model,
         description=description,
-        exposed_to_realtime=(name in {"wait_for_student", "illustrate_on_board"}),
+        exposed_to_realtime=(name == "wait_for_student"),
     )
     for name, args_model, description in _INTENT_SPECS
 ) + (_BOARD_HIGHLIGHT_SPEC,)

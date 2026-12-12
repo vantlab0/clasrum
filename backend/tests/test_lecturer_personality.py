@@ -352,9 +352,11 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "exactly one tool at a time" in lowered
     assert "wait for its result" in lowered or "wait for its result" in text.lower()
     assert "never invent tool names" in lowered or "never invent tool names" in lowered
-    # Board-writing rules (text-only board tool).
+    # Board-writing rules (text-only board tool; diagrams removed).
     assert "write_on_board" in text
-    assert "illustrate_on_board" in text
+    assert "illustrate_on_board" not in text
+    assert "text only" in lowered
+    assert "latex" in lowered
     assert "highlight=true" in text
     assert "never repeat a line already on the board" in lowered or "do not repeat" in lowered
     assert "actual teaching content" in lowered or "teaching content" in lowered
@@ -401,11 +403,10 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
 
 
 def test_tool_surface_unchanged() -> None:
-    """Realtime tool surface: text board tool + illustration + lesson/control."""
+    """Realtime tool surface: text board tool + lesson/control (no diagrams)."""
     names = {schema["function"]["name"] for schema in public_openai_tool_schemas()}
-    assert names & {"write_on_board", "illustrate_on_board"} == {
-        "write_on_board", "illustrate_on_board"
-    }
+    assert "write_on_board" in names
+    assert "illustrate_on_board" not in names
     for forbidden in ("board_intent", "board_highlight", "board_clear_region", "request_svg_illustration", "create_board_visual", "board_write_on_board"):
         assert forbidden not in names
     assert "wait_for_student" in names
@@ -426,8 +427,9 @@ def test_tool_surface_unchanged() -> None:
         "lesson_revisit_concept",
         "lesson_finish",
     }
-    # Public realtime surface: 2 board/visual tools + wait_for_student + 6 lesson tools.
-    assert len(names) == 9
+    # Public realtime surface: write_on_board (text only, no diagrams)
+    # + wait_for_student + 6 lesson tools.
+    assert len(names) == 8
     # OpenAI-style closed schemas.
     for schema in public_openai_tool_schemas():
         assert schema["type"] == "function"

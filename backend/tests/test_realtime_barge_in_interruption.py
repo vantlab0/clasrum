@@ -420,6 +420,67 @@ async def test_multiple_consecutive_interruptions() -> None:
 
 
 @pytest.mark.asyncio
+async def test_student_wait_timeout_resumes_teaching_in_passive_mode(monkeypatch) -> None:
+    """A student wait (question/'I'm hearing you') with an open passive
+    listen turn must resume teaching after the timeout — the old one-shot
+    guard required audio_turn_active=False, which passive VAD never has."""
+    monkeypatch.setattr(hub_module, "ANSWER_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(hub_module, "STUDENT_WAIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.waiting_for_student = True
+    socket.audio_turn_active = True  # passive listen stays open in VAD mode
+    socket.mic_unlocked = True
+    socket.mic_request_id = "req_wait"
+    socket.student_turn_origin = "barge_in"
+    socket.last_student_speech_at = 0.0
+    hub._arm_student_wait_timeout(socket)
+    await _wait_for(lambda: qwen.create_response_count == 1)
+    assert len(qwen.prompt_texts) == 1
+    assert "did not answer" in qwen.prompt_texts[0]
+    assert socket.waiting_for_student is False
+
+
+@pytest.mark.asyncio
+async def test_student_wait_timeout_defers_while_student_speaking(monkeypatch) -> None:
+    monkeypatch.setattr(hub_module, "ANSWER_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(hub_module, "STUDENT_WAIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.waiting_for_student = True
+    socket.audio_turn_active = True
+    socket.mic_unlocked = True
+    socket.mic_request_id = "req_wait2"
+    socket.last_student_speech_at = time.monotonic()
+    hub._arm_student_wait_timeout(socket)
+    await asyncio.sleep(0.12)
+    socket.last_student_speech_at = time.monotonic()  # student still speaking
+    await asyncio.sleep(0.12)
+    assert qwen.create_response_count == 0  # deferred by recent speech
+    await _wait_for(lambda: qwen.create_response_count == 1)
+
+
+@pytest.mark.asyncio
+async def test_student_wait_timeout_stands_down_when_provider_segmented(monkeypatch) -> None:
+    monkeypatch.setattr(hub_module, "ANSWER_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(hub_module, "STUDENT_WAIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.waiting_for_student = True
+    socket.audio_turn_active = True
+    socket.mic_unlocked = True
+    socket.mic_request_id = "req_wait3"
+    socket.vad_turn_id = "student_turn_9"  # provider segmented; its flow owns the turn
+    hub._arm_student_wait_timeout(socket)
+    await asyncio.sleep(0.3)
+    assert qwen.create_response_count == 0
+    assert qwen.prompt_texts == []
+
+
+@pytest.mark.asyncio
 async def test_local_barge_fallback_commits_buffered_utterance(monkeypatch) -> None:
     """Live failure (2026-12-12 18:10): student spoke over tutor bleed, the
     tutor stopped locally, but provider semantic VAD never segmented the

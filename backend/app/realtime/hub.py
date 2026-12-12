@@ -170,6 +170,11 @@ IDLE_TEACHING_POLL_SECONDS = 1.0
 # on. A real companion does not sit in silence forever when a question is
 # met with nothing.
 ANSWER_WAIT_SECONDS = 4.5
+# Poll cadence for the student-wait timeout (see _run_answer_wait_timeout).
+STUDENT_WAIT_POLL_SECONDS = 0.5
+# Hard cap on one student-wait timeout's polling (speech keeps deferring it
+# only while genuinely progressing; safety bound against pathological waits).
+STUDENT_WAIT_MAX_POLLS = 120
 ANSWER_TIMEOUT_INSTRUCTION = (
     "The student did not answer yet. Continue the lesson naturally and "
     "warmly — give a brief hint or an easier example, then check back with "
@@ -447,6 +452,10 @@ class LessonSocket:
     # explicitly asks for the student's answer via wait_for_student (or finishes).
     waiting_for_student: bool = False
     answer_wait_task: asyncio.Task[None] | None = None
+    # Monotonic time of the last detected student speech (provider
+    # speech_started / energetic forwarded frames / student ASR). The
+    # student-wait timeout resumes teaching only after this much quiet.
+    last_student_speech_at: float = 0.0
     # Manual-turn microphone gate. The client microphone stays locked until a
     # wait_for_student tool call unlocks it for one answer turn.
     mic_unlocked: bool = False
@@ -1737,31 +1746,78 @@ class LessonRealtimeHub:
         except Exception:  # pragma: no cover - transport teardown
             logger.debug("mic.lock send failed lesson=%s", socket.lesson_id, exc_info=True)
 
+    def _arm_student_wait_timeout(self, socket: LessonSocket) -> None:
+        """(Re)arm the bounded student-wait timeout for the current wait.
+
+        Auto-continue is skipped ONLY while waiting_for_student; every
+        entry into that state (wait_for_student tool, provider
+        speech_started barrier, audio.start) arms this timeout so a
+        question/filler verdict ("I'm hearing you") can never stall
+        teaching forever: after ANSWER_WAIT_SECONDS without student
+        speech or a provider-segmented turn, teaching resumes.
+        """
+        if socket.answer_wait_task is not None:
+            socket.answer_wait_task.cancel()
+        token = socket.mic_request_id or socket.active_student_turn_id or ""
+        socket.answer_wait_task = asyncio.create_task(
+            self._run_answer_wait_timeout(socket, token),
+            name=f"student-wait-{socket.lesson_id}-{token}",
+        )
+
     async def _run_answer_wait_timeout(
         self, socket: LessonSocket, request_id: str
     ) -> None:
-        """Move on gently when a direct question gets no answer in time."""
+        """Resume teaching when a student wait produces no speech in time.
+
+        Polls instead of a single sleep: passive-listen turns keep
+        ``audio_turn_active`` set, so the old one-shot guard never fired
+        in VAD mode. Stands down when the provider owns the turn
+        (segmented/committed/responding); defers while the student is
+        audibly speaking (recent energetic frames); otherwise fires once
+        ANSWER_WAIT_SECONDS have passed since arming AND since the last
+        detected student speech.
+        """
+        armed_at = time.monotonic()
         try:
-            await asyncio.sleep(ANSWER_WAIT_SECONDS)
-            if socket.closed.is_set() or socket.lesson_finished:
+            for _ in range(STUDENT_WAIT_MAX_POLLS):
+                await asyncio.sleep(STUDENT_WAIT_POLL_SECONDS)
+                if socket.closed.is_set() or socket.lesson_finished:
+                    return
+                if not socket.waiting_for_student:
+                    return
+                if (
+                    request_id
+                    and socket.mic_request_id
+                    and socket.mic_request_id != request_id
+                    and socket.active_student_turn_id != request_id
+                ):
+                    # A newer wait (new mic window) owns the timeout now.
+                    return
+                if (
+                    socket.pending_commit_turn_id is not None
+                    or socket.vad_turn_id is not None
+                    or socket.vad_committed_turn_id is not None
+                    or socket.active_response_id is not None
+                ):
+                    return  # provider turn in progress; its flow clears the wait
+                now = time.monotonic()
+                if now - armed_at < ANSWER_WAIT_SECONDS:
+                    continue
+                if socket.last_student_speech_at and \
+                        now - socket.last_student_speech_at < ANSWER_WAIT_SECONDS:
+                    continue  # student audibly speaking recently; keep waiting
+                logger.info(
+                    "answer wait expired lesson=%s request=%s after=%.1fs",
+                    socket.lesson_id, request_id, ANSWER_WAIT_SECONDS,
+                )
+                socket.waiting_for_student = False
+                await self._lock_answer_mic(socket, reason="answer_wait_timeout")
+                await self._prompt_text(
+                    socket,
+                    ANSWER_TIMEOUT_INSTRUCTION,
+                    reason="answer_wait_timeout",
+                )
                 return
-            if (
-                not socket.waiting_for_student
-                or socket.audio_turn_active
-                or socket.mic_request_id != request_id
-            ):
-                return
-            logger.info(
-                "answer wait expired lesson=%s request=%s after=%.1fs",
-                socket.lesson_id, request_id, ANSWER_WAIT_SECONDS,
-            )
-            socket.waiting_for_student = False
-            await self._lock_answer_mic(socket, reason="answer_wait_timeout")
-            await self._prompt_text(
-                socket,
-                ANSWER_TIMEOUT_INSTRUCTION,
-                reason="answer_wait_timeout",
-            )
         except asyncio.CancelledError:
             return
         except Exception:  # pragma: no cover - must never kill the session
@@ -2913,6 +2969,8 @@ class LessonRealtimeHub:
                             diag_peak = max(diag_peak, _peak)
                             diag_sumsq += _ss
                             diag_samples += len(_samples)
+                            if _peak >= 800:
+                                socket.last_student_speech_at = time.monotonic()
                         diag_chunks += 1
                         if diag_chunks >= 25 and diag_samples:
                             _rms = (diag_sumsq / diag_samples) ** 0.5
@@ -3092,8 +3150,9 @@ class LessonRealtimeHub:
                 socket.vad_committed_turn_id = None
                 socket.vad_turn_request_id = ""
             socket.audio_turn_active = True
-            if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
-            socket.answer_wait_task = None
+            # Re-arm (not cancel) the student-wait timeout: an opened but
+            # silent answer window must still resume teaching on timeout.
+            self._arm_student_wait_timeout(socket)
             if already_capturing_vad_turn:
                 logger.warning(
                     "audio.start continues capturing VAD turn lesson=%s turn=%s preserved_chunks=%d",
@@ -3491,9 +3550,8 @@ class LessonRealtimeHub:
         # This mirrors a manual barge_in audio.start.
         socket.waiting_for_student = True
         socket.student_turn_origin = socket.student_turn_origin or "barge_in"
-        if socket.answer_wait_task is not None:
-            socket.answer_wait_task.cancel()
-            socket.answer_wait_task = None
+        socket.last_student_speech_at = time.monotonic()
+        self._arm_student_wait_timeout(socket)
         logger.warning(
             "student speech_started barge-in lesson=%s target_response=%s turn=%s",
             lesson_id, target_response_id, socket.active_student_turn_id,
@@ -3641,6 +3699,7 @@ class LessonRealtimeHub:
                         socket.audio_turn_active or socket.vad_turn_id
                     ):
                         socket.vad_provider_item_id = str(provider_item_id)
+                    socket.last_student_speech_at = time.monotonic()
                     interrupted_response_id: str | None = None
                     server_vad = self._server_vad_enabled(socket)
                     if server_vad and (
@@ -3669,6 +3728,7 @@ class LessonRealtimeHub:
                         socket.student_turn_origin = (
                             socket.student_turn_origin or "barge_in"
                         )
+                        self._arm_student_wait_timeout(socket)
                     await socket.websocket.send_json(
                         {
                             MSG_TYPE: MSG_USER_SPEECH_STARTED,
@@ -3983,6 +4043,7 @@ class LessonRealtimeHub:
                                 # done event replaces this accumulation.
                                 socket.current_tutor_transcript += str(entry.get("text") or "")
                         if str(entry.get("speaker")) == "student":
+                            socket.last_student_speech_at = time.monotonic()
                             await self._lock_answer_mic(socket, reason="answer_transcribed")
                             socket.waiting_for_student = False
                             socket.auto_continue_count = 0
@@ -4808,11 +4869,7 @@ class LessonRealtimeHub:
                     )
                 except Exception:  # pragma: no cover
                     logger.warning("wait_for_student output failed lesson=%s", lesson_id, exc_info=True)
-            if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
-            socket.answer_wait_task = asyncio.create_task(
-                self._run_answer_wait_timeout(socket, call_id),
-                name=f"answer-wait-{lesson_id}-{call_id}",
-            )
+            self._arm_student_wait_timeout(socket)
             return result
 
         if name == "lesson_finish":
@@ -6623,8 +6680,8 @@ class LessonRealtimeHub:
                     "Write each keyword or definition at the exact moment you first say it aloud: call write_on_board as you introduce it, then explain it. "
                     "Never dump a prepared list of terms on the board before you teach them. "
                     "Never promise a board write without making the tool call in the same turn. "
-                    "When a labeled picture genuinely clarifies the idea, call illustrate_on_board with a concrete visual_brief and preferably an inline structured `plan` (see tool schema) so it renders instantly; "
-                    "brief-only diagrams are generated in the background while you keep teaching. "
+                    "Teach with text only (no diagrams): headings, definitions, short bullets and LaTeX equations via write_on_board "
+                    "(inline \\(...\\), display $$...$$), highlighting only the phrase to remember. "
                     "Highlight important words with highlight=true and a yellow highlight; write definitions with style=definition, bold=true and a blue or yellow colour. "
                     "Write a clear piece of content per write_on_board call "
                     "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
@@ -6656,7 +6713,7 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
                     "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
-                    "Use illustrate_on_board sparingly for a labeled diagram that helps the explanation, preferably with an inline structured `plan` (see tool schema) so it appears instantly. "
+                    "Teach with text only (no diagrams): use write_on_board with LaTeX equations and highlighted key phrases. "
                     "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
                     "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
                 )
@@ -7366,16 +7423,16 @@ def _teacher_instructions(
         f"(9) Keep explanations clear and spoken naturally, with no rigid "
         f"sentence-count restriction; use lesson_finish when the student is done "
         f"or time is up. "
-        f"(10) When a labeled picture genuinely helps (a structure, process, "
-        f"comparison or geometric shape), call illustrate_on_board with a "
-        f"concrete visual_brief naming the labels, arrows and relationships to "
-        f"show — and PREFER authoring the structured `plan` inline in the same "
-        f"call (see the tool schema): a simple plan (a few rectangles/ellipses/"
-        f"arrows/lines plus short text labels, normalized coordinates) renders "
-        f"on the student's board instantly; brief-only calls are generated "
-        f"server-side and appear much later. Use it sparingly: write_on_board "
-        f"remains the tool for ordinary text and formulas. Keep speaking after "
-        f"the call and never promise or repeat the same diagram. "
+        f"(10) Teach with TEXT ONLY — there are no diagrams or illustrations "
+        f"in this classroom. Put everything on the board with write_on_board: "
+        f"headings, definitions (style=definition, bold), short bullets/lists, "
+        f"and equations (style=equation). Highlight only the one phrase the "
+        f"student must remember (highlight=true). Write mathematics in LaTeX "
+        f"so symbols render properly: inline \\(...\\) for short math inside a "
+        f"sentence and $$...$$ display blocks for important formulas, using "
+        f"commands like \\frac{{}}{{}} \\alpha \\rightarrow \\sum \\int \\sqrt{{}}. "
+        f"For a structure/process, describe it in short labeled text lines "
+        f"(e.g. 'Input -> Process -> Output') instead of drawing it. "
         f"(11) Conversational behaviour: acknowledge what the student says; "
         f"respond naturally to interruptions (stop, listen, answer, then "
         f"continue); show interest in their reasoning; recognise uncertainty "

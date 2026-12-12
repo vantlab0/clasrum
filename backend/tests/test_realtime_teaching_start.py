@@ -128,7 +128,8 @@ async def test_initial_teaching_starts_for_fresh_lesson() -> None:
     assert "Photosynthesis" in prompt
     assert "write_on_board" in prompt
     assert "lesson title" in prompt.lower()
-    assert "illustrate_on_board" in prompt
+    assert "illustrate_on_board" not in prompt
+    assert "text only" in prompt.lower()
     assert "highlight" in prompt.lower()
     assert socket.initial_teaching_started is True
 
