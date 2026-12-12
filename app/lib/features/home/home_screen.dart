@@ -59,6 +59,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// description and does not send/deliver the raw images to the tutor.
   bool _imagesDescribed = false;
   String? _imageDescriptionText;
+  bool _describingImages = false;
+  Future<bool>? _pendingImageDescription;
+  int _imageDescribeGeneration = 0;
 
   List<Map<String, dynamic>> _lessons = const [];
   bool _loadingLessons = true;
@@ -181,6 +184,14 @@ class _HomeScreenState extends State<HomeScreen> {
   }) async {
     final resolvedTopic = (topic ?? _topicController.text).trim();
     final resolvedDuration = duration ?? _duration;
+    // Hold lesson creation until any in-flight image description lands so
+    // the textarea text (and the tutor's context) includes it.
+    final pendingDescription = _pendingImageDescription;
+    if (pendingDescription != null) {
+      try {
+        await pendingDescription;
+      } catch (_) {}
+    }
     final resolvedDescription =
         (description ?? _descriptionController.text).trim();
 
@@ -265,12 +276,27 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  /// Waits for any in-flight image description and returns its text (or
+  /// null). Used by the setup sheet Start button so tapping Start holds
+  /// (spinner) until the description has filled the textarea, then opens
+  /// the lesson.
+  Future<String?> _awaitPendingImageDescription() async {
+    final pending = _pendingImageDescription;
+    if (pending != null) {
+      try {
+        await pending;
+      } catch (_) {}
+    }
+    return _imageDescriptionText;
+  }
+
   /// Describes the currently attached images to TEXT via the backend vision
   /// model and REPLACES the description area with the result (LaTeX for
   /// math/physics problems), so the realtime tutor receives this text
   /// instead of the raw images. Returns true when described. On failure the
   /// caller keeps the previous behavior (topic brief / raw image fallback).
   Future<bool> _describeAttachedImages() async {
+    final generation = ++_imageDescribeGeneration;
     final urls = await _attachedImageDataUrls();
     if (urls.isEmpty) return false;
     final service = LearningContextService(
@@ -280,6 +306,7 @@ class _HomeScreenState extends State<HomeScreen> {
     try {
       final description = await service.describeImages(urls);
       if (!mounted || description.isEmpty) return false;
+      if (generation != _imageDescribeGeneration) return false;
       setState(() {
         _descriptionController.text = description;
         _imagesDescribed = true;
@@ -426,12 +453,24 @@ class _HomeScreenState extends State<HomeScreen> {
         // The image set changed: any previous image description is stale.
         _imagesDescribed = false;
         _imageDescriptionText = null;
+        _describingImages = true;
       });
       // Convert the image(s) to a faithful text equivalent and replace the
       // description area with it (the tutor then receives text, with LaTeX
-      // for math/physics problems, instead of the raw images). Fall back to
-      // the topic brief when describing is unavailable.
-      final described = await _describeAttachedImages();
+      // for math/physics problems, instead of the raw images). The Start
+      // buttons hold (spinner) while this is in flight. Fall back to the
+      // topic brief when describing is unavailable.
+      final describeFuture = _describeAttachedImages();
+      _pendingImageDescription = describeFuture;
+      bool described;
+      try {
+        described = await describeFuture;
+      } finally {
+        if (identical(_pendingImageDescription, describeFuture)) {
+          _pendingImageDescription = null;
+        }
+        if (mounted) setState(() => _describingImages = false);
+      }
       if (!described &&
           mounted &&
           _topicController.text.trim().length >= 2) {
@@ -632,6 +671,9 @@ class _HomeScreenState extends State<HomeScreen> {
               _attachedImages.removeAt(index);
               _imagesDescribed = false;
               _imageDescriptionText = null;
+              _imageDescribeGeneration++;
+              _pendingImageDescription = null;
+              _describingImages = false;
             });
           }
         },
@@ -647,6 +689,7 @@ class _HomeScreenState extends State<HomeScreen> {
           }
         },
         onGenerateDescription: _generateDescription,
+        onAwaitImageDescription: _awaitPendingImageDescription,
         onStart: ({
           required topic,
           required duration,
@@ -843,6 +886,9 @@ class _HomeScreenState extends State<HomeScreen> {
                             _attachedImages.removeAt(index);
                             _imagesDescribed = false;
                             _imageDescriptionText = null;
+                            _imageDescribeGeneration++;
+                            _pendingImageDescription = null;
+                            _describingImages = false;
                           }),
                           child: Container(
                             width: 18,
@@ -901,8 +947,10 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const Spacer(),
               _StartButton(
-                loading: _creating,
-                onPressed: _creating ? null : _showConfigSheet,
+                loading: _creating || _describingImages,
+                onPressed: (_creating || _describingImages)
+                    ? null
+                    : _showConfigSheet,
               ),
             ],
           ),
@@ -1193,6 +1241,7 @@ class _LessonConfigSheet extends StatefulWidget {
     required this.onDurationChanged,
     required this.onDescriptionChanged,
     required this.onGenerateDescription,
+    required this.onAwaitImageDescription,
     required this.onStart,
   });
 
@@ -1208,6 +1257,10 @@ class _LessonConfigSheet extends StatefulWidget {
   final ValueChanged<int> onDurationChanged;
   final ValueChanged<String> onDescriptionChanged;
   final Future<String> Function(String topic) onGenerateDescription;
+
+  /// Waits for any in-flight image description and returns its text, so
+  /// Start can hold (spinner) until the textarea is filled, then proceed.
+  final Future<String?> Function() onAwaitImageDescription;
   final Future<String?> Function({
     required String topic,
     required int duration,
@@ -1224,6 +1277,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   late int _duration;
   late final List<Uint8List> _images;
   bool _generating = false;
+  bool _starting = false;
   String? _error;
 
   @override
@@ -1282,16 +1336,27 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   }
 
   Future<void> _start() async {
-    if (_generating) return;
+    if (_generating || _starting) return;
     FocusScope.of(context).unfocus();
-    final error = await widget.onStart(
-      topic: _topicController.text,
-      duration: _duration,
-      description: _descriptionController.text,
-    );
-    if (!mounted || error == null) return;
-    // The parent mirrors this error too; keep the sheet open so it is visible.
-    setState(() => _error = error);
+    setState(() => _starting = true);
+    try {
+      // Hold here until any in-flight image description returns, fill the
+      // textarea with it, and only then create the lesson / open the board.
+      final described = await widget.onAwaitImageDescription();
+      if (described != null && described.isNotEmpty && mounted) {
+        _descriptionController.text = described;
+      }
+      final error = await widget.onStart(
+        topic: _topicController.text,
+        duration: _duration,
+        description: _descriptionController.text,
+      );
+      if (!mounted || error == null) return;
+      // The parent mirrors this error too; keep the sheet open so it is visible.
+      setState(() => _error = error);
+    } finally {
+      if (mounted) setState(() => _starting = false);
+    }
   }
 
   static Widget _label(String text) => Text(
@@ -1532,7 +1597,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
           ],
           const SizedBox(height: 24),
           FilledButton(
-            onPressed: _generating ? null : _start,
+            onPressed: (_generating || _starting) ? null : _start,
             style: FilledButton.styleFrom(
               backgroundColor: AppColors.primary,
               foregroundColor: AppColors.pureWhite,
@@ -1544,21 +1609,42 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               ),
               elevation: 0,
             ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: const <Widget>[
-                Text(
-                  'Start Learning',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                SizedBox(width: 8),
-                PwonyIcon(
-                  PwonyIconKind.startLearning,
-                  size: 18,
-                  color: AppColors.pureWhite,
-                ),
-              ],
-            ),
+            child: _starting
+                ? const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: AppColors.pureWhite,
+                        ),
+                      ),
+                      SizedBox(width: 10),
+                      Text(
+                        'Preparing your lesson…',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  )
+                : const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Text(
+                        'Start Learning',
+                        style: TextStyle(
+                            fontSize: 15, fontWeight: FontWeight.w600),
+                      ),
+                      SizedBox(width: 8),
+                      PwonyIcon(
+                        PwonyIconKind.startLearning,
+                        size: 18,
+                        color: AppColors.pureWhite,
+                      ),
+                    ],
+                  ),
           ),
         ],
       ),

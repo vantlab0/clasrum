@@ -111,7 +111,7 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 # and a tool chain only proceeds while the model actually makes new,
 # successful tool calls, so it cannot become an uncontrolled self-monologue.
 MAX_AUTO_CONTINUES_PER_TURN = 8
-AUTO_CONTINUE_COOLDOWN_SECONDS = 2.0
+AUTO_CONTINUE_COOLDOWN_SECONDS = 3.5
 # Sent immediately before an automatic follow-up response so the tutor picks up
 # the lesson instead of hallucinating a student answer and praising it.
 AUTO_CONTINUE_INSTRUCTION = (
@@ -6690,7 +6690,7 @@ class LessonRealtimeHub:
                     "Write actual teaching content, not meta labels or narration: never write standalone labels like "
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real definition/intuition/example content. "
                     "never supply x/y coordinates - describe the semantic position and the backend layout manager places it. "
-                    "Teach in natural turns: make the board tool call first, then explain one small point aloud and pause briefly. "
+                    "Teach in natural turns, never rushing: make the board tool call first, then explain one small point aloud, then pause and give the student time to read the board and think before continuing. "
                     "Call wait_for_student ONLY when you need the student's actual answer before you can continue; that call unlocks their microphone automatically, then listen."
                 )
             else:
@@ -7299,9 +7299,11 @@ def _learning_context_hint(raw: object | None, limit: int = 6000) -> str:
 
 
 _TUTOR_PACE_AND_FORMAT = (
-    "\n\nNO EMOJIS. Teach one small piece at a time, bit by bit, like a real "
+    "\n\nNO EMOJIS. NEVER rush. Teach one small piece at a time, bit by bit, like a real "
     "one-to-one conversation, NOT by dropping a full essay/text chunk: say a "
-    "little, check understanding, then continue; keep spoken turns short. Keep "
+    "little, then PAUSE silently and give the student a few seconds to read "
+    "the board and think before you continue; keep spoken turns short and "
+    "calm, with unhurried pacing between ideas. Keep "
     "clear text hierarchy; structure output with short lines/bullets; never "
     "cram everything into one compact paragraph.\n\n"
     "Call the board tool FIRST, then speak. NEVER say you are going to write on "

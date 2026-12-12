@@ -362,17 +362,17 @@ class BoardAnimationScheduler {
   static Duration defaultDurationFor(BoardEventType type) {
     switch (type) {
       case BoardEventType.writeText:
-        return const Duration(milliseconds: 520);
+        return const Duration(milliseconds: 900);
       case BoardEventType.writeHeading:
-        return const Duration(milliseconds: 650);
+        return const Duration(milliseconds: 1100);
       case BoardEventType.writeDefinition:
-        return const Duration(milliseconds: 750);
+        return const Duration(milliseconds: 1300);
       case BoardEventType.writeBulletList:
-        return const Duration(milliseconds: 800);
+        return const Duration(milliseconds: 1400);
       case BoardEventType.updateText:
         return const Duration(milliseconds: 430);
       case BoardEventType.writeEquation:
-        return const Duration(milliseconds: 850);
+        return const Duration(milliseconds: 1400);
       case BoardEventType.updateEquation:
         return const Duration(milliseconds: 520);
       case BoardEventType.highlightEquation:
