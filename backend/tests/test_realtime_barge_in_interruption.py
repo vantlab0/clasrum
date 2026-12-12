@@ -222,6 +222,32 @@ async def test_speech_started_with_create_in_flight_never_sends_cancel() -> None
 
 
 @pytest.mark.asyncio
+async def test_transient_provider_errors_are_not_forwarded_to_client() -> None:
+    """Live 2026-12-12 19:07/19:08: 'Unknown function call id' (our late ack
+    raced Qwen forgetting the call) and a DASHSCOPE InternalError 50002 were
+    forwarded as qwen_unavailable, making the client drop + reconnect
+    mid-lesson (3 leases in a minute). Both are benign/transient here: the
+    response watchdog recovers the turn without surfacing to the student."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    ws = FakeWs()
+    socket = _socket(qwen, ws)
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push({
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "Unknown function call id: call_abc123"},
+    })
+    qwen.push({
+        "type": "error",
+        "error": {"code": "50002", "message": "<50002> InternalError.Algo.ModelServingError: Internal Error"},
+    })
+    await asyncio.sleep(0.15)
+    assert [m for m in ws.sent if m.get("type") == "error"] == []
+    qwen.queue.put_nowait(None)
+    await asyncio.wait_for(task, timeout=3)
+
+
+@pytest.mark.asyncio
 async def test_cannot_cancel_error_is_not_forwarded_to_client() -> None:
     hub = LessonRealtimeHub()
     qwen = FakeQwen()

@@ -105,7 +105,7 @@ class LayoutConfig:
     margin_x: float = 0.04
     margin_y: float = 0.045
     section_gap: float = 0.032
-    element_gap: float = 0.014
+    element_gap: float = 0.022
     max_content_width: float = 0.72
     min_width: float = 0.06
     min_height: float = 0.028
@@ -199,25 +199,25 @@ class TextStyleMetrics:
 
 
 TEXT_STYLE_SPECS: dict[str, TextStyleMetrics] = {
-    "h1": TextStyleMetrics(0.076, 0.022),
-    "h2": TextStyleMetrics(0.062, 0.020),
-    "h3": TextStyleMetrics(0.054, 0.018),
-    "h4": TextStyleMetrics(0.047, 0.015),
-    "h5": TextStyleMetrics(0.041, 0.012),
-    "h6": TextStyleMetrics(0.036, 0.010),
-    "heading": TextStyleMetrics(0.076, 0.022),
-    "subheading": TextStyleMetrics(0.062, 0.020),
-    "body": TextStyleMetrics(0.032, 0.010),
-    "small": TextStyleMetrics(0.026, 0.010),
-    "equation": TextStyleMetrics(0.038, 0.005),
-    "definition": TextStyleMetrics(0.032, 0.010),
-    "definitionTerm": TextStyleMetrics(0.038, 0.015),
-    "bullet": TextStyleMetrics(0.031, 0.010),
-    "numbered": TextStyleMetrics(0.031, 0.010),
-    "label": TextStyleMetrics(0.024, 0.010),
-    "caption": TextStyleMetrics(0.021, 0.010),
-    "note": TextStyleMetrics(0.027, 0.010),
-    "code": TextStyleMetrics(0.026, 0.0, line_height=1.35, glyph_width_factor=0.62),
+    "h1": TextStyleMetrics(0.065, 0.022),
+    "h2": TextStyleMetrics(0.053, 0.020),
+    "h3": TextStyleMetrics(0.046, 0.018),
+    "h4": TextStyleMetrics(0.040, 0.015),
+    "h5": TextStyleMetrics(0.035, 0.012),
+    "h6": TextStyleMetrics(0.031, 0.010),
+    "heading": TextStyleMetrics(0.065, 0.022),
+    "subheading": TextStyleMetrics(0.053, 0.020),
+    "body": TextStyleMetrics(0.027, 0.010),
+    "small": TextStyleMetrics(0.022, 0.010),
+    "equation": TextStyleMetrics(0.032, 0.005),
+    "definition": TextStyleMetrics(0.027, 0.010),
+    "definitionTerm": TextStyleMetrics(0.032, 0.015),
+    "bullet": TextStyleMetrics(0.026, 0.010),
+    "numbered": TextStyleMetrics(0.026, 0.010),
+    "label": TextStyleMetrics(0.020, 0.010),
+    "caption": TextStyleMetrics(0.018, 0.010),
+    "note": TextStyleMetrics(0.023, 0.010),
+    "code": TextStyleMetrics(0.022, 0.0, line_height=1.35, glyph_width_factor=0.62),
 }
 
 # Backwards-compatible aliases for older callers/tests.  The authoritative
@@ -1190,6 +1190,13 @@ class BlackboardLayoutManager:
                 y += self.config.section_gap
             if y + size.h > safe.y2 + EPS:
                 return _empty(key, x)
+            if single_column and self.config.exclusion_rect is not None:
+                # Flow band overlaps the avatar: write immediately RIGHT of
+                # the avatar itself (only the avatar box is off-limits)
+                # instead of failing the page for the whole band height.
+                ex = self.config.exclusion_rect
+                if y < ex.y2 and y + size.h > ex.y and x < ex.x2 + gap:
+                    x = ex.x2 + gap
             x = max(safe.x, min(x, safe.x2 - max(size.w, self.config.min_width)))
             width = max(0.0, min(col_w, safe.x2 - x))
             return key, Rect(x, y, width, max(0.0, safe.y2 - y)), False

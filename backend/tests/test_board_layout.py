@@ -332,3 +332,29 @@ def test_avatar_side_switch_uses_space_right_of_exclusion_before_failing():
     rect = Rect(element["position"]["x"], element["position"]["y"], element["size"]["w"], element["size"]["h"])
     assert not rect.intersects(exclusion)
     assert rect.x >= exclusion.x2 - 0.001
+
+
+def test_text_flows_beside_bottom_left_avatar_instead_of_new_page():
+    """Client avatar exclusion is a small bottom-left square. Long lines
+    whose width cannot fit beside it at the column x must shift right of
+    the avatar (only the avatar box itself is off-limits) instead of
+    failing the whole band and forcing a premature page transition."""
+    exclusion = Rect(0.0025, 0.74, 0.1075, 0.19)
+    config = LayoutConfig(exclusion_rect=exclusion)
+    manager = BlackboardLayoutManager({"elements": []}, config=config)
+    placed = []
+    for index in range(30):
+        try:
+            element = _write(manager, "body", f"Teaching line {index} with enough words to wrap a little")
+        except LayoutNoSpaceError:
+            break
+        rect = Rect(element["position"]["x"], element["position"]["y"], element["size"]["w"], element["size"]["h"])
+        placed.append(rect)
+        assert not rect.intersects(exclusion), (index, element)
+    beside = [
+        r for r in placed
+        if r.y < exclusion.y2 and r.y2 > exclusion.y and r.x >= exclusion.x2 + config.element_gap - 0.001
+    ]
+    assert beside, f"expected text beside the avatar, got {len(placed)} placements: {placed[-3:]}"
+    # Two-line blocks at this font/gap: ~7 above the band + ~2 beside it.
+    assert len(placed) >= 9

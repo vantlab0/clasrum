@@ -3655,6 +3655,23 @@ class LessonRealtimeHub:
                             lesson_id, msg,
                         )
                         continue
+                    # Benign late-ack races and transient provider faults
+                    # must never surface as qwen_unavailable (that made the
+                    # client drop/reconnect mid-lesson, live 2026-12-12):
+                    # unknown function call ids are our own late/replay
+                    # acks Qwen already forgot; ModelServingError/50002 is
+                    # a transient DASHSCOPE internal error the response
+                    # watchdog recovers from within seconds.
+                    if (
+                        "unknown function call" in msg_lower
+                        or "modelservingerror" in msg_lower
+                        or "50002" in msg_lower
+                    ):
+                        logger.warning(
+                            "transient/benign provider error suppressed lesson=%s message=%s",
+                            lesson_id, msg,
+                        )
+                        continue
                     # A response.cancel that raced response creation is a
                     # benign barge-in outcome (the provider's
                     # interrupt_response already stopped the tutor):

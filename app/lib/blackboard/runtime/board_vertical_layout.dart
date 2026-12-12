@@ -25,7 +25,7 @@ class BoardVerticalLayout {
 
   static const double sideMargin = 0.05; // ~90% content width on mobile
   static const double topMargin = 0.05;
-  static const double blockGap = 0.018;
+  static const double blockGap = 0.024;
 
   static bool isNarrow(Size size) =>
       size.height > 0 && size.width / size.height < aspectRatioThreshold;
