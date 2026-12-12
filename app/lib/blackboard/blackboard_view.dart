@@ -398,8 +398,16 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   }
 
   Widget _equation(BoardElement element) {
-    if (!element.isLatex && element.hasRichText) {
-      return _richElement(element);
+    if (element.hasRichText) {
+      final segments = element.textSegments;
+      final hasMath = segments.any((s) => s.isMath);
+      final hasProse =
+          segments.any((s) => !s.isMath && s.text.trim().isNotEmpty);
+      // Prose + math (e.g. "Final answer: \(...\)") must go through the
+      // rich renderer; whole-element LaTeX would mangle the prose.
+      if (!element.isLatex || (hasMath && hasProse)) {
+        return _richElement(element);
+      }
     }
     final expression = (element.latex ?? element.payload['text']?.toString() ?? '')
         .trim();
@@ -652,21 +660,46 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     return Text(expression, style: textStyle);
   }
 
+  /// Strips one layer of math delimiters (\(...\), $$...$$, \[...\], $...$).
+  /// Legacy/backend payloads may carry delimiters (or a prose prefix handled
+  /// by the rich route); the TeX parser needs bare math source.
+  String _stripMathDelimiters(String expression) {
+    var t = expression.trim();
+    for (var i = 0; i < 2; i++) {
+      if (t.length > 4 && t.startsWith(r'\(') && t.endsWith(r'\)')) {
+        t = t.substring(2, t.length - 2).trim();
+      } else if (t.length > 4 && t.startsWith(r'\[') && t.endsWith(r'\]')) {
+        t = t.substring(2, t.length - 2).trim();
+      } else if (t.length > 4 && t.startsWith(r'$$') && t.endsWith(r'$$')) {
+        t = t.substring(2, t.length - 2).trim();
+      } else if (t.length > 2 &&
+          t.startsWith(r'$') &&
+          !t.startsWith(r'$$') &&
+          t.endsWith(r'$')) {
+        t = t.substring(1, t.length - 1).trim();
+      } else {
+        break;
+      }
+    }
+    return t;
+  }
+
   SyntaxTree? _parse(String expression) {
+    final cleaned = _stripMathDelimiters(expression);
     final cache = widget.controller.renderCache.latex;
-    if (cache.containsKey(expression)) return cache.get<SyntaxTree>(expression);
+    if (cache.containsKey(cleaned)) return cache.get<SyntaxTree>(cleaned);
     SyntaxTree? tree;
     try {
       tree = SyntaxTree(
         greenRoot: TexParser(
-          expression,
+          cleaned,
           const TexParserSettings(),
         ).parse(),
       );
     } catch (_) {
       tree = null;
     }
-    cache.put(expression, tree);
+    cache.put(cleaned, tree);
     return tree;
   }
 }

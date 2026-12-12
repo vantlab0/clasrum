@@ -917,6 +917,29 @@ class HighlightArgs(StrictModel):
 # new: direct realtime board writing (Phase 2 / §7 lecturer instructions)
 # ---------------------------------------------------------------------------
 
+def _clean_latex_source(text: str) -> str:
+    """Extract pure math source for the ``latex`` payload field.
+
+    Equation-style writes carry the model's full text (often ``\\(...\\)``
+    wrapped, sometimes with a prose prefix like "Final answer: …"). The
+    client's TeX parser needs bare math source, so unwrap the first math
+    segment's delimiters; the prose remains available in ``text`` for the
+    rich renderer. Undelimited text passes through unchanged.
+    """
+    s = str(text or "").strip()
+    for open_d, close_d in ((r"\(", r"\)"), ("$$", "$$"), (r"\[", r"\]"), ("$", "$")):
+        start = s.find(open_d)
+        if start == -1:
+            continue
+        end = s.find(close_d, start + len(open_d))
+        if end == -1:
+            continue
+        inner = s[start + len(open_d):end].strip()
+        if inner:
+            return inner
+    return s
+
+
 class WriteOnBoardArgs(StrictModel):
     """``write_on_board`` -> ``write_text`` / ``write_heading``.
 
@@ -1024,7 +1047,7 @@ class WriteOnBoardArgs(StrictModel):
             payload["heading_level"] = heading_level
         elif style == "equation":
             payload["style"] = "equation"
-            payload["latex"] = text
+            payload["latex"] = _clean_latex_source(text)
         elif style in {"definition"}:
             payload["style"] = "definition"
         elif style in {"list", "bullet_list", "numbered_list"}:

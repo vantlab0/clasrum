@@ -542,6 +542,22 @@ def test_release_unflushed_reorphans_adopted_events_for_next_speaker() -> None:
     assert registry.get("r_next") is None
 
 
+def test_equation_latex_payload_is_cleaned() -> None:
+    """Live bug 2026-12-12: equation payloads stored latex WITH \(...\)
+    delimiters (and prose prefixes), which the client TeX parser cannot
+    render. The payload latex must be bare math source."""
+    from app.board.schemas import WriteOnBoardArgs
+
+    def latex_of(text: str) -> str:
+        args = WriteOnBoardArgs.model_validate({"text": text, "style": "equation"})
+        return args.build_payload()["latex"]
+
+    assert latex_of(r"\(\int \frac{-4}{x} dx = -4 \ln|x|\)") == r"\int \frac{-4}{x} dx = -4 \ln|x|"
+    assert latex_of(r"Final answer: \(-4 \ln|x| + \frac{3}{x-1} + C\)") == r"-4 \ln|x| + \frac{3}{x-1} + C"
+    assert latex_of(r"$$x^2 + 1$$") == "x^2 + 1"
+    assert latex_of("x^2 + 1") == "x^2 + 1"
+
+
 async def test_cancelled_response_sends_truncated_and_no_audio() -> None:
     hub, socket, ws, qwen, lesson_id = await _setup()
     task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))

@@ -244,7 +244,9 @@ def estimate_reveal_sample(
         sample = int(round((anchor_word_index / total_words) * total_samples))
         return max(0, min(sample, total_samples)), MODE_PHRASE_ANCHOR
     if fallback_ordinal is not None and fallback_count:
-        fraction = (fallback_ordinal + 1) / (fallback_count + 1)
+        # First event reveals at playback start (it is normally spoken
+        # first); later events spread across the response.
+        fraction = fallback_ordinal / fallback_count
         return max(0, min(int(round(fraction * total_samples)), total_samples)), MODE_SEQUENTIAL_FALLBACK
     return 0, MODE_SEQUENTIAL_FALLBACK
 
@@ -445,11 +447,13 @@ class ResponseBoardSync:
                 reveal_sample, mode, confidence = sample, causal_mode, causal_confidence
                 segment_start, segment_end = sample, seg_end
         if reveal_sample is None:
-            # No causal evidence: honest sequential placement across the
-            # response audio (still playback-driven on the client), never
-            # presented as phrase alignment.
+            # No causal evidence: placement estimate across the response
+            # audio (still playback-driven on the client), never presented
+            # as phrase alignment. When the anchor word WAS found, place it
+            # proportionally at that word (much closer to speech time than
+            # an ordinal fraction); ordinal placement is the last resort.
             reveal_sample, mode = estimate_reveal_sample(
-                None,
+                word_index,
                 len(transcript_words),
                 self.audio_samples,
                 fallback_ordinal=ordinal,
