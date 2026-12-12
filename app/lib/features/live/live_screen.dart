@@ -1862,13 +1862,20 @@ class _LiveScreenState extends State<LiveScreen>
         final tutorActiveForBarge = _isAiPlaybackActive ||
             _audioPlayback.isPlaying ||
             _audioPlayback.hasBufferedAudio;
+        // VAD-mode local flush runs hotter than the manual barge-in: the
+        // provider already gates real speech at -0.3 sensitivity, so the
+        // local trigger only needs to catch clear near-mic vocalizations
+        // the provider semantics ignore. Small room noise / speaker bleed
+        // (peak01 ~0.2-0.35) must never stop the tutor by itself.
+        final bargePeakThreshold = _serverVadEnabled ? 0.4 : 0.18;
+        final bargeWindowsNeeded = _serverVadEnabled ? 3 : 2;
         if (_autoMicEnabled &&
             tutorActiveForBarge &&
-            peak01 >= 0.18 &&
+            peak01 >= bargePeakThreshold &&
             !_micGate.isLikelySpeakerEcho(now)) {
           _autoBargeSpeechWindows++;
           final last = _lastAutoBargeInAt;
-          if (_autoBargeSpeechWindows >= 2 &&
+          if (_autoBargeSpeechWindows >= bargeWindowsNeeded &&
               (last == null ||
                   now.difference(last) > const Duration(seconds: 2))) {
             _autoBargeSpeechWindows = 0;

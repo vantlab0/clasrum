@@ -508,6 +508,40 @@ async def test_page_transition_request_dedupes_and_rejects_stale() -> None:
     assert "Page one line" in texts
 
 
+def test_release_unflushed_reorphans_adopted_events_for_next_speaker() -> None:
+    """Live bug 2026-12-12: a speaking response that adopted a silent tool
+    response's board event was cancelled (barge-in) before its manifest
+    flushed; discarding its tracker lost the event forever and wedged the
+    client's reveal queue (board stayed blank despite ok writes)."""
+    from app.realtime.board_sync import ResponseBoardSyncRegistry
+
+    registry = ResponseBoardSyncRegistry()
+    silent = registry.get_or_create("r_tool")
+    assert silent is not None
+    assert silent.register_event(
+        {"event_id": "evt_1", "sequence": 2, "anchor_phrase": "Nikola Tesla"}
+    )
+    speaker = registry.get_or_create("r_speaker")
+    assert speaker is not None
+    assert registry.adopt_orphans_into("r_speaker") == ["r_tool"]
+    speaker.add_audio_samples(24000)  # speaking response had started sounding
+
+    assert registry.release_unflushed("r_speaker") == ["r_speaker"]
+    assert registry.get("r_speaker") is None
+
+    nxt = registry.get_or_create("r_next")
+    assert nxt is not None
+    adopted = registry.adopt_orphans_into("r_next")
+    assert adopted, "released events must be adoptable by the next speaker"
+    assert [r["event_id"] for r in nxt.events] == ["evt_1"]
+
+    # Flushed trackers (manifest already sent) are NOT re-orphaned.
+    nxt.flushed = True
+    nxt.register_event({"event_id": "evt_2", "sequence": 3, "anchor_phrase": "AC"})
+    assert registry.release_unflushed("r_next") == []
+    assert registry.get("r_next") is None
+
+
 async def test_cancelled_response_sends_truncated_and_no_audio() -> None:
     hub, socket, ws, qwen, lesson_id = await _setup()
     task = asyncio.create_task(hub._qwen_loop(socket, lesson_id))

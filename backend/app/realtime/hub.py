@@ -5619,8 +5619,13 @@ class LessonRealtimeHub:
                 except Exception:  # pragma: no cover - teardown
                     logger.debug("audio.truncated send failed lesson=%s", socket.lesson_id, exc_info=True)
             # Client drops this response's pending synchronized reveals on
-            # audio.truncated; backend tracking for it is finished.
-            socket.board_syncs.discard(gate.response_id)
+            # audio.truncated. Backend tracking must NOT simply discard an
+            # unflushed tracker: events adopted from a silent tool response
+            # are still held by the client under that producing response
+            # (which never speaks), wedging its reveal queue. Release them
+            # back to the orphan pool so the next speaking response adopts
+            # and manifests them (flushed trackers are discarded as before).
+            socket.board_syncs.release_unflushed(gate.response_id)
 
     async def _abandon_tool_task(
         self, socket: LessonSocket, key: str, *, reason: str

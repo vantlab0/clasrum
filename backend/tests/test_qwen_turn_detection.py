@@ -30,7 +30,7 @@ def test_default_turn_detection_is_semantic_vad_ec() -> None:
         fields["qwen_vad_silence_ms"].default,
     ) == {
         "type": "semantic_vad_ec",
-        "threshold": -0.8,
+        "threshold": -0.3,
         "silence_duration_ms": 900,
     }
 
@@ -53,7 +53,7 @@ def test_semantic_vad_uses_provider_supported_payload() -> None:
 def test_semantic_vad_ec_payload_within_documented_ranges() -> None:
     assert build_turn_detection("semantic_vad_ec", 500) == {
         "type": "semantic_vad_ec",
-        "threshold": -0.8,
+        "threshold": -0.3,
         "silence_duration_ms": 500,
     }
     assert build_turn_detection("semantic_vad_ec", 1200)["silence_duration_ms"] == 1200
@@ -88,7 +88,7 @@ def test_unknown_values_fail_closed_to_manual_mode() -> None:
 
 def test_negotiated_turn_detection_validation() -> None:
     requested = build_turn_detection("semantic_vad_ec", 900)
-    echoed = {"type": "semantic_vad_ec", "threshold": -0.8, "silence_duration_ms": 900}
+    echoed = {"type": "semantic_vad_ec", "threshold": -0.3, "silence_duration_ms": 900}
     assert validate_negotiated_turn_detection(requested, echoed) == "semantic_vad_ec"
     assert echoed_turn_detection_type(echoed) == "semantic_vad_ec"
     assert echoed_turn_detection_type(None) is None

@@ -7,6 +7,7 @@ import 'dart:typed_data';
 extension type _AudioContext._(JSObject _) implements JSObject {
   external factory _AudioContext();
   external JSPromise<JSAny?> resume();
+  external String get state;
   external double get currentTime;
   external _AudioBuffer createBuffer(
     int numberOfChannels,
@@ -15,7 +16,21 @@ extension type _AudioContext._(JSObject _) implements JSObject {
   );
   external _BufferSource createBufferSource();
   external JSObject get destination;
+  external _GainNode createGain();
   external JSPromise<JSAny?> close();
+}
+
+@JS()
+extension type _AudioParam._(JSObject _) implements JSObject {
+  external void setTargetAtTime(
+      double target, double startTime, double timeConstant);
+  external void cancelScheduledValues(double startTime);
+}
+
+@JS()
+extension type _GainNode._(JSObject _) implements JSObject {
+  external _AudioParam get gain;
+  external void connect(JSObject destination);
 }
 
 @JS()
@@ -41,11 +56,14 @@ extension type _BufferSource._(JSObject _) implements JSObject {
 /// the same queueing behaviour without adding a package dependency.
 class AiPcmPlayer {
   _AudioContext? _ctx;
+  _GainNode? _gain;
+  bool _gainFaded = false;
   bool _setup = false;
   int _sampleRate = 24000;
   int _feedThresholdFrames = 2400;
   void Function(int remainingFrames)? _feedCallback;
   Timer? _monitor;
+  Timer? _stopTimer;
   double _nextPlayTime = 0;
   final List<_BufferSource> _activeSources = <_BufferSource>[];
 
@@ -87,6 +105,16 @@ class AiPcmPlayer {
       return;
     }
     _ctx = ctx;
+    try {
+      // All sources route through one gain node so stop() can fade out
+      // (~40ms) instead ofsample-abrupt source.stop() clicks/pops.
+      final gain = ctx.createGain();
+      gain.connect(ctx.destination);
+      _gain = gain;
+      _gainFaded = false;
+    } catch (_) {
+      _gain = null;
+    }
     _nextPlayTime = ctx.currentTime;
     _setup = true;
     _startMonitor();
@@ -108,11 +136,21 @@ class AiPcmPlayer {
     final epoch = _epoch;
     final ctx = _ctx;
     if (!_setup || ctx == null || samples.isEmpty) return;
+    // resume() per slice stalls the serialized feed chain on some browsers;
+    // only await it when the context is not already running.
     try {
-      await ctx.resume().toDart;
+      if (ctx.state != 'running') await ctx.resume().toDart;
     } catch (_) {}
     // A stop/release/setup landed while suspended: drop this feed.
     if (epoch != _epoch || !_setup || !identical(ctx, _ctx)) return;
+    // Fade back in after a faded stop (or a fresh setup).
+    final gain = _gain;
+    if (gain != null && _gainFaded) {
+      try {
+        gain.gain.setTargetAtTime(1.0, ctx.currentTime, 0.008);
+      } catch (_) {}
+      _gainFaded = false;
+    }
 
     final floatData = Float32List(samples.length);
     for (var i = 0; i < samples.length; i++) {
@@ -124,7 +162,7 @@ class AiPcmPlayer {
 
     final source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(ctx.destination);
+    source.connect(_gain ?? ctx.destination);
 
     final now = ctx.currentTime;
     if (_nextPlayTime < now) _nextPlayTime = now;
@@ -166,8 +204,29 @@ class AiPcmPlayer {
     _epoch++;
     _monitor?.cancel();
     _monitor = null;
-    _stopSources();
     final ctx = _ctx;
+    final gain = _gain;
+    if (ctx != null && gain != null && _activeSources.isNotEmpty) {
+      // Fade out over ~40ms before stopping sources: an immediate
+      // source.stop() mid-waveform produces an audible click/pop, which
+      // barge-in-heavy lessons hit constantly.
+      try {
+        final now = ctx.currentTime;
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setTargetAtTime(0.0, now, 0.012);
+        _gainFaded = true;
+        _stopTimer?.cancel();
+        _stopTimer = Timer(const Duration(milliseconds: 64), _stopSources);
+        try {
+          _nextPlayTime = now + 0.07;
+        } catch (_) {}
+        return;
+      } catch (_) {
+        _stopSources();
+      }
+    } else {
+      _stopSources();
+    }
     if (ctx != null) {
       try {
         _nextPlayTime = ctx.currentTime;
@@ -179,7 +238,11 @@ class AiPcmPlayer {
     _epoch++;
     _monitor?.cancel();
     _monitor = null;
+    _stopTimer?.cancel();
+    _stopTimer = null;
     _feedCallback = null;
+    _gain = null;
+    _gainFaded = false;
     _stopSources();
     final ctx = _ctx;
     _ctx = null;

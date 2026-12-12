@@ -566,6 +566,31 @@ class ResponseBoardSyncRegistry:
         if response_id:
             self._by_response.pop(response_id, None)
 
+    def release_unflushed(self, response_id: str | None) -> list[str]:
+        """Release a cancelled response's unflushed sync events as orphans.
+
+        A speaking response that adopted a silent tool response's board
+        events may be cancelled (barge-in) before its manifest is sent.
+        Discarding its tracker then loses those events forever: the
+        client still holds the board events under the producing response,
+        which never speaks and never completes, wedging its reveal queue
+        head-of-line (live 2026-12-12: board stayed blank despite writes
+        settling ok). Re-orphaning lets the NEXT speaking response adopt
+        the events and manifest them normally. Trackers whose manifest
+        was already sent are simply discarded (the client owns them).
+        """
+        if not response_id:
+            return []
+        tracker = self._by_response.pop(response_id, None)
+        if tracker is None or tracker.flushed or not tracker.events:
+            return []
+        orphan = self.get_or_create(f"orphan:{response_id}")
+        if orphan is None:
+            return []
+        for record in tracker.events:
+            orphan.register_event(record)
+        return [response_id]
+
     def adopt_orphans_into(self, target_response_id: str) -> list[str]:
         """Move sync records from silent (tool-only) responses to the speaker.
 
