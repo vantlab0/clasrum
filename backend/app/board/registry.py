@@ -154,27 +154,31 @@ def _duplicate_plan_result(document: Mapping[str, Any], intent: Any) -> dict[str
     return None
 
 
+def _normalized_line_key(value: Any) -> str:
+    """Duplicate key ignoring math delimiters/markup wrappers and spacing.
+
+    The same integral written as `$$...$$`, `\\(...\\)` and plain text is ONE
+    board line: wrapper-only variants must dedupe (fresh rollover sessions
+    caused exactly those repeats). Style/color differences do not make it new.
+    """
+    text = str(value or "")
+    for token in ("$$", r"\(", r"\)", "$", "**", "=="):
+        text = text.replace(token, " ")
+    return "".join(text.split()).casefold()  # spacing around operators is not content
+
+
 def _duplicate_text_result(document: Mapping[str, Any], payload: Mapping[str, Any]) -> dict[str, Any] | None:
     """Return an acknowledgement for an already-present logical text line."""
-    text_key = _semantic_key(payload.get("text"))
+    text_key = _normalized_line_key(payload.get("text"))
     if not text_key:
         return None
-    style_key = _semantic_key(payload.get("style") or "body")
-    heading_key = str(payload.get("heading_level") or 0)
-    color_key = _semantic_key(payload.get("color"))
     for element in document.get("elements", []) or []:
         if not isinstance(element, Mapping) or element.get("removed_at_sequence") is not None:
             continue
         if element.get("type") not in {"write_text", "write_heading", "write_definition", "write_bullet_list"}:
             continue
         existing = element.get("payload") if isinstance(element.get("payload"), Mapping) else {}
-        if _semantic_key(existing.get("text")) != text_key:
-            continue
-        if _semantic_key(existing.get("style") or element.get("style") or "body") != style_key:
-            continue
-        if str(existing.get("heading_level") or 0) != heading_key:
-            continue
-        if _semantic_key(existing.get("color") or element.get("color")) != color_key:
+        if _normalized_line_key(existing.get("text")) != text_key:
             continue
         return {
             "ok": True,

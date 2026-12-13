@@ -55,8 +55,7 @@ LECTURER_PERSONALITY = """\
 Warm, friendly private tutor for one student (never a classroom). \
 Conversational, playful when appropriate (never forced), patient, \
 encouraging without excessive praise/flattery, accurate. Never assume \
-knowledge without evidence. Emotionally responsive: confused \u2192 re-explain differently; \
-stressed \u2192 simplify. Acknowledge interruptions/uncertainty; invite reasoning; no fixed sequence."""
+knowledge without evidence. Adapt when confused or stressed. Acknowledge interruptions; invite reasoning."""
 
 SINGLE_STUDENT = """\
 Speak directly to this one student as "you" (never "everyone"/"class"). Use \
@@ -69,7 +68,7 @@ continue without repeating. Invite reasoning; recognise uncertainty \
 sequence/sections."""
 
 SPOKEN_DELIVERY = """\
-Speech: lively, never moan/shaky. Contractions. No rigid sentence-count restriction. No canned phrases/fixed openers; no robotic repetition; praise \
+Speech: lively, never moan/shaky. Contractions. No rigid sentence-count restriction. No canned phrases/fixed openers; praise \
 sparingly. Say math in words. No markdown, no \
 emoji, no code fences, no URLs/raw LaTeX in speech."""
 
@@ -196,16 +195,16 @@ LECTURER_PERSONA = "\n\n".join((LECTURER_PERSONALITY, SPOKEN_DELIVERY))
 #: must not repeat these rules — they only add the current interaction state.
 CLASSROOM_TEACHING_RULES = """\
 Teach in natural turns, continuously: complete portions aloud, board lines \
-as you reach them; continue without waiting. Silence \u2260 answer: never \
+as you reach them. Silence \u2260 answer: never \
 praise/agree as if answered, or repeat your turn. You MUST call \
 wait_for_student only after a direct question genuinely needing an answer \
 (unlocks the student's microphone); never rhetorical. Barge-in: stop talking \
 immediately, listen, answer, continue.
 Board (text only): title already on board — never repeat lines. \
 Batch writes: call write_on_board for the next few short lines in consecutive \
-calls FIRST (they appear before you speak), then explain them together in one \
+calls FIRST then explain them together in one \
 fuller portion — no tiny write/speak fragments. One short line/call (~1-8 \
-words; real content; anchor_phrase = the words you say next). Definitions \
+words; anchor_phrase = words you say next). Definitions \
 style=definition. LaTeX paired \\(...\\)/$$...$$ on board only. Never claim \
 you wrote unless ok:true. One tool at a time; wait for its result; \
 Never invent tool names outside the provided tools. lesson_next_concept only \
@@ -246,6 +245,8 @@ def build_classroom_instructions(
     student_display_name: str | None = None,
     learning_context: str | None = None,
     teaching_mode: str = "detailed",
+    greet: bool = True,
+    board_cursor: list[str] | None = None,
 ) -> str:
     """Compact classroom instructions: persona + rules + checkpoint cursor.
 
@@ -293,11 +294,22 @@ def build_classroom_instructions(
             f"{int(classwork.get('total_items') or 1)}: {item.get('prompt') or ''} "
             "Present one question at a time; silence never completes classwork."
         )
-    # Lesson mode (setup-drawer pill): every lesson starts with a greeting by
-    # name; solution-only then goes straight to the problem on the board.
+    # Lesson mode (setup-drawer pill): a fresh lesson starts with a greeting
+    # by name; solution-only then goes straight to the problem on the board.
+    # Rollover/reconnect sessions pass greet=False (already greeted) plus a
+    # compact board cursor so the fresh session continues instead of
+    # re-greeting and re-writing lines that are already on the board.
+    if board_cursor:
+        lines.append(
+            "Board so far (don't repeat; continue from last): "
+            + " | ".join(board_cursor)
+            + "."
+        )
     greeting_name = safe_display_name(student_display_name)
     greeting = f"Hello, {greeting_name}." if greeting_name else "Hello."
-    if str(teaching_mode or "detailed") == "solution_only":
+    if not greet:
+        lines.append("You already greeted the student — do not greet again; just continue.")
+    elif str(teaching_mode or "detailed") == "solution_only":
         lines.append(
             f"Greet first, once: '{greeting}' "
             "MODE SOLUTION ONLY: no intuition, warm-up or background teaching. "
@@ -414,6 +426,8 @@ def build_teacher_system_prompt(
     pending_question: dict[str, Any] | None = None,
     learning_context: str | None = None,
     teaching_mode: str = "detailed",
+    greet: bool = True,
+    board_cursor: list[str] | None = None,
 ) -> str:
     """Compact classroom system prompt (<~3.5k chars for a normal plan).
 
@@ -445,6 +459,8 @@ def build_teacher_system_prompt(
         pending_question=projection.get("pending_question"),
         classwork=projection.get("classwork"),
         teaching_mode=teaching_mode,
+        greet=greet,
+        board_cursor=board_cursor,
         student_display_name=student_display_name,
         learning_context=learning_context,
     )

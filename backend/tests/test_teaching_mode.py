@@ -174,3 +174,17 @@ async def test_solution_mode_initial_seed_writes_question_first() -> None:
     assert "SOLUTION-ONLY" in prompt
     assert "write the question/problem on the board" in prompt
     assert "No intuition" in prompt
+
+
+def test_rollover_instructions_do_not_greet_again_and_carry_board_cursor() -> None:
+    text = _teacher_instructions(
+        _DETAIL,
+        student_display_name="Ada",
+        teaching_mode="solution_only",
+        greet=False,
+        board_cursor=[r"\int \frac{4x^2-3x}{x} dx", "Factor denominator"],
+    )
+    assert "do not greet again" in text.lower()
+    assert "Greet first" not in text
+    assert "Board so far" in text
+    assert "Factor denominator" in text

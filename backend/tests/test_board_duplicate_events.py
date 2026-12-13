@@ -55,6 +55,29 @@ def test_repeated_text_write_is_acknowledged_without_a_new_element():
     ) is None
 
 
+def test_same_line_in_different_math_wrappers_is_a_duplicate():
+    """Rollover sessions rewrote the same integral as $$..$$, \\(..\\) and plain."""
+    document = {
+        "elements": [{
+            "element_id": "el_9",
+            "event_id": "evt_9",
+            "type": "write_text",
+            "created_sequence": 9,
+            "payload": {"text": r"$$ \int \frac{4x^2 - 3x - 4}{x^3} \, dx $$", "style": "equation", "color": "primary"},
+        }]
+    }
+    for variant in (
+        r"\( \int \frac{4x^2 - 3x - 4}{x^3} \, dx \)",
+        r"\int \frac{4x^2 - 3x - 4}{x^3} \, dx",
+        r"$$\int \frac{4x^2-3x-4}{x^3} \, dx$$",
+    ):
+        duplicate = _duplicate_text_result(
+            document, {"text": variant, "style": "body", "color": "blue"}
+        )
+        assert duplicate is not None, variant
+        assert duplicate["element_id"] == "el_9"
+
+
 def test_repeated_visual_intent_is_acknowledged_without_a_new_plan():
     duplicate = _duplicate_plan_result(
         _PLAN_DOCUMENT, "Draw   the photosynthesis cycle."

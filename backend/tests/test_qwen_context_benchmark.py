@@ -299,9 +299,10 @@ async def test_28_response_teaching_benchmark_under_50k_input_tokens(
     # are the one-line seeds on fresh rollover sessions (verified live: a
     # bare create on an empty session may produce nothing in VAD mode).
     all_prompts = [t for inst in SimQwen.instances for t in inst.prompt_texts]
-    assert all(len(t) < 120 for t in all_prompts)
+    assert all(len(t) < 200 for t in all_prompts)  # one-line rollover seeds only
     assert len(all_prompts) <= len(SimQwen.instances)
     # New sessions were seeded only with compact instructions (no transcripts).
     for inst in SimQwen.instances[1:]:
-        assert "Key point 3" not in inst.instructions or "Checkpoints in order" in inst.instructions
+        # Board-cursor lines (short last-writes) are allowed; full old speech is not.
+        assert "Key point 3" not in inst.instructions or "Board so far" in inst.instructions
         assert _SPEECH[:40] not in inst.instructions

@@ -1204,6 +1204,16 @@ class LessonRealtimeHub:
                 raise RuntimeError("Qwen Realtime transport is not configured")
             qwen = self._qwen_factory()
             socket.qwen = qwen
+            # Greet only on a genuinely fresh lesson (no board content beyond
+            # the title and no completed checkpoints); reconnects get the
+            # board cursor instead so the tutor continues without re-greeting
+            # or re-writing lines already on the board.
+            _connect_proj = _checkpoint_projection(detail)
+            _connect_greet = (
+                len(board_events) <= 1
+                and not _connect_proj.get("completed_checkpoint_ids")
+            )
+            _connect_cursor = [] if _connect_greet else _board_cursor_lines(board_events)
             try:
                 await asyncio.wait_for(
                     qwen.connect(
@@ -1212,6 +1222,8 @@ class LessonRealtimeHub:
                             student_display_name=socket.student_display_name,
                             learning_description=learning_description,
                             teaching_mode=socket.teaching_mode,
+                            greet=_connect_greet,
+                            board_cursor=_connect_cursor or None,
                         ),
                         tools=_openai_tools(_desired_tool_names(_checkpoint_projection(detail))),
                     ),
@@ -5859,6 +5871,7 @@ class LessonRealtimeHub:
                     student_display_name=socket.student_display_name,
                     projection=projection,
                     teaching_mode=socket.teaching_mode,
+                    greet=False,
                 )
             )
             socket.checkpoint_changed_since_rollover = False
@@ -6015,6 +6028,8 @@ class LessonRealtimeHub:
                 learning_description=learning_description,
                 projection=projection,
                 teaching_mode=socket.teaching_mode,
+                greet=False,
+                board_cursor=await _recent_board_cursor(lesson_id) or None,
             )
             tools = _openai_tools(_desired_tool_names(projection))
             settings = get_settings()
@@ -6150,7 +6165,7 @@ class LessonRealtimeHub:
             seed = "Continue teaching the current checkpoint"
             if socket.current_checkpoint_title:
                 seed += f": {socket.current_checkpoint_title}"
-            seed += "."
+            seed += ". Do not greet again and do not repeat lines already on the board; continue from the last board line."
             await self._prompt_text(socket, seed, reason="qwen_rollover_continuation")
         except asyncio.CancelledError:
             socket.qwen_rollover_in_progress = False
@@ -8555,6 +8570,49 @@ async def _classroom_projection_for_lesson(lesson_id: str) -> dict[str, Any]:
     return classroom_checkpoint_state({}, pending_question=pending)
 
 
+def _board_cursor_lines(events: Any, *, limit: int = 2) -> list[str]:
+    """Last written board lines, stripped to short plain text (rollover cursor).
+
+    A fresh Qwen session has no memory of the board; without this cursor it
+    re-greets and re-writes the question and completed steps. Only the last
+    few lines are carried — never the full board history.
+    """
+    lines: list[str] = []
+    for event in reversed(list(events or [])):
+        payload = getattr(event, "payload", None)
+        if isinstance(event, Mapping):
+            payload = event.get("payload") or {}
+        if not isinstance(payload, Mapping):
+            continue
+        raw = ""
+        for key in ("text", "latex", "term"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                raw = val
+                break
+        if not raw:
+            continue
+        for token in ("$$", r"\(", r"\)", "$", "**", "=="):
+            raw = raw.replace(token, " ")
+        text = " ".join(raw.split())[:45].strip()
+        if text and text not in lines:
+            lines.append(text)
+        if len(lines) >= limit:
+            break
+    lines.reverse()
+    return lines
+
+
+async def _recent_board_cursor(lesson_id: str) -> list[str]:
+    try:
+        async with session_scope() as db:
+            events = await BoardService().get_events(db, lesson_id)
+        return _board_cursor_lines(events)
+    except Exception:  # pragma: no cover - cursor is best-effort
+        logger.debug("board cursor fetch failed lesson=%s", lesson_id, exc_info=True)
+        return []
+
+
 def _teacher_instructions(
     detail: Mapping[str, Any] | Any,
     *,
@@ -8563,6 +8621,8 @@ def _teacher_instructions(
     pending_question: dict[str, Any] | None = None,
     projection: Mapping[str, Any] | None = None,
     teaching_mode: str = "detailed",
+    greet: bool = True,
+    board_cursor: list[str] | None = None,
 ) -> str:
     """Build the compact Qwen classroom session instructions.
 
@@ -8591,6 +8651,8 @@ def _teacher_instructions(
         pending_question=proj.get("pending_question"),
         classwork=proj.get("classwork"),
         teaching_mode=teaching_mode,
+        greet=greet,
+        board_cursor=board_cursor,
         student_display_name=student_display_name,
         learning_context=str(context) if context else None,
     )

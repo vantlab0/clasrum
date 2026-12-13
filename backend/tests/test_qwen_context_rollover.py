@@ -200,6 +200,7 @@ async def test_rollover_replaces_session_and_flushes_pending_audio_once() -> Non
         assert socket.pending_audio_frames == []
         # New session seeded with compact instructions only (no transcripts).
         assert "Current checkpoint" in new.instructions or "Lesson:" in new.instructions
+        assert "do not greet again" in new.instructions.lower()
         # One minimal seed prompt on the fresh session (bare create on an
         # empty session may produce nothing in VAD mode), then one create.
         assert len(new.prompt_texts) == 1 and "Continue teaching" in new.prompt_texts[0]
