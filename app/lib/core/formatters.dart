@@ -84,13 +84,16 @@ String clockDuration(int seconds) {
   return '${two(minutes)}:${two(secs)}';
 }
 
-/// Compact spent-time label for cards: `45s`, `12m`, `1h 20m`.
+/// Compact spent-time label for cards: `45s`, `3m 21s`, `1h 20m 5s`.
+/// Seconds are always shown from one minute up, so a 201s session reads
+/// `3m 21s spent` rather than a bare `3m` with the seconds hidden.
 String spentLabel(int seconds) {
   final safe = seconds < 0 ? 0 : seconds;
   if (safe < 60) return '${safe}s';
   final minutes = safe ~/ 60;
-  if (minutes < 60) return '${minutes}m';
-  return '${minutes ~/ 60}h ${minutes % 60}m';
+  final secs = safe % 60;
+  if (minutes < 60) return '${minutes}m ${secs}s';
+  return '${minutes ~/ 60}h ${minutes % 60}m ${secs}s';
 }
 
 /// Compact token count: `950`, `12.3k`, `1.2M`.

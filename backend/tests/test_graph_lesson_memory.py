@@ -145,12 +145,12 @@ def test_realtime_instructions_require_title_then_text():
 
     lowered = instructions.lower()
     # The title is written at connect (server-side, before Qwen connects).
-    assert "already written on the board" in lowered
+    assert "already on board" in lowered
     # Text-only classroom: no diagram tool is advertised.
     assert "illustrate_on_board" not in lowered
     assert "text only" in lowered
     # "Start teaching immediately" is carried by the one-time initial seed
     # prompt, not repeated in every session instruction copy.
     assert "natural turns" in lowered
-    assert "==highlight==" in lowered  # highlight markup (highlight=true knob dropped)
+    assert "style=definition" in lowered  # highlight knob dropped; definitions carry emphasis
     # bold is server-default for definitions; not a model-supplied knob any more.

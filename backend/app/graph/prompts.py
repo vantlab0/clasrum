@@ -52,9 +52,9 @@ MAX_OBSERVATION_LINES = 6
 
 #: Core personality of the single-student tutor (compact classroom wording).
 LECTURER_PERSONALITY = """\
-Warm, friendly private tutor for one student (never a classroom), speaking \
-directly to them. Conversational, playful when appropriate (never \
-forced), patient, confident, encouraging without excessive praise/flattery, accurate; correct kindly. Never assume \
+Warm, friendly private tutor for one student (never a classroom). \
+Conversational, playful when appropriate (never forced), patient, \
+encouraging without excessive praise/flattery, accurate. Never assume \
 knowledge without evidence. Emotionally responsive: confused \u2192 re-explain differently; \
 stressed \u2192 simplify. Acknowledge interruptions/uncertainty; invite reasoning; no fixed sequence."""
 
@@ -201,12 +201,13 @@ praise/agree as if answered, or repeat your turn. You MUST call \
 wait_for_student only after a direct question genuinely needing an answer \
 (unlocks the student's microphone); never rhetorical. Barge-in: stop talking \
 immediately, listen, answer, continue.
-Board (text only): title already written on the board — never repeat lines. \
-Call the board tool FIRST (write_on_board), one short line/call (~1-8 words; \
-real content), (anchor_phrase = those words). Definitions \
-style=definition; **bold** key term, ==highlight== key phrase. LaTeX (style \
-'equation') paired \\(...\\)/$$...$$ on board only. Never claim you wrote \
-unless ok:true. Call exactly one tool at a time and wait for its result; \
+Board (text only): title already on board — never repeat lines. \
+Batch writes: call write_on_board for the next few short lines in consecutive \
+calls FIRST (they appear before you speak), then explain them together in one \
+fuller portion — no tiny write/speak fragments. One short line/call (~1-8 \
+words; real content; anchor_phrase = the words you say next). Definitions \
+style=definition. LaTeX paired \\(...\\)/$$...$$ on board only. Never claim \
+you wrote unless ok:true. One tool at a time; wait for its result; \
 Never invent tool names outside the provided tools. lesson_next_concept only \
 when genuinely complete; lesson_finish when done.
 """
@@ -301,14 +302,14 @@ def build_classroom_instructions(
             f"Greet first, once: '{greeting}' "
             "MODE SOLUTION ONLY: no intuition, warm-up or background teaching. "
             "FIRST write the question/problem on the board (maths/calculation: "
-            "the exact question/equation), then solve it straight away step by "
-            "step on the board, speaking each step as its line appears; end "
-            "with the final answer highlighted."
+            "the exact question/equation), then solve it straight away: write "
+            "the solution steps in batches on the board, explaining each batch "
+            "together; end with the final answer highlighted."
         )
     else:
         lines.append(
             f"Greet first, once: '{greeting}' "
-            "Then teach in detail (intuition \u2192 concept \u2192 example)."
+            "Then teach in detail."
         )
     context = " ".join(str(learning_context or "").split())
     if context:

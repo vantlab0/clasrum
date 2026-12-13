@@ -5818,12 +5818,18 @@ class LessonRealtimeHub:
             for gate in socket.response_gates.values()
         ):
             return False
-        # A student utterance already appended/committed to the old session
-        # would be lost by closing it. Passive listening with no appended
-        # frames (silence only) is safe: live frames are buffered instead.
-        if socket.audio_turn_active and socket.audio_appended_chunks > 0:
+        # An ANSWER turn (mic unlocked for a pending question) must never be
+        # discarded, and neither may a turn the provider has segmented
+        # (pending/vad ids above). A passive-listening VAD turn (barge_in/
+        # listen origin) with appended chunks but NO provider segment yet is
+        # safe to roll over: those frames are unsegmented room audio, live
+        # frames during the handoff are buffered to the new session, and the
+        # recency check below defers while the student is audibly speaking
+        # right now. (The old blanket chunks rule blocked rollover forever
+        # in passive VAD lessons, letting Qwen history grow unbounded.)
+        if socket.audio_turn_active and socket.student_turn_origin == "answer":
             return False
-        if socket.last_student_speech_at and (time.monotonic() - socket.last_student_speech_at) < 1.0:
+        if socket.last_student_speech_at and (time.monotonic() - socket.last_student_speech_at) < 2.0:
             return False
         return True
 

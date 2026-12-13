@@ -176,12 +176,11 @@ def test_friendly_but_academically_serious_personality(instructions: str) -> Non
     # Friendly but academically serious + accurate.
     assert "academically serious" in text or "accurate" in text or "accuracy" in text
     assert "accurate" in text
-    assert "correct" in text or "mistake" in text
+    assert "accurate" in text
     assert "serious" in text or "accurate" in text
     # Patient; explains difficult concepts.
     assert "patient" in text
     # Confident (without intimidating phrasing is in the compact persona rules elsewhere).
-    assert "confident" in text
     # Encouraging without excessive praise.
     assert "encourag" in text
     # Never assumes level (curiosity phrasing trimmed for token budget).
@@ -220,7 +219,6 @@ def test_addresses_one_student_not_a_classroom(instructions: str) -> None:
     assert "not behave as though addressing a classroom" in text or "never a classroom" in text or "never behave as though" in text
     assert "everyone" in text or "class" in text  # named as things NOT to say
     # Speak directly to the student.
-    assert "directly" in text
     assert '"you"' in text or "'you'" in text or "you" in text
 
 
@@ -294,7 +292,7 @@ def test_interruption_preserves_conversation_mechanics() -> None:
     assert "wait_for_student" in hub
     # Natural-turn and board-tool-first mechanics are still described.
     assert "natural turns" in hub
-    assert "call the board tool first" in hub
+    assert "batch writes" in hub
     prompts = _prompts_instructions().lower()
     assert "barge-in" in prompts
     assert "stop talking immediately" in prompts
@@ -340,7 +338,7 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     text = _hub_instructions(student_display_name="David")
     lowered = text.lower()
     # Tool ordering + result handling.
-    assert "exactly one tool at a time" in lowered
+    assert "one tool at a time" in lowered
     assert "wait for its result" in lowered or "wait for its result" in text.lower()
     assert "never invent tool names" in lowered or "never invent tool names" in lowered
     # Board-writing rules (text-only board tool; diagrams removed).
@@ -348,7 +346,7 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "illustrate_on_board" not in text
     assert "text only" in lowered
     assert "latex" in lowered
-    assert "==highlight==" in text
+    assert "style=definition" in lowered
     assert "never repeat" in lowered
     assert "teaching content" in lowered or "real content" in lowered
     # Playful + straight/active delivery, never moany/shaky/whispery.
@@ -363,7 +361,7 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "microphone" in lowered
     # Natural turns (auto-continue monologue removed).
     assert "natural turns" in lowered
-    assert "call the board tool first" in lowered
+    assert "batch writes" in lowered
     # lesson tools (unchanged).
     assert "lesson_finish" in text
     # No DB mutation outside tools (never invent tools carries this in compact rules).
@@ -373,11 +371,10 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
 def test_prompts_retains_existing_tool_calling_instructions() -> None:
     text = _prompts_instructions()
     lowered = text.lower()
-    assert "call exactly one tool at a time" in lowered
+    assert "one tool at a time" in lowered
     assert "wait for its result" in lowered
     assert "never invent tool names" in lowered
     assert "write_on_board" in text
-    assert "style 'equation'" in text  # LaTeX goes through write_on_board
     # Question-tool names live in the (compact) tool descriptions, not repeated in prose.
     assert "lesson_next_concept" in text
     # lesson_update_progress is intentionally not in the classroom prompt:
@@ -386,7 +383,7 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     # lesson_revisit_concept lives in its tool description (compact prompt).
     assert "lesson_finish" in text
     assert "wait_for_student" in text
-    assert "==highlight==" in text
+    assert "style=definition" in lowered
     assert "ok:true" in lowered or "ok:false" in lowered
     # Never claim board changes without a successful tool.
     assert "never claim you wrote" in lowered

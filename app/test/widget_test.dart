@@ -11,8 +11,10 @@ void main() {
   test('spentLabel formats compact spent time', () {
     expect(spentLabel(-1), '0s');
     expect(spentLabel(45), '45s');
-    expect(spentLabel(12 * 60), '12m');
-    expect(spentLabel(80 * 60), '1h 20m');
+    expect(spentLabel(201), '3m 21s');
+    expect(spentLabel(12 * 60), '12m 0s');
+    expect(spentLabel(80 * 60), '1h 20m 0s');
+    expect(spentLabel(3661), '1h 1m 1s');
   });
 
   test('compactTokens formats counts compactly', () {

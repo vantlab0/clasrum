@@ -25,8 +25,7 @@ def test_shared_prompt_documents_supported_markup() -> None:
     prompt = _teacher_prompt()
     assert "\\(" in prompt
     assert "$$" in prompt
-    assert "**bold**" in prompt
-    assert "==highlight==" in prompt
+    assert "style=definition" in prompt.lower()
     # LaTeX is documented generically (paired delimiters); the long feature
     # list (roots/matrices/Greek/...) is intentionally not repeated per prompt.
     assert "Never invent tool names outside the provided tools." in prompt
@@ -40,7 +39,5 @@ def test_live_hub_instructions_document_supported_markup() -> None:
     )
     assert "\\(" in instructions
     assert "$$" in instructions
-    assert "**bold**" in instructions
-    assert "==highlight==" in instructions
-    assert "==highlight==" in instructions
+    assert "style=definition" in instructions.lower()
     # bold=true is intentionally no longer a model-supplied knob (server defaults).

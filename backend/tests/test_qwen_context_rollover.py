@@ -216,6 +216,41 @@ async def test_rollover_replaces_session_and_flushes_pending_audio_once() -> Non
 
 
 @pytest.mark.asyncio
+async def test_rollover_proceeds_during_passive_vad_listening() -> None:
+    hub = LessonRealtimeHub()
+    made = []
+
+    def factory():
+        qwen = FakeQwen()
+        made.append(qwen)
+        return qwen
+
+    hub._qwen_factory = factory
+    old = FakeQwen()
+    socket = _socket(old)
+    socket.audio_turn_active = True
+    socket.student_turn_origin = "barge_in"
+    socket.audio_appended_chunks = 5
+    socket.last_student_speech_at = 0.0
+    socket.pending_audio_frames = ["AA"]
+    socket.qwen_task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    try:
+        await hub._rollover_qwen_session(socket, origin_response_id="r1", reason="test")
+        assert len(made) == 1
+        assert socket.qwen is made[0]
+        assert made[0].audio_frames == ["AA"]
+        assert old.closed is True
+    finally:
+        socket.closed.set()
+        if socket.qwen_task is not None:
+            socket.qwen_task.cancel()
+            try:
+                await socket.qwen_task
+            except asyncio.CancelledError:
+                pass
+
+
+@pytest.mark.asyncio
 async def test_rollover_abort_flushes_buffered_audio_back_to_old_session(monkeypatch) -> None:
     hub = LessonRealtimeHub()
     made: list[FakeQwen] = []
