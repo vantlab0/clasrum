@@ -20,6 +20,11 @@ def _assert_summary_shape(item: dict) -> None:
         "started_at",
         "last_activity_at",
         "ended_at",
+        "time_spent_seconds",
+        "input_tokens",
+        "output_tokens",
+        "total_tokens",
+        "billed_tokens",
         "has_transcript",
         "has_notes",
         "board_revision",
@@ -247,9 +252,10 @@ async def test_resume_before_end(
     assert board["board_events"] == []
 
 
-async def test_resume_ended_lesson_prompts_for_notes(
+async def test_resume_ended_lesson_is_permanently_closed(
     client, seeded_student, auth_headers, make_lesson, append_turns
 ):
+    """Ended sessions never re-enter live: resume is a 409, state unchanged."""
     lesson = await make_lesson(seeded_student)
     await append_turns(lesson["id"], ["Explain differentiation.", ("student", "I see.")])
     await client.post(
@@ -261,15 +267,19 @@ async def test_resume_ended_lesson_prompts_for_notes(
         f"/api/v1/lessons/{lesson['id']}/resume",
         headers=auth_headers(seeded_student),
     )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["needs_notes_prompt"] is False
-    assert body["transcript_cursor"] == 2
-    assert body["lesson"]["status"] == "live"
-    assert body["lesson"]["ended_at"] is None
+    assert response.status_code == 409, response.text
+    assert response.json()["error"]["code"] == "conflict"
+
+    detail = await client.get(
+        f"/api/v1/lessons/{lesson['id']}", headers=auth_headers(seeded_student)
+    )
+    assert detail.status_code == 200
+    body = detail.json()
+    assert body["status"] == "completed"
+    assert body["ended_at"] is not None
 
 
-async def test_ended_lesson_without_transcript_does_not_prompt(
+async def test_ended_lesson_without_transcript_stays_closed(
     client, seeded_student, auth_headers, make_lesson
 ):
     lesson = await make_lesson(seeded_student)
@@ -282,8 +292,7 @@ async def test_ended_lesson_without_transcript_does_not_prompt(
         f"/api/v1/lessons/{lesson['id']}/resume",
         headers=auth_headers(seeded_student),
     )
-    assert response.status_code == 200
-    assert response.json()["needs_notes_prompt"] is False
+    assert response.status_code == 409, response.text
 
 
 async def test_unknown_lesson_is_404(client, seeded_student, auth_headers):

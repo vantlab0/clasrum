@@ -84,6 +84,27 @@ String clockDuration(int seconds) {
   return '${two(minutes)}:${two(secs)}';
 }
 
+/// Compact spent-time label for cards: `45s`, `12m`, `1h 20m`.
+String spentLabel(int seconds) {
+  final safe = seconds < 0 ? 0 : seconds;
+  if (safe < 60) return '${safe}s';
+  final minutes = safe ~/ 60;
+  if (minutes < 60) return '${minutes}m';
+  return '${minutes ~/ 60}h ${minutes % 60}m';
+}
+
+/// Compact token count: `950`, `12.3k`, `1.2M`.
+String compactTokens(int tokens) {
+  final safe = tokens < 0 ? 0 : tokens;
+  if (safe < 1000) return '$safe';
+  if (safe < 1000000) {
+    final v = safe / 1000;
+    return '${v.toStringAsFixed(v >= 100 ? 0 : 1)}k';
+  }
+  final v = safe / 1000000;
+  return '${v.toStringAsFixed(v >= 100 ? 0 : 1)}M';
+}
+
 /// `42%` (input is a 0..1 fraction, tolerating 0..100 from legacy payloads).
 String percentLabel(double fraction) {
   final normalized = fraction > 1 ? fraction / 100 : fraction;

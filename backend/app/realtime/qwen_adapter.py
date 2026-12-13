@@ -51,6 +51,9 @@ VAD_TURN_DETECTION_VALUES = frozenset(
 # them (inventing client parameters risks session.update rejections).
 TURN_DETECTION_THRESHOLD_RANGE = (-1.0, 1.0)
 SILENCE_DURATION_MS_RANGE = (200, 6000)
+# Sentinel distinguishing "use configured turn detection" from an explicit
+# ``None`` (manual) passed by a session rollover preserving negotiated VAD.
+_UNSET_TURN_DETECTION = object()
 
 
 def _clamp_silence_duration_ms(silence_ms: int) -> int:
@@ -160,7 +163,20 @@ class QwenRealtimeSession:
         self.negotiated_turn_detection: str | None = None
         self.negotiated_session_turn_detection: Any = None
 
-    async def connect(self, instructions: str, tools: list[dict[str, Any]]) -> None:
+    async def connect(
+        self,
+        instructions: str,
+        tools: list[dict[str, Any]],
+        *,
+        turn_detection: Any = _UNSET_TURN_DETECTION,
+    ) -> None:
+        """Open a fresh Qwen session (empty server-side conversation).
+
+        ``turn_detection`` defaults to the configured value. A rollover may
+        pass the previously negotiated session turn-detection explicitly
+        (including ``None`` for manual) to preserve the live VAD contract
+        across the handoff instead of reverting to configuration.
+        """
         settings = get_settings()
         url = f"{REALTIME_URL}?model={MODEL}"
         headers = {
@@ -184,7 +200,13 @@ class QwenRealtimeSession:
         # voice-activity detection + server turn detection.
         configured = str(getattr(settings, "qwen_turn_detection", "manual") or "manual")
         silence_ms = int(getattr(settings, "qwen_vad_silence_ms", 500) or 500)
-        turn_detection: dict[str, Any] | None = build_turn_detection(configured, silence_ms)
+        if turn_detection is _UNSET_TURN_DETECTION:
+            turn_detection = build_turn_detection(configured, silence_ms)
+        else:
+            # Explicit rollover value: dict (VAD) or None (manual), preserved
+            # verbatim and still validated against the session.updated echo.
+            turn_detection = dict(turn_detection) if isinstance(turn_detection, dict) else None
+            configured = str(turn_detection.get("type")) if isinstance(turn_detection, dict) else "manual"
         logger.warning(
             "turn detection configured (configured=%s, wire=%s)",
             configured, turn_detection,
@@ -295,6 +317,40 @@ class QwenRealtimeSession:
             {
                 "type": "session.update",
                 "session": {"turn_detection": turn_detection},
+            }
+        )
+
+    async def update_instructions(self, instructions: str) -> None:
+        """Replace session instructions via ``session.update``.
+
+        Per Alibaba Qwen-Omni-Realtime docs, ``session.update`` replaces the
+        instructions value but does NOT erase the server-side conversation
+        history. Omni-Realtime documents no ``conversation.item.truncate`` /
+        ``conversation.item.delete`` (those belong to the separate
+        Qwen-Audio-Realtime API and must not be copied here). Discarding
+        accumulated history therefore requires a fresh session (rollover),
+        which the hub performs only at safe response boundaries.
+        """
+        await self._send(
+            {
+                "type": "session.update",
+                "session": {"instructions": instructions},
+            }
+        )
+
+    async def update_tools(self, tools: list[dict[str, Any]]) -> None:
+        """Replace the exposed tool list via ``session.update``.
+
+        Verified live against qwen3.8-omni-flash-realtime: adding and
+        removing tools mid-session is accepted and reflected in subsequent
+        response usage. Like instruction replacement, this does not erase
+        conversation history. The hub only calls this at safe response
+        boundaries (never mid-response), so no call can be stranded.
+        """
+        await self._send(
+            {
+                "type": "session.update",
+                "session": {"tools": tools},
             }
         )
 

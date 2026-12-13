@@ -4,11 +4,13 @@ import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 
-/// Premium upgrade screen.
+/// Premium upgrade screen (superseded by the wallet screen).
 ///
 /// No payment/subscription integration exists in the current app configuration.
 /// This screen presents the upgrade entry point without simulating purchases or
-/// inventing plan/pricing/subscription status.
+/// inventing plan/pricing/subscription status. Wallet charging now lives in
+/// `features/wallet/wallet_screen.dart`; this placeholder is kept only so any
+/// stale route to it keeps compiling.
 class UpgradeScreen extends StatelessWidget {
   const UpgradeScreen({super.key});
 

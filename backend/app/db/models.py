@@ -12,6 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -130,6 +131,22 @@ class Lesson(IdMixin, TimestampMixin, Base):
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Actual Qwen realtime usage reported in response.done events, accumulated
+    # by the realtime hub (input/output split; total is derived). Zero for
+    # lessons taught before usage capture existed.
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    # Accumulated connected (live) seconds across all sockets of this lesson.
+    # Unlike ended_at-started_at this excludes time the lesson sat paused or
+    # was reopened days later, so it is the correct "time spent" measure.
+    live_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Content tokens actually introduced by this session: each response's
+    # output plus the growth of its history-inclusive input (the system
+    # prompt/tool schemas are counted once, when first seen — NOT re-counted
+    # on every response the way Alibaba bills them). This is the user-facing
+    # "tokens used in this session"; input/output_tokens above remain the
+    # billed sums. Zero for lessons taught before content tracking existed.
+    content_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     notes_prompted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     session_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
@@ -409,3 +426,99 @@ class Upload(IdMixin, TimestampMixin, Base):
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     storage_path: Mapped[str] = mapped_column(String(1000), nullable=False)
     kind: Mapped[str] = mapped_column(String(32), default="file", nullable=False)  # image|document|file
+
+
+# ---------------------------------------------------------------------------
+# Wallet (Bachs bank-transfer checkout top-ups -> internal balance)
+#
+# Money is stored as integer kobo (NGN minor units) internally; decimal
+# strings ("200.00") are only used at the Bachs API boundary. Balances are
+# derived from the append-only WalletTransaction ledger AND mirrored on
+# Wallet.balance_kobo for atomic conditional debits.
+# ---------------------------------------------------------------------------
+
+
+class Wallet(IdMixin, TimestampMixin, Base):
+    __tablename__ = "wallets"
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
+    balance_kobo: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+
+class WalletTransaction(IdMixin, TimestampMixin, Base):
+    """Append-only wallet ledger entry (credits positive, debits negative)."""
+
+    __tablename__ = "wallet_transactions"
+    __table_args__ = (
+        UniqueConstraint("reference", name="uq_wallet_txn_reference"),
+        UniqueConstraint("bachs_charge_id", name="uq_wallet_txn_charge"),
+        Index("ix_wallet_txn_student_created", "student_id", "created_at"),
+    )
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # topup_credit | lesson_debit | lesson_refund | adjustment
+    type: Mapped[str] = mapped_column(String(32), nullable=False)
+    amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    balance_after_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Idempotency/business key, e.g. "topup:<topup_id>" / "lesson:<lesson_id>".
+    reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    bachs_charge_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bachs_checkout_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lesson_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="SET NULL"), nullable=True
+    )
+    topup_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("wallet_topups.id", ondelete="SET NULL"), nullable=True
+    )
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class WalletTopup(IdMixin, TimestampMixin, Base):
+    """One Bachs bank-transfer checkout created to fund a wallet."""
+
+    __tablename__ = "wallet_topups"
+    __table_args__ = (
+        UniqueConstraint("reference", name="uq_wallet_topup_reference"),
+        UniqueConstraint("bachs_charge_id", name="uq_wallet_topup_charge"),
+        Index("ix_wallet_topup_student_created", "student_id", "created_at"),
+    )
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Our reference sent to Bachs and echoed back on the webhook
+    # (unique per Bachs account, max 128 chars).
+    reference: Mapped[str] = mapped_column(String(128), nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
+    # Gross amount the user asked to pay, in kobo.
+    amount_kobo: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # Amount actually credited to the wallet (settlement_amount) once paid.
+    credited_kobo: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    processing_fee_kobo: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # pending | credited | failed | expired
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    bachs_checkout_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    bachs_charge_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    checkout_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class BachsWebhookEvent(IdMixin, TimestampMixin, Base):
+    """Every verified Bachs webhook delivery, kept for dedupe + reconciliation."""
+
+    __tablename__ = "bachs_webhook_events"
+    __table_args__ = (UniqueConstraint("event_id", name="uq_bachs_event_id"),)
+
+    event_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    bachs_charge_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bachs_checkout_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reference: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    processed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Raw event envelope as delivered (already signature-verified).
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

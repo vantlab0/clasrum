@@ -198,6 +198,21 @@ async def _upsert_plan_row(db: Any, lesson_id: str, plan: dict[str, Any]) -> Non
     objectives = list(plan.get("objectives") or [])
     concepts = list(plan.get("concepts") or [])
     full = _json_safe(dict(plan))
+    if row is not None:
+        # LangGraph checkpoint state is normalized to minimal checkpoints;
+        # the relational plan row keeps the full generated plan for
+        # REST/MinGPT reads. Never overwrite a stored library with its
+        # absence in the minimal checkpoint projection.
+        stored_existing = dict(getattr(row, "plan", None) or {})
+        for key in (
+            "prerequisites", "teaching_stages", "examples", "understanding_checks",
+            "exercises", "final_assessment", "completion_criteria",
+            "assessment_checkpoints",
+        ):
+            if key not in full and stored_existing.get(key):
+                full[key] = _json_safe(stored_existing[key])
+        if not objectives and row.objectives:
+            objectives = list(row.objectives)
     if row is None:
         db.add(
             LessonPlan(

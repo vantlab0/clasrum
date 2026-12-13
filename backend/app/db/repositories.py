@@ -28,9 +28,13 @@ from app.db.models import (
     StudentConceptMastery,
     StudentLearningObservation,
     StudentLearningProfile,
+    BachsWebhookEvent,
     User,
     VideoSearchCache,
     VideoWatchHistory,
+    Wallet,
+    WalletTopup,
+    WalletTransaction,
 )
 
 DEFAULT_PAGE_SIZE = 50
@@ -547,6 +551,25 @@ async def delete_student_data(db: AsyncSession, student_id: str) -> None:
     loading for a potentially large data set.
     """
     lesson_ids = select(Lesson.id).where(Lesson.student_id == student_id)
+
+    # Wallet rows (and the Bachs webhook deliveries that funded them)
+    # belong to the student just like lessons do.
+    topup_references = (
+        await db.execute(
+            select(WalletTopup.reference).where(WalletTopup.student_id == student_id)
+        )
+    ).scalars().all()
+    await db.execute(
+        delete(WalletTransaction).where(WalletTransaction.student_id == student_id)
+    )
+    await db.execute(delete(WalletTopup).where(WalletTopup.student_id == student_id))
+    await db.execute(delete(Wallet).where(Wallet.student_id == student_id))
+    if topup_references:
+        await db.execute(
+            delete(BachsWebhookEvent).where(
+                BachsWebhookEvent.reference.in_(list(topup_references))
+            )
+        )
 
     await db.execute(delete(LessonNote).where(LessonNote.student_id == student_id))
     await db.execute(

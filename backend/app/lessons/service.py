@@ -110,6 +110,10 @@ async def create_lesson(
     db: AsyncSession, student: User, request: dtos.CreateLessonRequest
 ) -> Lesson:
     """Create the DB lesson and initialise its LangGraph state + plan."""
+    # Lesson creation itself is free. Wallet billing is per minute of live
+    # session time and starts in the realtime hub when the live socket
+    # opens (see app.payments.live_billing); a student who cannot cover
+    # the first minute is stopped there with the top-up alert.
     # Attached images are converted to a text equivalent (vision model,
     # LaTeX for math/physics) that REPLACES the description area; the
     # realtime tutor then receives text only — raw image delivery is the
@@ -271,8 +275,43 @@ async def list_lessons(
         )
         for lesson in lessons
     ]
+    totals = await _usage_totals(db, student.id, status=status)
     return dtos.LessonListResponse(
-        items=items, total=int(total), limit=int(limit), offset=int(offset)
+        items=items,
+        total=int(total),
+        limit=int(limit),
+        offset=int(offset),
+        total_time_spent_seconds=totals[0],
+        total_input_tokens=totals[1],
+        total_output_tokens=totals[2],
+        total_tokens=totals[3],
+        total_billed_tokens=totals[1] + totals[2],
+    )
+
+
+async def _usage_totals(
+    db: AsyncSession, student_id: str, *, status: str | None = None
+) -> tuple[int, int, int, int]:
+    """(time_spent, billed_input, billed_output, display_total) over all lessons.
+
+    Summed with the same per-lesson definitions the cards display
+    (``time_spent_seconds`` / ``display_total_tokens`` mappers), so the
+    totals always equal the sum of the cards. Per-student lesson counts
+    are small; loading the rows is fine.
+    """
+    from sqlalchemy import select
+
+    from app.contracts.mappers import display_total_tokens, time_spent_seconds
+
+    stmt = select(Lesson).where(Lesson.student_id == student_id)
+    if status is not None:
+        stmt = stmt.where(Lesson.status == status)
+    rows = (await db.execute(stmt)).scalars().all()
+    return (
+        sum(time_spent_seconds(row) for row in rows),
+        sum(max(int(getattr(r, "input_tokens", 0) or 0), 0) for r in rows),
+        sum(max(int(getattr(r, "output_tokens", 0) or 0), 0) for r in rows),
+        sum(display_total_tokens(row) for row in rows),
     )
 
 
@@ -328,9 +367,16 @@ async def resume_lesson(
     """Re-open a lesson for a live session.
 
     Returns ``(lesson, board_snapshot, transcript_cursor, needs_notes_prompt)``.
-    The notes prompt is evaluated against the state *before* re-opening, so a
-    finished lesson that was never turned into notes still asks the student.
+
+    Ended lessons (completed/abandoned) are permanently closed: resuming one
+    for a live session is a conflict. Their board/transcript remain readable
+    through the normal GET endpoints.
     """
+    if lesson.status in ENDED_STATUSES:
+        raise errors.conflict(
+            "This session has ended and cannot be reopened.",
+            details={"lesson_id": lesson.id, "status": lesson.status},
+        )
     prompt = await needs_notes_prompt(db, lesson)
     state = await graph_service.load_lesson_state(lesson.id)
     if state is None:
@@ -347,11 +393,7 @@ async def resume_lesson(
 
     now = utcnow()
     lesson.last_activity_at = now
-    if lesson.status in ENDED_STATUSES:
-        # "Continue Live Session": reopen the session; keep ended_at cleared.
-        lesson.status = LessonStatus.LIVE
-        lesson.ended_at = None
-    elif lesson.status in RESUMABLE_STATUSES:
+    if lesson.status in RESUMABLE_STATUSES:
         lesson.status = LessonStatus.LIVE
         if lesson.started_at is None:
             lesson.started_at = now
@@ -409,6 +451,8 @@ async def end_lesson(
     started = ensure_utc(lesson.started_at)
     if started is not None:
         # When finishing, elapsed = full duration so remaining_seconds is 0.
+        # (Actual time spent for display lives in live_seconds /
+        # time_spent_seconds; elapsed_seconds keeps its teaching meaning.)
         lesson.elapsed_seconds = int(lesson.duration_minutes or 0) * 60
     else:
         lesson.elapsed_seconds = 0

@@ -181,6 +181,10 @@ async def test_initial_teaching_resume_does_not_restart() -> None:
     assert "Resume this live lesson" in prompt
     assert "Do not repeat already completed content" in prompt
     assert "Start the live lesson now" not in prompt
+    # Tiny-context reseeding: only the last taught concept, no state dump.
+    assert "Last taught: chlorophyll" in prompt
+    assert "Current lesson state" not in prompt
+    assert len(prompt) < 900
 
 
 @pytest.mark.asyncio

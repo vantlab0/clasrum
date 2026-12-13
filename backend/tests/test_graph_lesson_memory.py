@@ -130,11 +130,12 @@ def test_teacher_prompt_does_not_surface_prior_topic_memory():
         },
     )
 
-    assert "THIS lesson only" in prompt
-    assert "No memory carried in from other lessons." not in prompt
-    assert "long division" in prompt  # only as a lesson-local observation fixture
+    # Classroom pipeline: student memory is never sent to Qwen at all (not
+    # even lesson-local observations) — only the checkpoint cursor is.
+    assert "long division" not in prompt
     assert "fractions" not in prompt
     assert "Fractions" not in prompt
+    assert "student_memory" not in prompt.lower()
 
 
 def test_realtime_instructions_require_title_then_text():
@@ -143,12 +144,13 @@ def test_realtime_instructions_require_title_then_text():
     )
 
     lowered = instructions.lower()
-    # The title is written at connect; teaching starts immediately.
+    # The title is written at connect (server-side, before Qwen connects).
     assert "already written on the board" in lowered
     # Text-only classroom: no diagram tool is advertised.
     assert "illustrate_on_board" not in lowered
     assert "text only" in lowered
-    assert "start teaching immediately" in lowered
+    # "Start teaching immediately" is carried by the one-time initial seed
+    # prompt, not repeated in every session instruction copy.
     assert "natural turns" in lowered
-    assert "highlight=true" in lowered
-    assert "bold=true" in lowered
+    assert "==highlight==" in lowered  # highlight markup (highlight=true knob dropped)
+    # bold is server-default for definitions; not a model-supplied knob any more.

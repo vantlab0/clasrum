@@ -95,6 +95,12 @@ class ApiException implements Exception {
       case 'qwen_unavailable':
         return 'The live tutor is temporarily unavailable. '
             'Please try again in a few seconds.';
+      case 'insufficient_funds':
+        return 'Not enough wallet balance for a live tutorial. '
+            'Top up your wallet from the profile menu, then try again.';
+      case 'payments_unavailable':
+        return 'Wallet top-ups are not available right now. '
+            'Please try again later.';
       case 'internal_error':
         return 'Something went wrong on our side. '
             'Your lesson is safe — please try again.';
@@ -157,6 +163,8 @@ String _codeFromStatus(int statusCode) {
   switch (statusCode) {
     case 401:
       return 'unauthorized';
+    case 402:
+      return 'insufficient_funds';
     case 403:
       return 'forbidden';
     case 404:

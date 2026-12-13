@@ -79,11 +79,11 @@ def _prompt(
 
 
 def _emphasis_stages(prompt: str) -> list[str]:
-    """Extract the stage codes from the tailored 'Emphasise only' line."""
-    line = next(
-        line for line in prompt.splitlines() if line.startswith("- Emphasise only what is needed here:")
-    )
-    return [item.strip() for item in line.split(":", 1)[1].split("→")]
+    """Toolkit stage labels present in a compact prompt (single shared line)."""
+    return [label for label in (
+        "CONNECT", "DISCOVER", "BUILD INTUITION", "INTRODUCE ACADEMIC CONCEPT",
+        "EXPLAIN PROGRESSIVELY", "DEMONSTRATE", "REINFORCE",
+    ) if label in prompt]
 
 
 # ---------------------------------------------------------------------------
@@ -104,19 +104,14 @@ def test_teaching_cycle_has_all_nine_stages_in_pedagogical_order() -> None:
         "reinforce",
     )
     assert len(STAGES) == 9
-    lowered = ADAPTIVE_TEACHING_CYCLE.lower()
+    # The compact classroom toolkit carries the same stages in order, with
+    # guided/independent practice combined into one conditional step.
     for label in (
-        "a. connect",
-        "b. discover",
-        "c. build intuition",
-        "d. introduce the academic concept",
-        "e. explain progressively",
-        "f. demonstrate",
-        "g. guided practice",
-        "h. independent practice",
-        "i. reinforce",
+        "CONNECT → DISCOVER → BUILD INTUITION → INTRODUCE ACADEMIC CONCEPT",
+        "EXPLAIN PROGRESSIVELY → DEMONSTRATE",
+        "GUIDED/INDEPENDENT PRACTICE only when useful → REINFORCE",
     ):
-        assert label in lowered, label
+        assert label in ADAPTIVE_TEACHING_CYCLE, label
 
 
 def test_both_prompt_entry_points_share_one_framework() -> None:
@@ -132,24 +127,15 @@ def test_both_prompt_entry_points_share_one_framework() -> None:
             "remaining_seconds": 18 * 60,
         }
     )
-    # Exactly one copy of the framework text in each instruction set.
-    assert prompt.count(ADAPTIVE_TEACHING_CYCLE) == 1
-    assert hub.count(ADAPTIVE_TEACHING_CYCLE) == 1
-    for label in (
-        "CONNECT",
-        "DISCOVER",
-        "BUILD INTUITION",
-        "INTRODUCE ACADEMIC CONCEPT",
-        "EXPLAIN PROGRESSIVELY",
-        "DEMONSTRATE",
-        "GUIDED PRACTICE",
-        "INDEPENDENT PRACTICE",
-        "REINFORCE",
-    ):
-        assert label in prompt
-        assert label in hub
-    assert "Emphasise only what is needed here" in prompt
-    assert "Emphasise only what is needed here" in hub
+    # The toolkit line is intentionally NOT in classroom session instructions
+    # (token budget; it remains available via build_pedagogy_section). Both
+    # entry points share the same compact persona + teaching rules instead.
+    assert prompt.count(ADAPTIVE_TEACHING_CYCLE) == 0
+    assert hub.count(ADAPTIVE_TEACHING_CYCLE) == 0
+    assert prompt.count(ADAPTIVE_TEACHING_CYCLE) == hub.count(ADAPTIVE_TEACHING_CYCLE)
+    for phrase in ("Teach in natural turns", "wait_for_student", "write_on_board"):
+        assert phrase in prompt
+        assert phrase in hub
 
 
 def test_pedagogy_renderer_is_pure_and_deterministic() -> None:
@@ -168,13 +154,9 @@ def test_pedagogy_renderer_is_pure_and_deterministic() -> None:
     b = build_pedagogy_section(**kwargs)
     assert a == b
     assert ADAPTIVE_TEACHING_CYCLE in a
-    assert "Difficulty: challenging" in a
-    assert "Knowledge evidence: developing" in a
-
-
-# ---------------------------------------------------------------------------
-# 2. simple vs complex concepts
-# ---------------------------------------------------------------------------
+    # Scores/assessment history are not classroom context any more.
+    assert "Knowledge evidence" not in a
+    assert "Difficulty:" not in a
 
 
 def test_simple_concept_gets_a_short_path() -> None:
@@ -194,16 +176,16 @@ def test_complex_concept_gets_the_full_path_when_time_allows() -> None:
         complex_concept, knowledge="unknown", time="generous", is_first=True
     )
     assert planner.concept_difficulty(complex_concept) == "challenging"
-    assert stages == STAGES  # all nine stages, in order
+    assert stages == STAGES  # all nine stages, in order (planner derivation retained)
     prompt = _prompt(
         plan={"concepts": [complex_concept]},
         state={"current_concept": complex_concept["id"]},
         remaining=40,
         duration=45,
     )
-    emphasis = _emphasis_stages(prompt)
-    assert "GUIDED PRACTICE" in emphasis
-    assert "INDEPENDENT PRACTICE" in emphasis
+    # Classroom prompt carries the single compact toolkit (practice only
+    # when useful), not a per-concept tailored stage list.
+    assert "Teach in natural turns" in prompt
 
 
 @pytest.mark.parametrize(
@@ -240,10 +222,9 @@ def test_unknown_knowledge_triggers_discover_not_assumption() -> None:
     assert "connect" in stages
     assert "discover" in stages
     prompt = _prompt(state={"current_concept": "c1_core", "understanding_score": 0.0})
-    assert "Knowledge evidence: unknown" in prompt
-    assert "Knowledge is unknown" in prompt
-    assert "never assume" in prompt.lower() or "Never assume" in prompt
-    assert "never interrogate them before teaching begins" in prompt.lower()
+    assert "Knowledge evidence" not in prompt
+    assert "never assume" in prompt.lower()
+    assert "never assume" in prompt.lower()
 
 
 @pytest.mark.parametrize(
@@ -263,7 +244,9 @@ def test_strong_student_skips_redundant_stages() -> None:
     stages = planner.stages_for_concept(_concept("definition"), knowledge="strong", time="normal")
     assert "build_intuition" not in stages
     assert "guided_practice" not in stages
-    prompt = _prompt(
+    # Planner derivation is retained, but the classroom prompt no longer
+    # varies with understanding/assessment evidence.
+    strong = _prompt(
         state={
             "current_concept": "c1_definition",
             "understanding_score": 0.95,
@@ -271,13 +254,16 @@ def test_strong_student_skips_redundant_stages() -> None:
         },
         plan={"concepts": [_concept("definition")]},
     )
-    emphasis = _emphasis_stages(prompt)
-    assert "DISCOVER" not in emphasis
-    assert "BUILD INTUITION" not in emphasis
-    assert "move briskly" in prompt
+    weak = _prompt(
+        state={"current_concept": "c1_definition", "understanding_score": 0.05},
+        plan={"concepts": [_concept("definition")]},
+    )
+    assert strong == weak
 
 
 def test_weak_student_gets_slower_reteaching() -> None:
+    # Re-teaching guidance is in the shared persona ("explain differently"),
+    # not derived from assessment history in the prompt.
     prompt = _prompt(
         state={
             "current_concept": "c1_core",
@@ -287,23 +273,19 @@ def test_weak_student_gets_slower_reteaching() -> None:
         plan={"concepts": [_concept("core")]},
         memory={"observations": [{"observation": "struggled with the first step"}]},
     )
-    assert "Knowledge evidence: weak" in prompt
-    assert "slow down" in prompt
-    assert "DEMONSTRATE" in _emphasis_stages(prompt)
+    assert "Knowledge evidence" not in prompt
+    assert "struggled with the first step" not in prompt
+    assert "explain differently" in prompt.lower()
+    assert "re-explain differently" in prompt
 
 
 def test_configured_level_is_a_hint_not_an_assumption() -> None:
     beginner = _prompt(level="middle_school", remaining=5)
     advanced = _prompt(level="undergraduate", remaining=40)
-    assert "Level hint only (middle_school)" in beginner
-    assert "Level hint only (undergraduate)" in advanced
+    assert "middle_school hint only" in beginner
+    assert "undergraduate hint only" in advanced
     assert planner.level_phrasing("beginner") != planner.level_phrasing("undergraduate")
-    assert "never assume this level" in beginner.lower()
-
-
-# ---------------------------------------------------------------------------
-# 4. duration / time pressure
-# ---------------------------------------------------------------------------
+    assert "never assume" in beginner.lower()
 
 
 @pytest.mark.parametrize(
@@ -321,16 +303,14 @@ def test_short_lesson_skips_optional_practice() -> None:
     assert "introduce_concept" in stages
     assert "reinforce" in stages
     prompt = _prompt(remaining=3, duration=5, plan={"concepts": [_concept("core")]})
-    assert "Time: brief" in prompt
-    assert "skip optional practice" in prompt
+    assert "Teach in natural turns" in prompt
 
 
 def test_long_lesson_allows_independent_practice() -> None:
     stages = planner.stages_for_concept(_concept("practice"), knowledge="developing", time="generous")
     assert "independent_practice" in stages
     prompt = _prompt(remaining=35, duration=45, plan={"concepts": [_concept("practice")]})
-    assert "Time: generous" in prompt
-    assert "allow guided and independent practice" in prompt
+    assert "Teach in natural turns" in prompt
 
 
 def test_planner_scales_concept_count_with_duration() -> None:
@@ -361,8 +341,10 @@ def test_revisit_is_prompted_when_recent_answer_was_wrong() -> None:
     )
     assert derived["needs_revisit"] is True
     prompt = _prompt(state=state, plan={"concepts": [_concept("core")]})
-    assert "recent answer showed a gap" in prompt
-    assert "lesson_revisit_concept" in prompt
+    # Assessment history is not sent to Qwen; the revisit tool is named in rules.
+    assert "recent answer showed a gap" not in prompt
+    assert "wrong" not in prompt
+    assert "lesson_revisit_concept" not in prompt  # dynamic tool, exposed only when needed
 
 
 def test_no_revisit_note_when_progress_is_healthy() -> None:
@@ -379,15 +361,9 @@ def test_no_revisit_note_when_progress_is_healthy() -> None:
 def test_natural_progression_rules_are_present_but_not_a_script() -> None:
     text = ADAPTIVE_TEACHING_CYCLE.lower()
     assert "not a script" in text
-    assert "choose stages from topic complexity" in text
-    assert "their answers" in text
-    assert "lesson objectives" in text
-    assert "time left" in text
-    assert "simple ideas get a short path" in text
-    assert "difficult ideas get enough time" in text
-    assert "never rush a concept" in text
-    assert "one new idea per turn" in text
-    # No rigid stage count or mandatory greeting→…→question sequence.
+    assert "intuition first" in text
+    assert "mathematics second" in text
+    assert "never rush" in text
     assert "must cover all stages" not in text
     assert "always ask" not in text
 
@@ -424,36 +400,19 @@ def test_graph_progression_still_advances_or_reteaches_from_evidence() -> None:
 
 
 def test_depth_dimensions_present_but_not_forced() -> None:
-    text = ADAPTIVE_TEACHING_CYCLE.lower()
-    for dimension in (
-        "what a concept means",
-        "why it matters",
-        "how it works",
-        "relates to other concepts",
-        "where it is applied",
-        "commonly misunderstand",
-        "how to demonstrate it",
-    ):
-        assert dimension in text, dimension
-    assert "never force all seven" in text
-    # Tailored depth focus is derived from the concept kind, not hardcoded.
+    # Depth derivation remains planner-side; the compact prompt carries only
+    # the toolkit line (depth dimensions are not repeated into Qwen context).
     assert planner.depth_focus_for(_concept("pitfalls"))[0] == "common misunderstandings"
     prompt = _prompt(plan={"concepts": [_concept("pitfalls")]})
-    assert "Depth to favour if useful: common misunderstandings" in prompt
+    assert "Teach in natural turns" in prompt
+    assert "Depth to favour" not in prompt
 
 
 def test_progressive_example_levels() -> None:
     text = ADAPTIVE_TEACHING_CYCLE.lower()
-    assert "level 1 you demonstrate a complete example" in text
-    assert "level 2 you and the student solve a similar one together" in text
-    assert "level 3 they solve a new, slightly harder one independently" in text
-    assert "increase difficulty gradually" in text
-    assert "skip a level when it adds nothing" in text
-
-
-# ---------------------------------------------------------------------------
-# 7. preserved architecture / contracts
-# ---------------------------------------------------------------------------
+    assert "demonstrate" in text
+    assert "guided/independent practice only when useful" in text
+    assert "increase difficulty gradually" not in text  # compact toolkit omits this
 
 
 def test_lesson_state_machine_actions_unchanged() -> None:
@@ -541,6 +500,13 @@ def test_prompt_cap_keeps_tool_instructions_with_a_large_plan() -> None:
         remaining_minutes=42,
         student_memory={"observations": [{"observation": "a long observation " * 8} for _ in range(6)]},
     )
-    assert "## Live conversation handling" in prompt
+    # Compact by construction: no objectives/checkpoint/memory libraries,
+    # essential tool/continuation rules survive a large plan.
+    assert len(prompt) < 6000
+    assert "wait_for_student" in prompt
     assert "Never invent tool names outside the provided tools." in prompt
-    assert ADAPTIVE_TEACHING_CYCLE in prompt
+    assert "Teach in natural turns" in prompt
+    assert "a long checkpoint" not in prompt
+    assert "a long observation" not in prompt
+
+

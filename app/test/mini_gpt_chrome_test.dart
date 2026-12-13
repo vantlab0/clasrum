@@ -1,5 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pwony/features/mingpt/mini_gpt_input_bar.dart';
 import 'package:pwony/features/mingpt/widgets/mini_gpt_chrome.dart';
 
 Widget _app({
@@ -11,6 +15,8 @@ Widget _app({
   required ValueChanged<String> onAttachment,
   required ValueChanged<String> onMenuAction,
   VoidCallback? onVoiceEnd,
+  List<PendingAttachment> pendingAttachments = const <PendingAttachment>[],
+  ValueChanged<PendingAttachment>? onRemoveAttachment,
 }) {
   return MaterialApp(
     home: MiniGptChrome(
@@ -18,6 +24,8 @@ Widget _app({
         MiniGptChatItem(id: 'c1', title: 'First chat'),
       ],
       activeChatId: 'c1',
+      pendingAttachments: pendingAttachments,
+      onRemoveAttachment: onRemoveAttachment,
       onNewChat: onNewChat,
       onSelectChat: onSelectChat,
       onSend: onSend,
@@ -62,8 +70,7 @@ void main() {
     expect(voice, 1);
   });
 
-  testWidgets('empty blue waveform button enters voice UI',
-      (tester) async {
+  testWidgets('empty blue waveform button enters voice UI', (tester) async {
     var voice = 0;
     var voiceEnd = 0;
 
@@ -85,8 +92,7 @@ void main() {
     expect(voice, 1);
   });
 
-  testWidgets('sidebar lists recent chats + new chat + menu',
-      (tester) async {
+  testWidgets('sidebar lists recent chats + new chat + menu', (tester) async {
     final selected = <String>[];
     String? menu;
     var newChats = 0;
@@ -125,5 +131,48 @@ void main() {
     await tester.tap(find.text('Settings'));
     await tester.pumpAndSettle();
     expect(menu, 'settings');
+  });
+
+  testWidgets('queued image attachment shows pill preview above composer',
+      (tester) async {
+    tester.view.physicalSize = const Size(420, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final removed = <PendingAttachment>[];
+    final attachment = PendingAttachment(
+      localPath: '',
+      name: 'board-photo.png',
+      mimeType: 'image/png',
+      isImage: true,
+      bytes: Uint8List.fromList(base64Decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=',
+      )),
+      uploadedUrl: '/api/v1/uploads/upload-1',
+      uploadId: 'upload-1',
+    );
+
+    await tester.pumpWidget(_app(
+      onNewChat: () {},
+      onSelectChat: (_) {},
+      onSend: (_) {},
+      onVoiceMode: () {},
+      onDictation: () {},
+      onAttachment: (_) {},
+      onMenuAction: (_) {},
+      pendingAttachments: <PendingAttachment>[attachment],
+      onRemoveAttachment: removed.add,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('board-photo.png'), findsOneWidget);
+    expect(find.text('Ready to send'), findsOneWidget);
+    expect(find.byType(Image), findsWidgets);
+
+    // The pill's remove button is the first close icon in tree order
+    // (the off-canvas sidebar carries later ones).
+    await tester.tap(find.byIcon(Icons.close).first);
+    await tester.pump();
+    expect(removed, <PendingAttachment>[attachment]);
   });
 }

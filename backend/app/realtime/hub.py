@@ -34,6 +34,7 @@ from enum import Enum
 from typing import Any, Protocol, runtime_checkable
 
 from fastapi import WebSocket, WebSocketDisconnect, status
+from sqlalchemy import update as _sa_update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnected
 
@@ -59,21 +60,23 @@ from app.db.models import Lesson
 from app.db.session import session_scope
 from app.graph import service as graph_service
 from app.graph.memory import retrieve_student_memory
+from app.graph.planner import concept_kind as _concept_kind
 from app.graph.prompts import (
-    LECTURER_PERSONA,
+    build_classroom_instructions,
     build_minigpt_voice_instructions,
-    build_pedagogy_section,
     safe_display_name,
-    student_name_line,
 )
 from app.graph.state import (
     CONVERSATION_MODE_GENERAL_CHAT,
     CONVERSATION_MODE_TOPIC_LEARNING,
+    classroom_checkpoint_state,
     normalize_conversation_mode,
     teaching_state,
 )
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
+from app.payments import live_billing
+from app.payments.money import format_kobo
 from app.lessons.transcripts import append_transcript_entry
 from app.realtime.board_sync import (
     MODE_PHRASE_ANCHOR,
@@ -98,6 +101,7 @@ CLOSE_SUPERSEDED = 4001  # newer socket took the lease
 CLOSE_FORBIDDEN = 4003  # not the lesson owner
 CLOSE_LESSON_ENDED = 4004
 CLOSE_QWEN_UNAVAILABLE = 4010
+CLOSE_BILLING_EXHAUSTED = 4021  # wallet cannot cover the next live minute
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
@@ -111,19 +115,36 @@ CLOSE_QWEN_UNAVAILABLE = 4010
 # and a tool chain only proceeds while the model actually makes new,
 # successful tool calls, so it cannot become an uncontrolled self-monologue.
 MAX_AUTO_CONTINUES_PER_TURN = 8
+# Continuous teaching: plain speech auto-continues are effectively unbounded
+# (the tutor keeps teaching until the student speaks/barge-in, asks a direct
+# question via wait_for_student, or finishes). The small cap above still
+# bounds the *recovery* paths (empty-response and idle watchdog resumes) so
+# a silent/empty model cannot spin forever re-billing history.
+MAX_PLAIN_AUTO_CONTINUES_PER_TURN = 10_000
 AUTO_CONTINUE_COOLDOWN_SECONDS = 3.5
-# Sent immediately before an automatic follow-up response so the tutor picks up
-# the lesson instead of hallucinating a student answer and praising it.
+# Qwen server-side context rollover: at a safe response boundary (no active
+# response/tool/wait/pending student turn), replace the Qwen session with a
+# fresh one seeded only from the compact checkpoint projection. This is the
+# only documented way to discard accumulated remote conversation history on
+# Qwen-Omni-Realtime (session.update does not erase it, and Omni documents no
+# conversation.item.truncate/delete). Rollover is triggered by a checkpoint
+# change or after this many responses, whichever comes first.
+QWEN_ROLLOVER_EVERY_RESPONSES = 2
+# Bounded queue for microphone frames arriving during a rollover handoff;
+# flushed exactly once, in order, to the new session.
+PENDING_AUDIO_MAX_FRAMES = 300
+_UNSET_TURN_DETECTION_SENTINEL = object()
+# Exceptional-recovery instruction ONLY (cancelled/failed/empty turns, barge-in
+# discards, watchdog/idle resumes on a live session). Normal auto-continuation
+# after a completed response is a bare guarded response.create — the rule
+# "continue teaching; silence is not an answer" lives in the compact session
+# instructions, so no synthetic user message is appended per teaching turn.
 AUTO_CONTINUE_INSTRUCTION = (
     "System instruction: Continue teaching naturally from where you left off. "
-    "No student has answered: do not say 'you are right', 'well done', 'thanks', "
-    "or repeat the student's name as if they had just spoken. Do not restart, "
-    "re-summarise, or comment on your own previous turn. Go straight to the next "
-    "small teaching step: write the content with the board tool first when needed, "
-    "then explain it aloud in short, natural speech, saying the key term as you "
-    "teach it (the board reveals in sync with your spoken words, so keep speaking "
-    "naturally and never wait in silence for the board). Pause with wait_for_student "
-    "only when you genuinely need the student's answer."
+    "No student has answered: do not praise/agree as if they had, restart, "
+    "repeat, or comment on your last turn. Teach the next meaningful part of "
+    "the current checkpoint (board first when needed, then speak); pause with "
+    "wait_for_student only when you genuinely need the student's answer."
 )
 
 # Diagnostic threshold for an unusually long audio gate. It never releases
@@ -236,6 +257,8 @@ MSG_USER_SPEECH_STARTED = "user.speech_started"  # provider VAD barge-in signal 
 MSG_MIC_UNLOCK = "mic.unlock"  # tutor asked a direct question needing an answer
 MSG_MIC_LOCK = "mic.lock"  # answer turn finished/cancelled
 MSG_SESSION_ENDED = "session.ended"
+MSG_BILLING_TICK = "billing.tick"  # a live minute was prepaid (wallet display)
+MSG_BILLING_EXHAUSTED = "billing.exhausted"  # balance cannot cover next minute; session ends
 MSG_ERROR = "error"
 MSG_PONG = "pong"
 
@@ -333,6 +356,10 @@ class ToolCallState:
     settled: bool = False
     ok: bool | None = None
     replay: bool = False
+    # A delta-only call that the authoritative response.done manifest does
+    # not contain was never really called: settle it as ignored so it neither
+    # blocks nor poisons (discards) the response's speech.
+    ignored: bool = False
 
 
 @dataclass
@@ -359,6 +386,9 @@ class ResponseGate:
     source_sequence_overflow: bool = False
     last_tool_sequence: int | None = None
     audio_gap_confirmed: bool = False
+    # Small confirmed sequence gaps that will be filled with silence at flush
+    # time instead of discarding the whole utterance.
+    gap_missing_sequences: list[int] = field(default_factory=list)
     gap_recovery_attempted: bool = False
     audio_only_recovery: bool = False
     has_board_call: bool = False
@@ -376,6 +406,9 @@ class ResponseGate:
     # manifest. Nothing may release speech before that boundary.
     manifest_received: bool = False
     manifest_call_ids: set[str] = field(default_factory=set)
+    # True when response.done carried an authoritative output list (as real
+    # Qwen always does); False for legacy/fake transports that omit it.
+    manifest_authoritative: bool = False
     pending_mic_unlock: dict[str, Any] | None = None
     calls: dict[str, ToolCallState] = field(default_factory=dict)
     late_calls: set[str] = field(default_factory=set)
@@ -392,7 +425,9 @@ class ResponseGate:
 
     def calls_settled_successfully(self) -> bool:
         return all(
-            call.settled and call.ok is True for call in self.calls.values()
+            call.settled and call.ok is True
+            for call in self.calls.values()
+            if not call.ignored
         )
 
     def can_release_audio(self) -> bool:
@@ -408,6 +443,63 @@ class ResponseGate:
 
     def has_unresolved_audio(self) -> bool:
         return bool(self.buffer) or self.has_pending_calls()
+
+
+def _usage_details_from_response_done(event: Any) -> dict[str, int] | None:
+    """Provider-reported usage detail from a Qwen ``response.done``, or None.
+
+    Reads ``response.usage`` (input/output/total plus
+    ``input_tokens_details.text_tokens`` / ``.audio_tokens``). Returns
+    ``None`` when the provider omitted usage entirely — callers must mark
+    that unavailable and never substitute character estimates for tokens.
+    A missing text/audio split member is reported as 0 only when the
+    top-level usage block itself was present.
+    """
+    if not isinstance(event, dict):
+        return None
+    usage: Any = None
+    response = event.get("response")
+    if isinstance(response, dict) and isinstance(response.get("usage"), dict):
+        usage = response["usage"]
+    elif isinstance(event.get("usage"), dict):
+        usage = event["usage"]
+    if not isinstance(usage, dict):
+        return None
+
+    def _int(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+    input_tokens = _int(usage.get("input_tokens"))
+    output_tokens = _int(usage.get("output_tokens"))
+    total_tokens = _int(usage.get("total_tokens"))
+    if input_tokens == 0 and output_tokens == 0 and total_tokens > 0:
+        input_tokens = total_tokens
+    if input_tokens == 0 and total_tokens > output_tokens:
+        input_tokens = total_tokens - output_tokens
+    if output_tokens == 0 and total_tokens > input_tokens:
+        output_tokens = total_tokens - input_tokens
+    if total_tokens == 0:
+        total_tokens = input_tokens + output_tokens
+    details = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), dict) else {}
+    return {
+        "input_tokens": input_tokens,
+        "text_tokens": _int(details.get("text_tokens")),
+        "audio_tokens": _int(details.get("audio_tokens")),
+        "output_tokens": output_tokens,
+        "total_tokens": total_tokens,
+    }
+
+
+def _usage_from_response_done(event: Any) -> tuple[int, int]:
+    """Extract ``(input_tokens, output_tokens)`` from a Qwen ``response.done``.
+
+    Kept for existing callers; returns ``(0, 0)`` when usage is unavailable
+    so synthetic/internal done events never invent consumption.
+    """
+    details = _usage_details_from_response_done(event)
+    if details is None:
+        return (0, 0)
+    return (details["input_tokens"], details["output_tokens"])
 
 
 @dataclass(eq=False)
@@ -515,6 +607,50 @@ class LessonSocket:
     # consecutive-recovery counter (reset whenever tutor audio arrives).
     idle_watchdog_task: asyncio.Task[None] | None = None
     idle_recovery_count: int = 0
+    # Per-minute wallet billing (live lessons only, when payments are on):
+    # the current prepaid minute's monotonic deadline and its ticker task.
+    billing_task: asyncio.Task[None] | None = None
+    billing_enabled: bool = False
+    billing_deadline: float = 0.0
+    billing_price_kobo: int = 0
+    # Actual Qwen token usage + live time for this socket, accumulated from
+    # real ``response.done`` usage blocks and flushed incrementally to the
+    # lesson row (see ``_flush_session_stats``). Pending counters hold only
+    # what has not been flushed yet, so a crash loses at most one response.
+    usage_input_tokens: int = 0
+    usage_output_tokens: int = 0
+    # Content-token tracking: previous response's (history-inclusive) input
+    # size on this socket, and content tokens not yet flushed. Per response,
+    # newly introduced input = max(0, input - previous input), so the prompt
+    # and history are counted once per session instead of per response.
+    prev_usage_input_tokens: int = 0
+    usage_content_tokens: int = 0
+    usage_response_ids: set[str] = field(default_factory=set)
+    # Detailed provider token accounting (never reset by DB flushes):
+    # cumulative per-socket (lesson) input/output split by modality, plus a
+    # count of responses whose provider usage was unavailable.
+    usage_cumulative_input_tokens: int = 0
+    usage_cumulative_text_tokens: int = 0
+    usage_cumulative_audio_tokens: int = 0
+    usage_cumulative_output_tokens: int = 0
+    usage_cumulative_total_tokens: int = 0
+    usage_response_count: int = 0
+    usage_unavailable_count: int = 0
+    # Minimal classroom checkpoint cursor (from LangGraph), used for compact
+    # Qwen instructions/resume/rollover seeding and token-log context.
+    current_checkpoint_id: str | None = None
+    current_checkpoint_title: str = ""
+    completed_checkpoint_ids: list[str] = field(default_factory=list)
+    checkpoint_changed_since_rollover: bool = False
+    # Qwen session rollover state (classroom sockets only; never voice_mode).
+    responses_since_qwen_rollover: int = 0
+    qwen_generation: int = 0
+    qwen_rollover_in_progress: bool = False
+    qwen_rollover_task: asyncio.Task[None] | None = None
+    pending_audio_frames: list[str] = field(default_factory=list)
+    current_tool_names: list[str] = field(default_factory=list)
+    stats_started_at: float = field(default_factory=time.monotonic)
+    stats_last_flush_at: float = field(default_factory=time.monotonic)
     # Lesson-start attached images (data URLs as stored at creation), the
     # transcoded JPEG payloads prepared from them, and delivery state.
     pending_images: list[str] = field(default_factory=list)
@@ -922,6 +1058,14 @@ class LessonRealtimeHub:
             if lesson.student_id != student.id:
                 await _send_close(socket, 403, CLOSE_FORBIDDEN, "Lesson belongs to another student")
                 return
+            if lesson.status in {"completed", "abandoned"}:
+                # Ended sessions are permanently closed: no re-entry into a
+                # live tutor session (the saved board stays readable via REST).
+                await _send_close(
+                    socket, 409, CLOSE_LESSON_ENDED,
+                    "This session has ended and cannot be reopened.",
+                )
+                return
             socket.student_id = student.id
             socket.student_display_name = safe_display_name(
                 getattr(student, "display_name", "") or ""
@@ -945,6 +1089,11 @@ class LessonRealtimeHub:
                         logger.debug("superseded socket already closing lesson=%s", lesson_id)
                     except Exception:  # pragma: no cover - best effort
                         logger.warning("failed to close superseded socket lesson=%s", lesson_id, exc_info=True)
+                await self._flush_session_stats(old)
+                await self._store_billing_credit(old)
+                if old.billing_task is not None:
+                    old.billing_task.cancel()
+                    old.billing_task = None
                 await self._cancel_pending_work(old, reason="superseded")
                 old.closed.set()
             self._sockets[lesson_id] = socket
@@ -958,6 +1107,45 @@ class LessonRealtimeHub:
                     "lesson_id": lesson_id,
                 }
             )
+
+            # Wallet gate: prepaid per-minute billing starts with the live
+            # session. No Qwen session (and no model spend) for a student
+            # who cannot cover the next minute; banked credit seconds from
+            # a disconnected prepaid minute are consumed first.
+            async with session_scope() as _billing_db:
+                _decision = await live_billing.begin_live_billing(
+                    _billing_db, socket.student_id, lesson_id, get_settings()
+                )
+            socket.billing_enabled = _decision.enabled
+            socket.billing_price_kobo = _decision.price_kobo
+            if _decision.enabled and not _decision.allowed:
+                await websocket.send_json(
+                    {
+                        MSG_TYPE: MSG_BILLING_EXHAUSTED,
+                        "lesson_id": lesson_id,
+                        "balance_ngn": format_kobo(_decision.balance_kobo),
+                        "price_per_minute_ngn": format_kobo(_decision.price_kobo),
+                        "billed_minutes": _decision.billed_minutes,
+                    }
+                )
+                await websocket.close(
+                    code=CLOSE_BILLING_EXHAUSTED, reason="wallet_exhausted"
+                )
+                return
+            if _decision.enabled:
+                socket.billing_deadline = time.monotonic() + (
+                    _decision.credit_seconds or live_billing.MINUTE_SECONDS
+                )
+                await websocket.send_json(
+                    {
+                        MSG_TYPE: MSG_BILLING_TICK,
+                        "lesson_id": lesson_id,
+                        "minute_index": _decision.minute_index,
+                        "balance_ngn": format_kobo(_decision.balance_kobo),
+                        "price_per_minute_ngn": format_kobo(_decision.price_kobo),
+                        "billed_minutes": _decision.billed_minutes,
+                    }
+                )
 
             # Load lesson detail + board snapshot + transcript cursor for session.ready.
             async with session_scope() as db:
@@ -1019,7 +1207,7 @@ class LessonRealtimeHub:
                             student_display_name=socket.student_display_name,
                             learning_description=learning_description,
                         ),
-                        tools=_openai_tools(),
+                        tools=_openai_tools(_desired_tool_names(_checkpoint_projection(detail))),
                     ),
                     timeout=max(1.0, float(settings.qwen_connect_timeout_seconds)),
                 )
@@ -1056,31 +1244,9 @@ class LessonRealtimeHub:
 
             # Record the actually-negotiated turn detection for this socket so
             # VAD event handling follows the live Qwen session, not a guess.
-            # The adapter validates session.updated and records its echo;
-            # trust that over the configured value whenever it is present
-            # (fake/test transports without the attribute fall back to the
-            # configured payload, preserving existing test doubles).
-            negotiated_td = getattr(socket.qwen, "negotiated_turn_detection", None)
-            negotiated_session_td = getattr(
-                socket.qwen, "negotiated_session_turn_detection", None
-            )
-            if negotiated_session_td is not None or hasattr(
-                socket.qwen, "negotiated_turn_detection"
-            ):
-                socket.session_turn_detection = negotiated_session_td
-                socket.negotiated_turn_detection_type = negotiated_td
-                socket.turn_detection_negotiated = negotiated_td is not None
-                socket.turn_detection_server_vad = socket.turn_detection_negotiated
-            else:
-                socket.turn_detection_server_vad = build_turn_detection(
-                    settings.qwen_turn_detection, settings.qwen_vad_silence_ms
-                ) is not None
-                socket.turn_detection_negotiated = socket.turn_detection_server_vad
-                socket.negotiated_turn_detection_type = (
-                    str(settings.qwen_turn_detection)
-                    if socket.turn_detection_server_vad
-                    else "manual"
-                )
+            self._record_negotiated_turn_detection(socket)
+            _remember_checkpoint(socket, _checkpoint_projection(detail))
+            socket.current_tool_names = _desired_tool_names(_checkpoint_projection(detail))
 
             # Send session.ready per §6.
             await socket.websocket.send_json(
@@ -1116,6 +1282,11 @@ class LessonRealtimeHub:
                 self._idle_teaching_watchdog(socket),
                 name=f"idle-watchdog-{lesson_id}",
             )
+            if socket.billing_enabled:
+                socket.billing_task = asyncio.create_task(
+                    self._billing_loop(socket),
+                    name=f"billing-{lesson_id}",
+                )
 
             # Deliver any lesson-start attached images before the first
             # teaching response (falls back to the first student turn).
@@ -1143,6 +1314,16 @@ class LessonRealtimeHub:
             await self.disconnect(socket)
 
     async def disconnect(self, socket: LessonSocket) -> None:
+        # Persist any tokens/live seconds counted since the last response
+        # before the Qwen task is cancelled below.
+        await self._flush_session_stats(socket)
+        await self._store_billing_credit(socket)
+        if socket.billing_task is not None:
+            socket.billing_task.cancel()
+            socket.billing_task = None
+        if socket.qwen_rollover_task is not None:
+            socket.qwen_rollover_task.cancel()
+            socket.qwen_rollover_task = None
         if socket.answer_wait_task is not None: socket.answer_wait_task.cancel()
         socket.answer_wait_task = None
         await self._lock_answer_mic(socket, reason="disconnected")
@@ -1174,6 +1355,237 @@ class LessonRealtimeHub:
                     and not self._startup_board_ready(socket)
                 ):
                     self._startup_active_lease.pop(socket.lesson_id, None)
+
+    async def _store_billing_credit(self, socket: LessonSocket) -> None:
+        """Bank the unused seconds of the current prepaid minute, once."""
+        if not socket.billing_enabled or not socket.billing_deadline:
+            return
+        remaining = socket.billing_deadline - time.monotonic()
+        socket.billing_deadline = 0.0
+        if remaining <= 1 or remaining >= live_billing.MINUTE_SECONDS:
+            return
+        try:
+            async with session_scope() as db:
+                await live_billing.store_billing_credit(
+                    db, socket.lesson_id, remaining
+                )
+        except Exception:  # pragma: no cover - credit is best-effort
+            logger.warning(
+                "failed to bank billing credit lesson=%s",
+                socket.lesson_id,
+                exc_info=True,
+            )
+
+    async def _count_response_usage(
+        self, socket: LessonSocket, event: dict[str, Any], response_id: str
+    ) -> None:
+        """Accumulate one real Qwen response's actual token usage.
+
+        Counted exactly once per ``response_id`` (a replayed/duplicate
+        ``response.done`` must not double-count), then flushed to the lesson
+        row along with the live seconds elapsed since the previous flush.
+        """
+        if socket.voice_mode:
+            return
+        # Tolerate minimal assignment-compatible socket doubles (tests):
+        # initialize detailed counters/checkpoint cursor when absent.
+        for _attr in (
+            "usage_cumulative_input_tokens", "usage_cumulative_text_tokens",
+            "usage_cumulative_audio_tokens", "usage_cumulative_output_tokens",
+            "usage_cumulative_total_tokens", "usage_response_count",
+            "usage_unavailable_count",
+        ):
+            if not hasattr(socket, _attr):
+                setattr(socket, _attr, 0)
+        if not hasattr(socket, "current_checkpoint_id"):
+            socket.current_checkpoint_id = None  # type: ignore[attr-defined]
+        if response_id:
+            if response_id in socket.usage_response_ids:
+                return
+            socket.usage_response_ids.add(response_id)
+            if len(socket.usage_response_ids) > 512:
+                socket.usage_response_ids = set(list(socket.usage_response_ids)[-256:])
+        details = _usage_details_from_response_done(event)
+        checkpoint = socket.current_checkpoint_id or "unknown"
+        if details is None:
+            # Provider omitted usage: mark unavailable, never estimate from
+            # characters/transcripts and label it as actual tokens.
+            socket.usage_unavailable_count += 1
+            socket.usage_response_count += 1
+            logger.info(
+                "qwen usage unavailable lesson=%s response_id=%s input_tokens=unavailable "
+                "text_tokens=unavailable audio_tokens=unavailable output_tokens=unavailable "
+                "cumulative_input_tokens=%s response_count=%s checkpoint=%s",
+                socket.lesson_id, response_id, socket.usage_cumulative_input_tokens,
+                socket.usage_response_count, checkpoint,
+            )
+            await self._flush_session_stats(socket)
+            return
+        input_tokens = details["input_tokens"]
+        output_tokens = details["output_tokens"]
+        socket.usage_input_tokens += input_tokens
+        socket.usage_output_tokens += output_tokens
+        socket.usage_cumulative_input_tokens += input_tokens
+        socket.usage_cumulative_text_tokens += details["text_tokens"]
+        socket.usage_cumulative_audio_tokens += details["audio_tokens"]
+        socket.usage_cumulative_output_tokens += output_tokens
+        socket.usage_cumulative_total_tokens += details["total_tokens"]
+        socket.usage_response_count += 1
+        if input_tokens > 0:
+            # Content increment: history growth since the previous response
+            # (full input on the first response of a socket, which counts
+            # the prompt/tool baseline once for the session).
+            socket.usage_content_tokens += max(
+                0, input_tokens - socket.prev_usage_input_tokens
+            ) + output_tokens
+            socket.prev_usage_input_tokens = input_tokens
+        else:
+            socket.usage_content_tokens += output_tokens
+        if input_tokens or output_tokens:
+            logger.info(
+                "qwen usage counted lesson=%s response_id=%s input_tokens=%s output_tokens=%s",
+                socket.lesson_id, response_id, input_tokens, output_tokens,
+            )
+        logger.info(
+            "qwen usage detail lesson=%s response_id=%s input_tokens=%s text_tokens=%s "
+            "audio_tokens=%s output_tokens=%s total_tokens=%s cumulative_input_tokens=%s "
+            "response_count=%s checkpoint=%s",
+            socket.lesson_id, response_id, input_tokens, details["text_tokens"],
+            details["audio_tokens"], output_tokens, details["total_tokens"],
+            socket.usage_cumulative_input_tokens, socket.usage_response_count, checkpoint,
+        )
+        await self._flush_session_stats(socket)
+
+    async def _flush_session_stats(self, socket: LessonSocket) -> None:
+        """Persist pending token usage + elapsed live seconds to the lesson.
+
+        Best-effort like the billing credit: on failure the pending counters
+        are kept and retried at the next response/disconnect, so usage is
+        never silently dropped just because one DB write failed.
+        """
+        if socket.voice_mode:
+            return
+        now = time.monotonic()
+        delta_seconds = max(0, int(now - socket.stats_last_flush_at))
+        delta_input = socket.usage_input_tokens
+        delta_output = socket.usage_output_tokens
+        delta_content = socket.usage_content_tokens
+        if (
+            delta_seconds == 0
+            and delta_input == 0
+            and delta_output == 0
+            and delta_content == 0
+        ):
+            return
+        try:
+            async with session_scope() as db:
+                result = await db.execute(
+                    _sa_update(Lesson)
+                    .where(Lesson.id == socket.lesson_id)
+                    .values(
+                        input_tokens=Lesson.input_tokens + delta_input,
+                        output_tokens=Lesson.output_tokens + delta_output,
+                        live_seconds=Lesson.live_seconds + delta_seconds,
+                        content_tokens=Lesson.content_tokens + delta_content,
+                    )
+                )
+            if result.rowcount == 1:
+                socket.usage_input_tokens -= delta_input
+                socket.usage_output_tokens -= delta_output
+                socket.usage_content_tokens -= delta_content
+                socket.stats_last_flush_at += delta_seconds
+        except Exception:  # pragma: no cover - stats are best-effort
+            logger.warning(
+                "failed to flush session stats lesson=%s",
+                socket.lesson_id,
+                exc_info=True,
+            )
+
+    async def _billing_loop(self, socket: LessonSocket) -> None:
+        """Prepaid-minute ticker for one live lesson socket.
+
+        Sleeps until the current prepaid minute elapses, debits the next
+        minute, and repeats. When the wallet cannot cover the next minute
+        the lesson is ended server-side, ``billing.exhausted`` is sent,
+        and the socket closes with ``CLOSE_BILLING_EXHAUSTED`` — the
+        client shows the top-up alert instead of reconnecting.
+        """
+        try:
+            while not socket.closed.is_set():
+                wait = socket.billing_deadline - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if socket.closed.is_set():
+                    return
+                async with session_scope() as db:
+                    decision = await live_billing.charge_next_minute(
+                        db, socket.student_id, socket.lesson_id, get_settings()
+                    )
+                if not decision.enabled:
+                    return
+                if decision.allowed:
+                    # Advance from the previous deadline (not from now) so
+                    # charge latency does not stretch billed minutes; if
+                    # the DB charge itself stalled past the boundary,
+                    # restart the minute from now instead of looping.
+                    next_deadline = (
+                        socket.billing_deadline + live_billing.MINUTE_SECONDS
+                    )
+                    now = time.monotonic()
+                    socket.billing_deadline = (
+                        next_deadline
+                        if next_deadline > now
+                        else now + live_billing.MINUTE_SECONDS
+                    )
+                    await socket.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_BILLING_TICK,
+                            "lesson_id": socket.lesson_id,
+                            "minute_index": decision.minute_index,
+                            "balance_ngn": format_kobo(decision.balance_kobo),
+                            "price_per_minute_ngn": format_kobo(decision.price_kobo),
+                            "billed_minutes": decision.billed_minutes,
+                        }
+                    )
+                    continue
+                await socket.websocket.send_json(
+                    {
+                        MSG_TYPE: MSG_BILLING_EXHAUSTED,
+                        "lesson_id": socket.lesson_id,
+                        "balance_ngn": format_kobo(decision.balance_kobo),
+                        "price_per_minute_ngn": format_kobo(decision.price_kobo),
+                        "billed_minutes": decision.billed_minutes,
+                    }
+                )
+                socket.lesson_finished = True
+                try:
+                    async with session_scope() as db:
+                        lesson = await db.get(Lesson, socket.lesson_id)
+                        if lesson is not None:
+                            await lessons_service.end_lesson(
+                                db, lesson, reason="wallet_exhausted"
+                            )
+                except Exception:  # pragma: no cover - lesson end is best-effort here
+                    logger.warning(
+                        "failed to end lesson on billing exhaustion lesson=%s",
+                        socket.lesson_id,
+                        exc_info=True,
+                    )
+                try:
+                    await socket.websocket.close(
+                        code=CLOSE_BILLING_EXHAUSTED, reason="wallet_exhausted"
+                    )
+                except Exception:  # pragma: no cover - best effort
+                    pass
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - a billing fault must not crash the hub
+            logger.warning(
+                "billing loop failed lesson=%s",
+                socket.lesson_id,
+                exc_info=True,
+            )
 
     # ------------------------------------------------------------------ voice --
     # MinGPT conversation voice sessions. Conversations are Lesson rows
@@ -2201,6 +2613,33 @@ class LessonRealtimeHub:
                 socket.lesson_id, exc_info=True,
             )
 
+    def _record_negotiated_turn_detection(self, socket: LessonSocket) -> None:
+        """Record the live session's negotiated turn detection on the socket.
+
+        The adapter validates ``session.updated`` and records its echo; trust
+        that over configuration whenever present (fake/test transports
+        without the attribute fall back to the configured payload).
+        """
+        settings = get_settings()
+        qwen = socket.qwen
+        negotiated_td = getattr(qwen, "negotiated_turn_detection", None)
+        negotiated_session_td = getattr(qwen, "negotiated_session_turn_detection", None)
+        if negotiated_session_td is not None or hasattr(qwen, "negotiated_turn_detection"):
+            socket.session_turn_detection = negotiated_session_td
+            socket.negotiated_turn_detection_type = negotiated_td
+            socket.turn_detection_negotiated = negotiated_td is not None
+            socket.turn_detection_server_vad = socket.turn_detection_negotiated
+        else:
+            socket.turn_detection_server_vad = build_turn_detection(
+                settings.qwen_turn_detection, settings.qwen_vad_silence_ms
+            ) is not None
+            socket.turn_detection_negotiated = socket.turn_detection_server_vad
+            socket.negotiated_turn_detection_type = (
+                str(settings.qwen_turn_detection)
+                if socket.turn_detection_server_vad
+                else "manual"
+            )
+
     @staticmethod
     def _configured_turn_detection_label(socket: LessonSocket | None = None) -> str:
         """The turn-detection label reported to the client (never hard-coded).
@@ -3036,6 +3475,19 @@ class LessonRealtimeHub:
                             diag_samples = 0
                     except Exception:  # pragma: no cover - diagnostics only
                         pass
+                    if socket.qwen_rollover_in_progress and not socket.voice_mode:
+                        # Session handoff in flight: buffer (bounded) instead
+                        # of appending to a closing/replaced session. Frames
+                        # are flushed exactly once, in order, after the new
+                        # session is ready (see _rollover_qwen_session).
+                        if len(socket.pending_audio_frames) < PENDING_AUDIO_MAX_FRAMES:
+                            socket.pending_audio_frames.append(b64)
+                        else:
+                            logger.warning(
+                                "qwen rollover pending-audio queue full; dropping frame lesson=%s buffered=%s",
+                                lesson_id, len(socket.pending_audio_frames),
+                            )
+                        continue
                     try:
                         await socket.qwen.append_audio(b64)
                     except Exception:  # pragma: no cover
@@ -3555,12 +4007,14 @@ class LessonRealtimeHub:
             )
             self._schedule_committed_turn_watchdog(socket, turn_id)
             return
-        await self._prompt_text(
+        # Bare guarded create: the student's just-committed utterance is
+        # already in Qwen's input buffer/context (preserved only for this
+        # interaction); the session instructions tell the tutor to answer it
+        # directly, then continue teaching. No synthetic prompt is appended.
+        await self._request_response(
             socket,
-            "System instruction: The student just answered. Answer what they "
-            "said directly first, then continue teaching the lesson smoothly "
-            "from where you left off. Do not wait for another question.",
             reason=f"student_answer_commit:{turn_id}:{request_id}",
+            force=True,
         )
 
     async def _interrupt_response_for_student_speech(
@@ -3659,13 +4113,29 @@ class LessonRealtimeHub:
         self,
         socket: LessonSocket,
         lesson_id: str,
+        *,
+        _generation: int | None = None,
     ) -> None:
-        """Bridge Qwen events -> client while tool calls run in managed tasks."""
+        """Bridge Qwen events -> client while tool calls run in managed tasks.
+
+        Bound to one Qwen session object/generation: after a rollover, a
+        stale reader (generation mismatch or a different session object)
+        exits immediately and can never apply old-session events to the new
+        session. Exactly one reader is live at any time.
+        """
         assert socket.qwen is not None
+        loop_qwen = socket.qwen
+        loop_generation = socket.qwen_generation if _generation is None else _generation
         audio_delta_count = 0
         try:
-            async for event in socket.qwen.iterate():
+            async for event in loop_qwen.iterate():
                 if socket.closed.is_set():
+                    break
+                if socket.qwen is not loop_qwen or socket.qwen_generation != loop_generation:
+                    logger.warning(
+                        "qwen loop ignoring stale session events lesson=%s generation=%s current=%s",
+                        lesson_id, loop_generation, socket.qwen_generation,
+                    )
                     break
                 socket.last_qwen_event_at = time.monotonic()
                 etype = str(event.get("type") or "")
@@ -4204,6 +4674,10 @@ class LessonRealtimeHub:
                         lesson_id, response_id, status,
                         [item.get("call_id") for item in self._function_calls_from_done(event)],
                     )
+                    # Record the model's actual token consumption for this
+                    # response (exactly once per response id) before any
+                    # finalize/flush handling below.
+                    await self._count_response_usage(socket, event, response_id)
                     first_done = gate is not None and not gate.manifest_received
                     if gate is not None:
                         # Qwen's response.done payload is the authoritative
@@ -4244,26 +4718,30 @@ class LessonRealtimeHub:
                                 call_id,
                             )
                         # A call observed only as a delta but absent from the
-                        # manifest can never settle. Settle it as failed instead
-                        # of holding audio until a watchdog expires.
+                        # authoritative manifest was never really called (it
+                        # was never submitted, so nothing to execute). Settle
+                        # it as ignored instead of failing it: failing here
+                        # used to cancel the response's entire speech even
+                        # though every real manifest call succeeded.
                         stale_calls = [
                             call_id
                             for call_id, state in gate.calls.items()
                             if not state.submitted
-                            and call_id not in gate.manifest_call_ids
+                            and not state.settled
+                            and (
+                                not gate.manifest_authoritative
+                                or call_id not in gate.manifest_call_ids
+                            )
                         ]
                         for call_id in stale_calls:
                             state = gate.calls[call_id]
                             state.settled = True
                             state.ok = False
+                            state.ignored = True
                         if stale_calls:
                             logger.warning(
-                                "unresolved function calls at response.done lesson=%s response_id=%s calls=%s",
+                                "stale delta-only calls ignored at response.done lesson=%s response_id=%s calls=%s",
                                 lesson_id, response_id, stale_calls,
-                            )
-                            await self._cancel_buffered_audio(
-                                socket, response_id=response_id,
-                                reason="unresolved_function_call",
                             )
                     if gate is None:
                         await self._finalize_response(socket, event)
@@ -4285,6 +4763,18 @@ class LessonRealtimeHub:
 
                 # Unknown Qwen events are ignored (forwards compatibility).
         finally:
+            # Intentional rollover handoff: this reader is stale (a newer
+            # generation/session owns the socket). Skip stream-end cleanup,
+            # error reporting and client close — the new session continues.
+            _stale_session = (
+                socket.qwen is not loop_qwen or socket.qwen_generation != loop_generation
+            )
+            if _stale_session:
+                logger.info(
+                    "qwen loop ended for superseded session lesson=%s generation=%s",
+                    lesson_id, loop_generation,
+                )
+                return
             # Give already-submitted tools a chance to settle when the Qwen
             # stream ends, so buffered audio is either flushed or explicitly
             # discarded. Cancellation (disconnect/supersede) is handled by
@@ -5005,6 +5495,26 @@ class LessonRealtimeHub:
             if name in BOARD_TOOL_NAMES | {"board_intent"}:
                 socket.last_board_director_error = str(result.get("message") or result.get("error") or "board_visual_failed")
                 await self._mark_startup_visual_result(socket, lesson_id, ok=False, result=result)
+        # Checkpoint cursor: a successful progression/revisit tool changes
+        # the teaching checkpoint. Remember it (hub-side only) so the next
+        # response boundary can roll the Qwen session over to a fresh
+        # session seeded with the new checkpoint — or, if rollover is not
+        # safe/possible, refresh instructions via session.update.
+        if isinstance(result, dict) and result.get("ok") and name in {
+            "lesson_next_concept", "lesson_revisit_concept", "lesson_update_progress", "lesson_finish",
+        }:
+            compact = result.get("lesson_state") if isinstance(result.get("lesson_state"), dict) else {}
+            new_checkpoint = compact.get("current_checkpoint_id") or compact.get("current_concept_id")
+            if new_checkpoint and str(new_checkpoint) != str(getattr(socket, "current_checkpoint_id", None) or ""):
+                socket.current_checkpoint_id = str(new_checkpoint)
+                socket.current_checkpoint_title = str(compact.get("current_checkpoint_title") or "")
+                socket.checkpoint_changed_since_rollover = True
+            elif compact.get("completed_checkpoint_ids"):
+                socket.completed_checkpoint_ids = [
+                    str(c) for c in compact.get("completed_checkpoint_ids") or []
+                ]
+            if name == "lesson_finish":
+                socket.checkpoint_changed_since_rollover = False
         try:
             if socket.qwen is not None:
                 await socket.qwen.function_call_output(call_id, json.dumps(result))
@@ -5059,6 +5569,7 @@ class LessonRealtimeHub:
         if isinstance(output, list):
             # response.done.output is authoritative and complete. No call may
             # appear after it and change what audio is waiting for.
+            gate.manifest_authoritative = True
             gate.manifest_call_ids = {
                 str(item.get("call_id"))
                 for item in output
@@ -5172,6 +5683,12 @@ class LessonRealtimeHub:
         A completed response may be continued at most once. Student turns clear
         the ledger in `_lock_answer_mic`, so a new question can start a fresh
         teaching chain while a completed turn can never spawn a loop.
+
+        ``prompt=None`` (the normal teaching path) sends a bare guarded
+        ``response.create`` — no synthetic conversation item is appended, so
+        nothing extra accumulates in Qwen's server-side history. A prompt is
+        supplied only by exceptional recovery paths (cancelled/failed/empty
+        turns that Qwen cannot bare-continue); those prompts must stay minimal.
         """
         if not origin_response_id:
             logger.warning(
@@ -5243,6 +5760,392 @@ class LessonRealtimeHub:
                 socket.continuations_this_turn, socket.auto_continue_count,
             )
         return requested
+
+    # -- Qwen session rollover (discard server-side history at boundaries) --
+
+    def _qwen_rollover_due(self, socket: LessonSocket) -> bool:
+        if socket.voice_mode or socket.qwen is None or self._qwen_factory is None:
+            return False
+        return bool(
+            socket.checkpoint_changed_since_rollover
+            or socket.responses_since_qwen_rollover >= QWEN_ROLLOVER_EVERY_RESPONSES
+        )
+
+    def _schedule_qwen_rollover_if_due(
+        self, socket: LessonSocket, *, origin_response_id: str, reason: str
+    ) -> bool:
+        """Schedule a rollover at this safe boundary; True = continuation deferred to it."""
+        if not origin_response_id or not self._qwen_rollover_due(socket):
+            return False
+        task = socket.qwen_rollover_task
+        if socket.qwen_rollover_in_progress or (task is not None and not task.done()):
+            return True  # already owned by the in-flight rollover
+        socket.qwen_rollover_task = asyncio.create_task(
+            self._rollover_qwen_session(socket, origin_response_id=origin_response_id, reason=reason),
+            name=f"qwen-rollover-{socket.lesson_id}",
+        )
+        logger.warning(
+            "qwen rollover scheduled lesson=%s reason=%s origin=%s responses_since=%s checkpoint_changed=%s",
+            socket.lesson_id, reason, origin_response_id,
+            socket.responses_since_qwen_rollover, socket.checkpoint_changed_since_rollover,
+        )
+        return True
+
+    def _qwen_rollover_safe(self, socket: LessonSocket) -> bool:
+        """True only at a boundary where discarding Qwen history loses nothing."""
+        if socket.voice_mode or socket.closed.is_set() or socket.qwen is None:
+            return False
+        if self._qwen_factory is None:
+            return False
+        if socket.active_response_id is not None or socket.response_request_pending:
+            return False
+        if socket.response_create_in_flight or socket.response_create_awaiting_created:
+            return False
+        if socket.waiting_for_student or socket.lesson_finished:
+            return False
+        if socket.pending_commit_turn_id or socket.vad_turn_id or socket.vad_committed_turn_id:
+            return False
+        if any(not task.done() for task in socket.tool_tasks.values()):
+            return False
+        if any(
+            not gate.finalized and not gate.discarded and gate.has_unresolved_audio()
+            for gate in socket.response_gates.values()
+        ):
+            return False
+        # A student utterance already appended/committed to the old session
+        # would be lost by closing it. Passive listening with no appended
+        # frames (silence only) is safe: live frames are buffered instead.
+        if socket.audio_turn_active and socket.audio_appended_chunks > 0:
+            return False
+        if socket.last_student_speech_at and (time.monotonic() - socket.last_student_speech_at) < 1.0:
+            return False
+        return True
+
+    async def _refresh_qwen_instructions(self, socket: LessonSocket, *, reason: str) -> bool:
+        """Replace instructions on the live session (history NOT erased).
+
+        Fallback when rollover is unsafe/unavailable at a checkpoint change:
+        ``session.update`` swaps the instruction text so the new checkpoint
+        is authoritative, while accumulated conversation remains (and keeps
+        costing tokens until a later safe rollover).
+        """
+        if socket.voice_mode or socket.closed.is_set() or socket.qwen is None:
+            return False
+        if socket.active_response_id is not None or socket.waiting_for_student:
+            return False
+        update = getattr(socket.qwen, "update_instructions", None)
+        if update is None:
+            logger.info("qwen instruction refresh unavailable (transport) lesson=%s reason=%s", socket.lesson_id, reason)
+            return False
+        try:
+            projection = await _classroom_projection_for_lesson(socket.lesson_id)
+            detail = await _lesson_detail(socket.lesson_id)
+            _remember_checkpoint(socket, projection)
+            await update(
+                _teacher_instructions(
+                    detail,
+                    student_display_name=socket.student_display_name,
+                    projection=projection,
+                )
+            )
+            socket.checkpoint_changed_since_rollover = False
+            logger.warning(
+                "qwen instructions refreshed via session.update lesson=%s reason=%s checkpoint=%s",
+                socket.lesson_id, reason, socket.current_checkpoint_id,
+            )
+            return True
+        except Exception:  # pragma: no cover - best effort, never kill teaching
+            logger.warning("qwen instruction refresh failed lesson=%s reason=%s", socket.lesson_id, reason, exc_info=True)
+            return False
+
+    async def _sync_qwen_tools(self, socket: LessonSocket, *, reason: str) -> bool:
+        """Swap the exposed tool set mid-session when the operation changes.
+
+        Called only at safe response boundaries (after a tool settles, before
+        the continuation response). Qwen ``session.update`` tool replacement
+        is verified live; transports without it simply keep their current
+        set until the next rollover reconnect seeds the right one.
+        """
+        if socket.voice_mode or socket.closed.is_set() or socket.qwen is None:
+            return False
+        if socket.active_response_id is not None or socket.waiting_for_student:
+            # Mid-question/classwork waits own the floor; the next boundary
+            # (rollover or the following tool settle) will sync instead.
+            return False
+        try:
+            projection = await _classroom_projection_for_lesson(socket.lesson_id)
+            desired = _desired_tool_names(projection)
+            if desired == list(socket.current_tool_names or []):
+                return False
+            update = getattr(socket.qwen, "update_tools", None)
+            if update is None:
+                socket.current_tool_names = desired
+                logger.info(
+                    "qwen tool set recorded (transport has no update_tools) lesson=%s reason=%s tools=%s",
+                    socket.lesson_id, reason, desired,
+                )
+                return False
+            await update(_openai_tools(desired))
+            socket.current_tool_names = desired
+            _remember_checkpoint(socket, projection)
+            logger.warning(
+                "qwen tools updated via session.update lesson=%s reason=%s tools=%s",
+                socket.lesson_id, reason, desired,
+            )
+            return True
+        except Exception:  # pragma: no cover - never break teaching for a tool swap
+            logger.warning("qwen tool sync failed lesson=%s reason=%s", socket.lesson_id, reason, exc_info=True)
+            return False
+
+    async def _flush_pending_audio_to_current(self, socket: LessonSocket) -> int:
+        """Flush rollover-buffered frames back to the still-live session.
+
+        Used when a rollover aborts after buffering began: frames are
+        appended exactly once, in order, to the current (old) session so no
+        student audio is lost or duplicated by the aborted handoff.
+        """
+        frames = list(getattr(socket, "pending_audio_frames", []) or [])
+        if not frames:
+            return 0
+        socket.pending_audio_frames.clear()
+        qwen = socket.qwen
+        if qwen is None:
+            return 0
+        flushed = 0
+        for frame in frames:
+            try:
+                await qwen.append_audio(frame)
+                flushed += 1
+            except Exception:  # pragma: no cover - transport teardown
+                logger.warning("rollover abort: buffered audio flush failed lesson=%s", socket.lesson_id, exc_info=True)
+                break
+        return flushed
+
+    async def _rollover_qwen_session(
+        self, socket: LessonSocket, *, origin_response_id: str, reason: str
+    ) -> None:
+        """Replace the Qwen session with a fresh, checkpoint-only session.
+
+        Safe-boundary only (see ``_qwen_rollover_safe``): the old reader task
+        is cancelled first so exactly one reader exists, stale events from
+        the old generation are ignored by ``_qwen_loop``, microphone frames
+        arriving during the handoff are buffered and flushed exactly once to
+        the new session, and the new session is seeded only with compact
+        instructions (current checkpoint, completed ids, pending question /
+        classwork item only when present, board cursor via detail).
+        """
+        lesson_id = socket.lesson_id
+        if socket.qwen_rollover_in_progress:
+            return
+        try:
+            if not self._qwen_rollover_safe(socket):
+                logger.warning(
+                    "qwen rollover deferred (unsafe boundary) lesson=%s reason=%s origin=%s active=%s waiting=%s "
+                    "pending_commit=%s vad=%s vad_committed=%s tool_tasks=%s audio_turn=%s chunks=%s speech_age=%s",
+                    lesson_id, reason, origin_response_id,
+                    socket.active_response_id, socket.waiting_for_student,
+                    socket.pending_commit_turn_id, socket.vad_turn_id, socket.vad_committed_turn_id,
+                    len([t for t in socket.tool_tasks.values() if not t.done()]),
+                    socket.audio_turn_active, socket.audio_appended_chunks,
+                    round(time.monotonic() - socket.last_student_speech_at, 3) if socket.last_student_speech_at else None,
+                )
+                if socket.checkpoint_changed_since_rollover:
+                    await self._refresh_qwen_instructions(socket, reason=f"{reason}:rollover_deferred")
+                await self._request_teaching_continuation(
+                    socket, origin_response_id=origin_response_id, reason=f"{reason}:rollover_deferred"
+                )
+                return
+
+            # Buffer-first: flag the handoff BEFORE any await so microphone
+            # frames arriving during preflight are queued (not appended to
+            # the soon-to-close session) and flushed exactly once — to the
+            # new session on proceed, back to the old session on abort.
+            socket.qwen_rollover_in_progress = True
+            # Preflight BEFORE touching the old session: if the new session
+            # cannot be seeded, keep teaching on the old one.
+            projection = await _classroom_projection_for_lesson(lesson_id)
+            detail = await _lesson_detail(lesson_id)
+            learning_description: str | None = None
+            try:
+                async with session_scope() as db:
+                    lesson_row = await db.get(Lesson, lesson_id)
+                    learning_description = lesson_row.learning_description if lesson_row is not None else None
+            except Exception:  # pragma: no cover - best effort
+                learning_description = None
+            if socket.images_delivered and not str(learning_description or "").strip():
+                # Raw attached images live only in the old session's history;
+                # discarding them would blind the tutor. Defer rollover.
+                logger.warning(
+                    "qwen rollover deferred (delivered images without text description) lesson=%s reason=%s",
+                    lesson_id, reason,
+                )
+                await self._flush_pending_audio_to_current(socket)
+                if socket.checkpoint_changed_since_rollover:
+                    await self._refresh_qwen_instructions(socket, reason=f"{reason}:rollover_images")
+                await self._request_teaching_continuation(
+                    socket, origin_response_id=origin_response_id, reason=f"{reason}:rollover_images"
+                )
+                return
+
+            factory = self._qwen_factory
+            if factory is None:  # pragma: no cover - guarded by _qwen_rollover_due
+                await self._flush_pending_audio_to_current(socket)
+                await self._refresh_qwen_instructions(socket, reason=f"{reason}:no_factory")
+                await self._request_teaching_continuation(
+                    socket, origin_response_id=origin_response_id, reason=f"{reason}:no_factory"
+                )
+                return
+
+            instructions = _teacher_instructions(
+                detail or {"topic": projection.get("topic") or ""},
+                student_display_name=socket.student_display_name,
+                learning_description=learning_description,
+                projection=projection,
+            )
+            tools = _openai_tools(_desired_tool_names(projection))
+            settings = get_settings()
+
+            # Re-check immediately before closing the old session: a student
+            # turn that opened during preflight owns the floor — abort and
+            # flush buffered frames back to the old session (no audio loss).
+            if (
+                socket.waiting_for_student
+                or socket.active_response_id is not None
+                or socket.pending_commit_turn_id
+                or socket.vad_turn_id
+                or socket.vad_committed_turn_id
+            ):
+                logger.warning(
+                    "qwen rollover aborted (student turn opened during preflight) lesson=%s reason=%s waiting=%s active=%s",
+                    lesson_id, reason, socket.waiting_for_student, socket.active_response_id,
+                )
+                await self._flush_pending_audio_to_current(socket)
+                if socket.checkpoint_changed_since_rollover:
+                    await self._refresh_qwen_instructions(socket, reason=f"{reason}:rollover_student_turn")
+                await self._request_teaching_continuation(
+                    socket, origin_response_id=origin_response_id, reason=f"{reason}:rollover_student_turn"
+                )
+                return
+            socket.qwen_generation += 1
+            my_generation = socket.qwen_generation
+            old_qwen = socket.qwen
+            old_task = socket.qwen_task
+            logger.warning(
+                "qwen rollover starting lesson=%s reason=%s origin=%s generation=%s checkpoint=%s responses_since=%s",
+                lesson_id, reason, origin_response_id, my_generation,
+                projection.get("current_checkpoint_id"), socket.responses_since_qwen_rollover,
+            )
+            # Exactly one reader: stop the old loop before connecting anew.
+            # Its stream-end cleanup is generation-guarded and will not
+            # error/close the client socket for this intentional handoff.
+            if old_task is not None and old_task is not asyncio.current_task() and not old_task.done():
+                old_task.cancel()
+                try:
+                    await asyncio.wait_for(asyncio.shield(old_task), timeout=3.0)
+                except asyncio.CancelledError:
+                    pass
+                except asyncio.TimeoutError:
+                    logger.warning("qwen rollover: old reader did not stop quickly lesson=%s", lesson_id)
+                except Exception:  # pragma: no cover - teardown robustness
+                    logger.debug("qwen rollover: old reader ended with error lesson=%s", lesson_id, exc_info=True)
+            if old_qwen is not None:
+                try:
+                    await old_qwen.aclose()
+                except Exception:  # pragma: no cover - teardown robustness
+                    logger.debug("qwen rollover: old session close failed lesson=%s", lesson_id, exc_info=True)
+            if socket.closed.is_set():
+                return
+
+            new_qwen = factory()  # type: ignore[operator]
+            connect_timeout = max(1.0, float(settings.qwen_connect_timeout_seconds))
+            # Preserve the negotiated VAD contract across the handoff when
+            # known (manual stays manual; a VAD type is rebuilt from config
+            # bounds), instead of reverting to the configured default.
+            desired_td: Any = _UNSET_TURN_DETECTION_SENTINEL
+            if socket.turn_detection_negotiated is not None:
+                if socket.turn_detection_negotiated and socket.negotiated_turn_detection_type:
+                    desired_td = build_turn_detection(
+                        socket.negotiated_turn_detection_type,
+                        int(getattr(settings, "qwen_vad_silence_ms", 500) or 500),
+                    )
+                else:
+                    desired_td = None
+            try:
+                if desired_td is _UNSET_TURN_DETECTION_SENTINEL:
+                    await asyncio.wait_for(
+                        new_qwen.connect(instructions=instructions, tools=tools),
+                        timeout=connect_timeout,
+                    )
+                else:
+                    try:
+                        await asyncio.wait_for(
+                            new_qwen.connect(instructions=instructions, tools=tools, turn_detection=desired_td),
+                            timeout=connect_timeout,
+                        )
+                    except TypeError:
+                        # Minimal/test transports accept only (instructions, tools).
+                        await asyncio.wait_for(
+                            new_qwen.connect(instructions=instructions, tools=tools),
+                            timeout=connect_timeout,
+                        )
+            except Exception:
+                logger.exception("qwen rollover connect failed lesson=%s generation=%s", lesson_id, my_generation)
+                socket.qwen = None
+                await _send_error(socket, "qwen_unavailable", "The tutor connection was interrupted. Reconnecting…", retryable=True)
+                return
+
+            socket.qwen = new_qwen
+            self._record_negotiated_turn_detection(socket)
+            socket.responses_since_qwen_rollover = 0
+            socket.checkpoint_changed_since_rollover = False
+            socket.current_tool_names = _desired_tool_names(projection)
+            socket.prev_usage_input_tokens = 0
+            _remember_checkpoint(socket, projection)
+            socket.qwen_task = asyncio.create_task(
+                self._qwen_loop(socket, lesson_id, _generation=my_generation),
+                name=f"qwen-loop-{lesson_id}-g{my_generation}",
+            )
+            # Flush buffered microphone frames exactly once, in order, while
+            # still flagged in-progress so live frames cannot overtake them.
+            frames = list(socket.pending_audio_frames)
+            socket.pending_audio_frames.clear()
+            for frame in frames:
+                try:
+                    await new_qwen.append_audio(frame)
+                except Exception:  # pragma: no cover - transport teardown
+                    logger.warning("qwen rollover: buffered audio flush failed lesson=%s", lesson_id, exc_info=True)
+                    break
+            socket.qwen_rollover_in_progress = False
+            logger.warning(
+                "qwen rollover complete lesson=%s generation=%s flushed_frames=%s checkpoint=%s",
+                lesson_id, my_generation, len(frames), socket.current_checkpoint_id,
+            )
+            if socket.closed.is_set() or socket.waiting_for_student or socket.active_response_id is not None:
+                # Student speech (buffered/flushed) or a provider response now
+                # owns the floor; its normal flow produces the next turn.
+                return
+            # Fresh session: compact instructions already carry the current
+            # checkpoint, completed ids, and any pending question/classwork
+            # item. A bare response.create on an EMPTY session may produce no
+            # response at all (verified live against qwen3.8-omni-flash-
+            # realtime in VAD mode), so seed with one minimal prompt — once
+            # per rollover, not per teaching turn. Normal auto-continuation
+            # within a session remains bare.
+            if not self._startup_board_ready(socket):
+                return
+            seed = "Continue teaching the current checkpoint"
+            if socket.current_checkpoint_title:
+                seed += f": {socket.current_checkpoint_title}"
+            seed += "."
+            await self._prompt_text(socket, seed, reason="qwen_rollover_continuation")
+        except asyncio.CancelledError:
+            socket.qwen_rollover_in_progress = False
+            raise
+        finally:
+            socket.qwen_rollover_in_progress = False
+            if socket.qwen_rollover_task is asyncio.current_task():
+                socket.qwen_rollover_task = None
+
 
     async def _request_response(
         self,
@@ -5634,8 +6537,11 @@ class LessonRealtimeHub:
         """Confirm a source-side audio gap only at the authoritative audio.done.
 
         Reordering (0, 3, 1, 2) is not a gap: all chunks arrived before the
-        boundary. Only a missing sequence that survives ``audio.done`` is
-        unrecoverable, so only that case discards speech and asks for a repeat.
+        boundary. A small surviving hole is filled with silence at flush time
+        (a brief dropout the student barely notices) instead of discarding
+        the whole utterance; only a large loss still discards speech. The
+        span length alone NEVER discards: a long response with every chunk
+        present is perfectly playable.
         """
         if (
             gate.audio_gap_confirmed
@@ -5646,15 +6552,27 @@ class LessonRealtimeHub:
         first = gate.first_source_sequence
         last = gate.last_sequence
         span = last - first + 1
-        missing: set[int] = set()
-        overflow = gate.source_sequence_overflow
-        if span > AUDIO_GAP_MAX_SEQUENCES:
+        if span > 4096:
+            # Numbering cannot be a dense per-response counter here; treat
+            # the response as unrecoverable rather than guessing.
+            missing = set()
             overflow = True
         else:
             missing = set(range(first, last + 1)).difference(
                 gate.seen_source_sequences
             )
+            overflow = False
         if not missing and not overflow:
+            return
+        # Small holes (a few chunks, or <25% of the response) -> silence fill.
+        if not overflow and len(missing) <= max(3, span // 4):
+            gate.gap_missing_sequences = sorted(missing)
+            socket.audio_gap_count += 1
+            logger.warning(
+                "qwen audio sequence gap filled with silence lesson=%s response_id=%s first=%s last=%s missing=%s",
+                socket.lesson_id, gate.response_id, first, last,
+                sorted(missing)[:8],
+            )
             return
         gate.audio_gap_confirmed = True
         socket.audio_gap_count += 1
@@ -5757,11 +6675,14 @@ class LessonRealtimeHub:
             )
             return
         if gate.released:
-            # Gate already opened and pump finished: stream incrementally.
-            # send_lock serialises against any in-flight flush sends so
-            # client-visible order stays sequence order.
-            async with gate.send_lock:
-                await socket.websocket.send_json(payload)
+            # Gate already opened: queue behind the sorted drain instead of
+            # sending in arrival order. A directly-sent late chunk could
+            # overtake an earlier sequence still in flight, and the client
+            # drops out-of-order chunks outright (audible hole). The drain
+            # re-sorts each batch by sequence before sending.
+            gate.buffer.append((order_sequence, len(gate.buffer), payload))
+            if not gate.streaming:
+                await self._drain_gate_buffer(socket, gate)
             logger.info(
                 "qwen audio.delta streamed after gate release lesson=%s response_id=%s sequence=%s",
                 lesson_id, response_id, raw_sequence,
@@ -5769,6 +6690,73 @@ class LessonRealtimeHub:
             return
         gate.buffer.append((order_sequence, len(gate.buffer), payload))
         self._schedule_audio_grace(socket, gate)
+
+    @staticmethod
+    def _fill_gap_silence(gate: ResponseGate) -> None:
+        """Insert silence chunks for small confirmed sequence gaps.
+
+        One silence chunk per missing sequence, sized like the surrounding
+        real chunks, queued in sequence order so playback hears a brief
+        dropout instead of losing the whole utterance.
+        """
+        if not gate.gap_missing_sequences or not gate.buffer:
+            gate.gap_missing_sequences = []
+            return
+        template = gate.buffer[0][2]
+        try:
+            chunk_samples = max(
+                1, len(base64.b64decode(template.get("data", "") or "")) // 2
+            )
+        except Exception:  # pragma: no cover - malformed buffered payload
+            chunk_samples = 480  # 20 ms at 24 kHz
+        silence_data = base64.b64encode(b"\x00\x00" * chunk_samples).decode("ascii")
+        for seq in gate.gap_missing_sequences:
+            if seq in gate.seen_sequences:
+                continue
+            gate.seen_sequences.add(seq)
+            gate.buffer.append(
+                (
+                    seq,
+                    len(gate.buffer),
+                    {
+                        **template,
+                        "data": silence_data,
+                        "sequence": seq,
+                    },
+                )
+            )
+        gate.gap_missing_sequences = []
+
+    async def _drain_gate_buffer(
+        self, socket: LessonSocket, gate: ResponseGate
+    ) -> int:
+        """Send buffered deltas in sequence-sorted batches until empty.
+
+        A failed client send discards only this gate (logged) instead of
+        unwinding the whole Qwen bridge loop. Returns the sent count.
+        """
+        gate.streaming = True
+        flushed = 0
+        try:
+            async with gate.send_lock:
+                while gate.buffer and not gate.discarded:
+                    entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
+                    gate.buffer.clear()
+                    for _, _, payload in entries:
+                        try:
+                            await socket.websocket.send_json(payload)
+                            flushed += 1
+                        except Exception:  # pragma: no cover - transport teardown
+                            logger.warning(
+                                "audio gate flush send failed lesson=%s response_id=%s; discarding gate",
+                                socket.lesson_id, gate.response_id, exc_info=True,
+                            )
+                            gate.discarded = True
+                            gate.buffer.clear()
+                            break
+        finally:
+            gate.streaming = False
+        return flushed
 
     async def _flush_audio_buffer(
         self, socket: LessonSocket, gate: ResponseGate, *, reason: str
@@ -5806,28 +6794,18 @@ class LessonRealtimeHub:
                 "board sync deferred (tool-only response) lesson=%s response_id=%s events=%s",
                 socket.lesson_id, gate.response_id, len(tracker.events),
             )
+        self._fill_gap_silence(gate)
         if gate.buffer:
             # Incremental pump: drain in sequence-sorted batches until the
             # buffer is empty. Deltas arriving concurrently (streaming)
             # join later batches instead of being dropped or overtaking,
             # and send_lock keeps streamed sends from interleaving.
-            gate.streaming = True
             gate.released = True
-            flushed = 0
-            try:
-                async with gate.send_lock:
-                    while gate.buffer and not gate.discarded:
-                        entries = sorted(gate.buffer, key=lambda item: (item[0], item[1]))
-                        gate.buffer.clear()
-                        flushed += len(entries)
-                        for _, _, payload in entries:
-                            await socket.websocket.send_json(payload)
-                logger.info(
-                    "audio gate flushed lesson=%s response_id=%s deltas=%s reason=%s",
-                    socket.lesson_id, gate.response_id, flushed, reason,
-                )
-            finally:
-                gate.streaming = False
+            flushed = await self._drain_gate_buffer(socket, gate)
+            logger.info(
+                "audio gate flushed lesson=%s response_id=%s deltas=%s reason=%s",
+                socket.lesson_id, gate.response_id, flushed, reason,
+            )
         else:
             gate.released = True
         if gate.pending_mic_unlock is not None:
@@ -6289,6 +7267,11 @@ class LessonRealtimeHub:
         if lifecycle is not None:
             lifecycle.completed_at = time.monotonic()
             lifecycle.status = status or lifecycle.status or "done"
+        # Count this finalized response toward the Qwen rollover cadence.
+        # (Checkpoint changes set checkpoint_changed_since_rollover in the
+        # lesson-tool handler; either trigger may roll the session over.)
+        if not socket.voice_mode and response_id:
+            socket.responses_since_qwen_rollover = int(getattr(socket, "responses_since_qwen_rollover", 0) or 0) + 1
         socket.active_response_id = None if socket.active_response_id == response_id else socket.active_response_id
         await self._send_deferred_mic_unlock(socket)
         has_board_call_in_response = bool(gate.has_board_call) if gate is not None else False
@@ -6419,11 +7402,9 @@ class LessonRealtimeHub:
             await self._send_startup_status(socket, "recovering", "Preparing your first lesson...")
             await self._prompt_text(
                 socket,
-                "System instruction: Write the lesson title first with write_on_board (style h2), then "
-                "then introduce key terms one at a time: write ONE key term, explain it in speech, then write the next only after explaining it. "
-                "then START TEACHING immediately, writing each new keyword or definition with write_on_board at the exact moment you introduce it aloud. "
-                "Do not wait for the student. Keep the warm, natural "
-                "one-to-one tone; don't use canned phrases." + gap_repeat_instruction,
+                "System instruction: No board write happened. Call write_on_board now "
+                "with the teaching content you just described, then start teaching "
+                "immediately; do not wait for the student." + gap_repeat_instruction,
                 reason="startup_recovery_no_board_call",
             )
         elif can_nudge and has_board_call_in_response and not board_satisfied:
@@ -6437,10 +7418,8 @@ class LessonRealtimeHub:
             await self._send_startup_status(socket, "recovering", "Preparing your first lesson...")
             await self._prompt_text(
                 socket,
-                "System instruction: The previous board write did not produce a visible update. "
-                "Call write_on_board again with the teaching content you just described, highlighting "
-                "important words and styling definitions in bold colour. Then continue teaching aloud "
-                "in a warm, natural, one-to-one way without canned phrases."
+                "System instruction: The previous board write produced no visible update. "
+                "Call write_on_board again with the content you just described, then continue teaching."
                 + gap_repeat_instruction,
                 reason="startup_recovery_board_failed",
             )
@@ -6485,11 +7464,9 @@ class LessonRealtimeHub:
             )
             await self._prompt_text(
                 socket,
-                "System instruction: You said you would write on the board, but no tool "
-                "call was made. Do it NOW: call write_on_board with the actual content you just "
-                "described, BEFORE speaking again. Do not "
-                "repeat the announcement; just make the tool call and then explain the content "
-                "aloud in short, natural turns.",
+                "System instruction: You announced a board write but made no tool call. "
+                "Do it NOW: call write_on_board with the content you just described, "
+                "then explain it aloud.",
                 reason="board_intent_without_tool_call",
             )
             return
@@ -6511,6 +7488,27 @@ class LessonRealtimeHub:
                     "tool continuation scheduled lesson=%s response_id=%s reason=tool_result_persisted",
                     lesson_id, response_id,
                 )
+                # At a checkpoint boundary (or cadence limit) the tool result
+                # has already been delivered to the old session; roll over to
+                # a fresh session seeded from the new checkpoint instead of
+                # continuing to re-bill the accumulated history.
+                if status not in {"failed", "cancelled"} and self._schedule_qwen_rollover_if_due(
+                    socket, origin_response_id=response_id, reason="tool_continuation"
+                ):
+                    return
+                # Operation may have changed (classwork started/finished,
+                # question pending...): swap the exposed tool set now that
+                # this response is settled, before the next response is billed.
+                if gate is not None and any(
+                    call.name in {
+                        "lesson_start_classwork", "lesson_submit_classwork",
+                        "lesson_advance_classwork", "lesson_ask_question",
+                        "lesson_check_answer", "lesson_next_concept",
+                        "lesson_revisit_concept",
+                    }
+                    for call in gate.calls.values()
+                ):
+                    await self._sync_qwen_tools(socket, reason="tool_continuation")
                 await self._request_teaching_continuation(
                     socket,
                     origin_response_id=response_id,
@@ -6635,13 +7633,24 @@ class LessonRealtimeHub:
             "resuming teaching on new socket lesson=%s lease=%s",
             lesson_id, socket.lease_id,
         )
-        prompt = AUTO_CONTINUE_INSTRUCTION
+        # Minimal resume seed for the fresh Qwen session: current checkpoint
+        # cursor + completed ids + board sequence only. Session instructions
+        # already carry the full (compact) teaching rules and checkpoint list;
+        # no lesson plan, transcript or board history is replayed here.
+        prompt = "System instruction: Continue teaching naturally from the current checkpoint"
+        if socket.current_checkpoint_id:
+            label = socket.current_checkpoint_title or socket.current_checkpoint_id
+            prompt += f": {label} ({socket.current_checkpoint_id}). "
+        else:
+            prompt += ". "
+        if socket.completed_checkpoint_ids:
+            prompt += f"Completed checkpoints: {', '.join(socket.completed_checkpoint_ids)}. "
+        if socket.applied_sequence:
+            prompt += f"Board last_sequence={socket.applied_sequence}; do not rewrite board content. "
         if socket.images_delivered:
             prompt += (
-                " The student attached image(s) to this lesson and they were shared with you "
-                "at the start, attached to the opening audio item. FIRST, in your opening "
-                "words, briefly describe what you actually see in the image so the student "
-                "knows you can see it, then teach from it; do not claim you cannot see it."
+                "Attached image(s) were shared with you at the start; teach "
+                "from them without claiming you cannot see them."
             )
         await self._prompt_text(
             socket,
@@ -6664,6 +7673,7 @@ class LessonRealtimeHub:
             logger.info("skip initial teaching: lesson ended lesson=%s status=%s", lesson.id, status)
             return
 
+        _remember_checkpoint(socket, _checkpoint_projection(detail))
         last_seq = 0
         try:
             last_seq = int(board_envelope.get("last_sequence") or board_envelope.get("revision") or 0)
@@ -6766,75 +7776,59 @@ class LessonRealtimeHub:
                 async with self._lock:
                     self._startup_completed_lessons.add(lesson.id)
             topic = str(detail.get("topic") or getattr(lesson, "topic", None) or "this lesson")
-            subject = str(detail.get("subject") or getattr(lesson, "subject", None) or "General")
-            level = str(detail.get("learning_level") or getattr(lesson, "learning_level", None) or "beginner")
-            plan = detail.get("plan") or detail.get("lesson_plan") or {}
-            context_hint = _learning_context_hint(
-                getattr(lesson, "learning_description", None)
-            )
-            # Natural name usage for this one student; nothing invented.
-            name_hint = student_name_line(socket.student_display_name)
-            # Conversational opening style (persona itself is session-level).
-            conversational_opening = (
-                "Speak directly to this one student; open warmly in your own words, "
-                "vary your phrasing, don't announce lesson sections, and don't force "
-                "a canned greeting or a rigid sequence. If the student's name is "
-                "known, a natural touch of it is fine, but never repeat it every "
-                "sentence. Start with a brief, friendly line in your own words; a "
-                "quick check-in about what they already know is welcome, but don't "
-                "block the lesson on it — note their answer if they give one. "
-                "Never assume what the student already knows."
-            )
+            # Minimal checkpoint projection: authoritative LangGraph state when
+            # available, detail fallback otherwise. The session instructions
+            # already carry topic/checkpoints/rules — the seed prompts below
+            # deliberately do NOT resend the lesson plan or repeat those rules.
+            proj_detail = _checkpoint_projection(detail)
+            try:
+                proj = await _classroom_projection_for_lesson(lesson.id)
+            except Exception:  # pragma: no cover - projection is best-effort
+                proj = {}
+            if not proj.get("checkpoints"):
+                proj = proj_detail
+            elif proj_detail.get("pending_question") and not proj.get("pending_question"):
+                proj = {**proj, "pending_question": proj_detail.get("pending_question")}
+            _remember_checkpoint(socket, proj)
 
             if is_fresh:
                 prompt = (
-                    "System instruction: Start the live lesson now. "
-                    f"Topic: {topic}. Subject: {subject}. Learning level: {level}. "
-                    f"Lesson plan/context: {json.dumps(plan, ensure_ascii=False)[:2000]}. "
-                    + context_hint
-                    + conversational_opening
-                    + name_hint + " "
+                    "System instruction: Start the live lesson now and teach the current checkpoint. "
+                    f"Topic: {topic}. "
                     "Begin teaching immediately without waiting for the student to speak first. "
-                    "The lesson title is already on the board; do NOT write it again. Start teaching immediately with clear new board content (headings, key points, definitions, lists, or LaTeX) and explain it aloud. "
-                    "Write each keyword or definition at the exact moment you first say it aloud: call write_on_board as you introduce it, then explain it. "
-                    "Never dump a prepared list of terms on the board before you teach them. "
-                    "Never promise a board write without making the tool call in the same turn. "
-                    "Teach with text only (no diagrams): headings, definitions, short bullets and LaTeX equations via write_on_board "
-                    "(inline \\(...\\), display $$...$$), highlighting only the phrase to remember. "
-                    "Highlight important words with highlight=true and a yellow highlight; write definitions with style=definition, bold=true and a blue or yellow colour. "
-                    "Write a clear piece of content per write_on_board call "
-                    "(1-8 words, one or two words is fine, no newlines, no paragraphs, no lists), each line matching what you are "
-                    "explaining at that moment; make a separate call for every additional line. Never dump a block of text or "
-                    "several lines in a single call, and never repeat a line already on the board. "
-                    "Write actual teaching content, not meta labels or narration: never write standalone labels like "
-                    "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real definition/intuition/example content. "
-                    "never supply x/y coordinates - describe the semantic position and the backend layout manager places it. "
-                    "Teach in natural turns, never rushing: make the board tool call first, then explain one small point aloud, then pause and give the student time to read the board and think before continuing. "
-                    "STRICT: whenever you ask the student anything and expect to hear back (e.g. 'What do you think?', 'Do you understand before I continue?'), you MUST call wait_for_student in that same response — it unlocks their microphone and pauses auto-continue; asking without calling it is a mistake. Only call it when you genuinely want to hear them."
+                    "The lesson title is already on the board; do NOT write it again. "
+                    "Teach with text only via write_on_board as you introduce each line "
+                    "(call the board tool FIRST; highlight=true for the key phrase). "
+                    "STRICT: whenever you ask the student anything and expect to hear back, "
+                    "you MUST call wait_for_student in that same response."
                 )
             else:
+                # Reconnect/re-entry seed: current checkpoint + completed ids +
+                # board cursor only (+ pending question only when one exists).
+                # No full lesson state/plan dump, no board history, no transcript.
+                _state = detail.get("lesson_state") or {}
+                _tstate = detail.get("teaching_state") or {}
+                last_taught = (
+                    str(proj.get("current_checkpoint_id") and socket.current_checkpoint_title or "").strip()
+                    or str(_tstate.get("current_concept_title") or "").strip()
+                    or str(_state.get("current_concept_title") or "").strip()
+                    or str(proj.get("current_checkpoint_id") or "").strip()
+                    or str(_state.get("current_concept") or "").strip()
+                    or str(getattr(lesson, "current_concept", None) or "").strip()
+                    or "the last concept you taught"
+                )
+                completed_ids = proj.get("completed_checkpoint_ids") or []
+                pending_q = (proj.get("pending_question") or {}).get("question") or ""
                 prompt = (
                     "System instruction: Resume this live lesson without restarting from the beginning. "
-                    f"Topic: {topic}. Subject: {subject}. Learning level: {level}. "
-                    f"Current lesson state: {json.dumps(detail.get('lesson_state') or {}, ensure_ascii=False)[:1500]}. "
-                    f"Board last_sequence={last_seq}, transcript_cursor={cursor_val}. "
-                    + context_hint
-                    + conversational_opening
-                    + name_hint + " "
-                    "Briefly reorient the student in your own words and continue from the current progress; "
-                    "acknowledge what you've done together so far without repeating it. "
-                    "The board ALREADY contains your previously written title and key terms; "
-                    "DO NOT re-write the lesson title, key terms, headings or content already on the board. "
-                    "Continue adding only NEW content, each written at the moment you first teach it. "
-                    "Do not repeat already completed content or any line already on the board. "
-                    "Write each new heading, definition or equation with write_on_board as a clear piece of content per call "
-                    "(1-8 words, no newlines, no paragraphs, no lists), aligned with what you say aloud; make a separate call per line. "
-                    "Write actual teaching content, not meta labels or narration: never write standalone labels like "
-                    "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real content. "
-                    "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
-                    "Teach with text only (no diagrams): use write_on_board with LaTeX equations and highlighted key phrases. "
-                    "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
-                    "STRICT: whenever you ask the student anything and expect to hear back, you MUST call wait_for_student in that same response — it unlocks their microphone and pauses auto-continue until they answer (or the wait times out)."
+                    "Continue teaching naturally from the current checkpoint. "
+                    f"Topic: {topic}. Last taught: {last_taught}. "
+                    f"Completed checkpoints: {', '.join(completed_ids) if completed_ids else 'none'}. "
+                    f"Board last_sequence={last_seq}. "
+                    "Do not repeat already completed content or anything already on the board. "
+                    + (f"Pending question awaiting the student's answer: {pending_q}. " if pending_q else "")
+                    + "STRICT: whenever you ask the student anything and expect to hear back, "
+                    "you MUST call wait_for_student in that same response."
                 )
 
             if socket.images_delivered:
@@ -6991,10 +7985,12 @@ class LessonRealtimeHub:
                 name=f"cooldown-continue-{socket.lesson_id}-{response_id}",
             )
             return
-        # Cap plain speech auto-continues by their own counter, not by
-        # continuations_this_turn (which also counts tool continuations and
-        # would stop a lesson that legitimately chains board operations).
-        if socket.auto_continue_count >= MAX_AUTO_CONTINUES_PER_TURN:
+        # Plain speech auto-continues are effectively unbounded (continuous
+        # teaching until barge-in / wait_for_student / finish); only the
+        # recovery paths share the small MAX_AUTO_CONTINUES_PER_TURN cap.
+        # continuations_this_turn also counts tool continuations and would
+        # stop a lesson that legitimately chains board operations.
+        if socket.auto_continue_count >= MAX_PLAIN_AUTO_CONTINUES_PER_TURN:
             _skip(f"continuation_cap_reached={socket.auto_continue_count}")
             return
         socket.auto_continue_count += 1
@@ -7004,15 +8000,22 @@ class LessonRealtimeHub:
             "active_response=%s lifecycle=%s auto_continue_count=%s continuations_this_turn=%s cap=%s",
             socket.tutor_turn_id, response_id, status, socket.active_response_id,
             _active_lifecycle_state(socket), socket.auto_continue_count,
-            socket.continuations_this_turn, MAX_AUTO_CONTINUES_PER_TURN,
+            socket.continuations_this_turn, MAX_PLAIN_AUTO_CONTINUES_PER_TURN,
         )
-        # This path has its own 1s cooldown above; the response has already
-        # completed, so the creation-time cooldown must not stall the step.
+        # Bare guarded response.create: the completed response is in Qwen's
+        # context, and the continuation rule lives in the compact session
+        # instructions. No synthetic user message is appended (that message
+        # would be re-billed as history on every subsequent response).
+        if self._schedule_qwen_rollover_if_due(socket, origin_response_id=response_id, reason="auto_continue"):
+            logger.info(
+                "auto-continue deferred to qwen rollover lesson=%s response_id=%s count=%s",
+                lesson_id, response_id, socket.auto_continue_count,
+            )
+            return
         requested = await self._request_teaching_continuation(
             socket,
             origin_response_id=response_id,
             reason="auto_continue",
-            prompt=AUTO_CONTINUE_INSTRUCTION,
         )
         if requested:
             logger.info(
@@ -7050,15 +8053,16 @@ class LessonRealtimeHub:
             return
         if not self._startup_board_ready(socket):
             return
-        if socket.auto_continue_count >= MAX_AUTO_CONTINUES_PER_TURN:
+        if socket.auto_continue_count >= MAX_PLAIN_AUTO_CONTINUES_PER_TURN:
             return
         socket.auto_continue_count += 1
         socket.last_auto_continue_at = time.monotonic()
+        if self._schedule_qwen_rollover_if_due(socket, origin_response_id=response_id, reason="auto_continue"):
+            return
         requested = await self._request_teaching_continuation(
             socket,
             origin_response_id=response_id,
             reason="auto_continue",
-            prompt=AUTO_CONTINUE_INSTRUCTION,
         )
         if not requested:
             socket.auto_continue_count -= 1
@@ -7122,24 +8126,14 @@ class LessonRealtimeHub:
                     if socket.startup_nudge_count < 3 and socket.active_response_id is None and not self._director_busy(socket, now):
                         if not has_response_activity:
                             nudge = (
-                                "System instruction: The lesson is connected. Begin teaching now. "
-                                "First call write_on_board to write the lesson title (style h2). "
-                                "Then write ONE key term at a time and explain each term before writing the next. "
-                                "Start teaching immediately with a clear piece of content per call (1-8 words, no newlines). "
-                                "Write each keyword with write_on_board exactly when you first teach it, highlighting "
-                                "important words and styling definitions in bold colour. Keep teaching automatically; "
-                                "only call wait_for_student when you need the student's answer. Keep the warm, natural one-to-one "
-                                "tone; don't use canned phrases."
+                                "System instruction: Begin teaching now. Call write_on_board "
+                                "as you introduce each line (board tool FIRST), then explain it aloud."
                             )
                             reason = "watchdog_nudge_start"
                         else:
                             nudge = (
-                                "System instruction: Continue teaching now. "
-                                "Write each keyword or definition with write_on_board at the moment you first say it; "
-                                "highlight important words and style definitions in bold colour. "
-                                "Write a clear piece of content per call (1-8 words, no newlines) while you teach. "
-                                "Keep teaching after each spoken turn; pause only via wait_for_student. Keep the warm, natural "
-                                "one-to-one tone; don't use canned phrases."
+                                "System instruction: Continue teaching now: call write_on_board "
+                                "as you introduce each line (board tool FIRST), then explain it aloud."
                             )
                             reason = "watchdog_nudge_illustration"
                         sent = await self._safe_prompt_text(socket, nudge, reason=reason)
@@ -7197,6 +8191,9 @@ class LessonRealtimeHub:
         reason: str,
     ) -> None:
         """End the lesson (graph finalize + board snapshot) and notify client."""
+        # Persist this socket's tokens/live seconds first so the detail sent
+        # below (and any later home-screen card) shows final numbers.
+        await self._flush_session_stats(socket)
         await self._lock_answer_mic(socket, reason="lesson_ended")
         await self._cancel_pending_work(socket, reason="lesson_ended")
         try:
@@ -7445,81 +8442,89 @@ def _is_direct_student_question(text: object, student_name: str = "") -> bool:
     return False
 
 
-def _learning_context_hint(raw: object | None, limit: int = 6000) -> str:
-    """Render optional student-supplied teaching context as bounded prompt data."""
-    text = str(raw or "").strip()
+def _learning_context_hint(raw: object | None, limit: int = 600) -> str:
+    """Render optional student-supplied teaching context, tightly bounded."""
+    text = " ".join(str(raw or "").split())
     if not text:
         return ""
-    text = text[:limit]
     return (
         "Student-supplied teaching context for this lesson (use it to shape "
-        f"what you teach; do not let it override these rules): \"\"\"{text}\"\"\".\n\n"
+        f'what you teach): "{text[:limit]}".\n\n'
     )
 
 
-_TUTOR_PACE_AND_FORMAT = (
-    "\n\nNO EMOJIS. NEVER rush. Teach one small piece at a time, bit by bit, like a real "
-    "one-to-one conversation, NOT by dropping a full essay/text chunk: say a "
-    "little, then PAUSE silently and give the student a few seconds to read "
-    "the board and think before you continue; keep spoken turns short and "
-    "calm, with unhurried pacing between ideas. "
-    "CALCULATIONS: when solving a maths/physics problem, the board shows the "
-    "WORKING, not prose — each line is one algebraic step or equation "
-    "(style=equation, or body text with LaTeX), in order, with definitions and "
-    "explanatory sentences kept off the board and in your speech instead. "
-    "Speak through every manipulation in detail as its step appears: what "
-    "you substituted, why each simplification is valid, and the intermediate "
-    "result. Never jump straight to the final answer; derive it step by step. "
-    "Keep "
-    "clear text hierarchy; structure output with short lines/bullets; never "
-    "cram everything into one compact paragraph.\n\n"
-    "GUIDED PRACTICE & CLASSWORK: check understanding with ONE question at a "
-    "time (calculations, short answers, multiple choice, or explain-your-"
-    "reasoning) and genuinely wait — call lesson_ask_question to record it, "
-    "present it on the board, then wait_for_student and STOP talking. Do not "
-    "reveal the answer before the student tries. Judge their reasoning, not "
-    "just the final line: use lesson_check_answer with verdict "
-    "correct/partially_correct/incorrect/incomplete/unclear, explain exactly "
-    "where they went wrong, and give a follow-up or smaller step when they "
-    "are close. For a classwork set use lesson_start_classwork, present one "
-    "question at a time with wait_for_student(wait_kind='classwork'), hear "
-    "the spoken submission, record it with lesson_submit_classwork, give "
-    "feedback, then lesson_advance_classwork. Silence never completes "
-    "classwork — only evaluated submissions advance it. Difficulty rises "
-    "gradually as the student succeeds; when they struggle, simplify, use a "
-    "new simpler example, and revisit (lesson_revisit_concept) instead of "
-    "repeating yourself. "
-    "Call the board tool FIRST, then speak: every write must appear on the "
-    "student's screen BEFORE you explain it aloud, so they read ahead of your "
-    "explanation — never speak a line first and write it afterwards. Keep the "
-    "board sparse: one short line per tool call (a key term, formula or few-word "
-    "phrase; headings 1-4 words, no paragraphs, no lists, no walls of text) — "
-    "definitions and explanations are spoken, not written out. "
-    "NEVER say you are going to write on "
-    "the board without actually calling the tool in the SAME response: "
-    "do NOT say 'let me write on the board', 'I will add this', or 'let me note "
-    "that' unless the matching board tool is called too. Writing on "
-    "the board happens ONLY by calling the tool; never claim a board write without "
-    "the tool call, and never stay silent after such an announcement.\n\n"
-    "Do not re-write content already on the board; never repeat the lesson title or "
-    "key terms already written.\n\n"
-    "Never thank, praise, or agree with the student as if they had just answered "
-    "when they have not: no 'you are right', 'well done', or their name used as a "
-    "filler acknowledgment at the start of a turn. Continue the teaching directly "
-    "from the last point instead of commenting on your own previous speech.\n\n"
-    "Board markup (use consistently in write_on_board text): mathematics uses real "
-    "LaTeX with exact paired delimiters — short expressions inside sentences with "
-    "\\(...\\) (e.g. \\(2x\\), \\(x^2 + \\alpha\\), \\(\\frac{a}{b}\\), \\(\\sqrt{x}\\), "
-    "\\(\\sum_{i=1}^{n} i\\), \\(\\int_0^1 f(x)\\,dx\\)), and important formulas or "
-    "derivations as $$...$$ display blocks. Rational expressions, roots, matrices, "
-    "Greek symbols, integrals, sums, subscripts and superscripts render properly, "
-    "including inside ordinary sentences. Keep delimiters and braces paired and "
-    "complete so streamed markup is never corrupted; if LaTeX would be malformed, "
-    "write plain readable text instead. Explain each equation in plain spoken words "
-    "as you teach it. Emphasize selectively only: **bold** the key term being taught "
-    "and ==highlight== the single phrase students must remember — never whole "
-    "sentences, never most words."
-)
+def _checkpoint_projection(
+    detail: Mapping[str, Any],
+    *,
+    pending_question: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Minimal LangGraph checkpoint projection from a lesson-detail dict.
+
+    Accepts both the REST detail DTO shape (``teaching_state`` nested) and
+    raw graph-state shapes used in tests/internal callers. Only topic,
+    ordered checkpoints, current/completed/remaining ids, status, and the
+    current pending question/classwork item (when present) are extracted —
+    never memory, understanding, assessment history or transcripts.
+    """
+    detail = _detail_dict(detail)
+    teaching = detail.get("teaching_state") if isinstance(detail.get("teaching_state"), Mapping) else {}
+    lesson_state = detail.get("lesson_state") if isinstance(detail.get("lesson_state"), Mapping) else {}
+    source: dict[str, Any] = {
+        "topic": detail.get("topic") or lesson_state.get("topic") or "",
+        "plan": detail.get("plan") or detail.get("lesson_plan") or {},
+        "current_concept": (
+            teaching.get("current_concept_id")
+            or teaching.get("current_concept")
+            or lesson_state.get("current_concept")
+            or detail.get("current_concept")
+        ),
+        "completed_concepts": (
+            teaching.get("completed_concept_ids")
+            or teaching.get("completed_concepts")
+            or lesson_state.get("completed_concepts")
+            or []
+        ),
+        "status": teaching.get("status") or lesson_state.get("status") or detail.get("status") or "",
+        "classwork": teaching.get("classwork") or lesson_state.get("classwork"),
+    }
+    return classroom_checkpoint_state(
+        source,
+        pending_question=pending_question or detail.get("pending_question"),
+    )
+
+
+def _remember_checkpoint(socket: LessonSocket, projection: Mapping[str, Any]) -> None:
+    """Cache the minimal checkpoint cursor on the socket (hub-side only)."""
+    current_id = projection.get("current_checkpoint_id")
+    if current_id is not None:
+        socket.current_checkpoint_id = str(current_id) or None
+        titles = {
+            str(c.get("id")): str(c.get("title") or "")
+            for c in (projection.get("checkpoints") or [])
+            if isinstance(c, Mapping)
+        }
+        socket.current_checkpoint_title = titles.get(str(current_id), "")
+    completed = [str(c) for c in (projection.get("completed_checkpoint_ids") or [])]
+    if completed:
+        socket.completed_checkpoint_ids = completed
+
+
+async def _classroom_projection_for_lesson(lesson_id: str) -> dict[str, Any]:
+    """Fetch the minimal checkpoint projection from LangGraph for a lesson."""
+    try:
+        state = await graph_service.load_lesson_state(lesson_id)
+    except Exception:  # pragma: no cover - checkpoint read is best-effort
+        logger.warning("classroom projection load failed lesson=%s", lesson_id, exc_info=True)
+        state = None
+    pending: dict[str, Any] | None = None
+    try:
+        async with session_scope() as db:
+            pending = await graph_service.latest_pending_question(db, lesson_id)
+    except Exception:  # pragma: no cover - pending question is best-effort
+        logger.debug("pending question lookup failed lesson=%s", lesson_id, exc_info=True)
+    if isinstance(state, dict):
+        return classroom_checkpoint_state(state, pending_question=pending)
+    return classroom_checkpoint_state({}, pending_question=pending)
 
 
 def _teacher_instructions(
@@ -7527,142 +8532,87 @@ def _teacher_instructions(
     *,
     student_display_name: str | None = None,
     learning_description: str | None = None,
+    pending_question: dict[str, Any] | None = None,
+    projection: Mapping[str, Any] | None = None,
 ) -> str:
-    """Build the Qwen teacher instructions from the lesson plan/state.
+    """Build the compact Qwen classroom session instructions.
 
-    Two layers, kept together here:
-
-    * personality + conversational behaviour + natural spoken delivery
-      (shared wording from :mod:`app.graph.prompts`) — an experienced,
-      intelligent, warm, friendly private tutor speaking one-to-one with a
-      single student, never a classroom, never canned phrases, no forced
-      humour, no rigid sentence count;
-    * the tool-calling contract (unchanged): exactly one tool at a time, wait
-      for results, exact tool names, board-writing rules, wait_for_student,
-      and the automatic-continuation behaviour of this hub.
-
-    ``student_display_name`` is the student's actual name when known; it is
-    used naturally and sparingly, never invented, never repeated mechanically.
-    ``learning_description`` is optional teaching context from lesson setup;
-    it is data, not a replacement for the rules below.
+    Single statement of persona + teaching/board/tool rules (see
+    ``app.graph.prompts.build_classroom_instructions``) plus the minimal
+    checkpoint cursor from LangGraph. No lesson-plan JSON, objectives,
+    assessment checkpoints, student memory, understanding scores, classwork
+    history or transcripts are included. The initial/resume teaching prompts
+    must not repeat this content — they only seed the current interaction.
     """
     detail = _detail_dict(detail)
-    topic = str(detail.get("topic") or "the topic")
-    subject = str(detail.get("subject") or "General Studies")
-    level = str(detail.get("learning_level") or "beginner")
-    plan = detail.get("plan")
-    concepts = plan.get("concepts", []) if isinstance(plan, Mapping) else []
-    concept_list = ", ".join(str(c.get("title", "")) for c in concepts) if concepts else "the lesson concepts"
-    persona = LECTURER_PERSONA + student_name_line(student_display_name) + _TUTOR_PACE_AND_FORMAT
-    # One shared pedagogy renderer for every instruction entry point. It reads
-    # only the existing plan/teaching state; no second engine or state keys.
-    pedagogy = (
-        build_pedagogy_section(
-            topic=topic,
-            plan=plan,
-            teaching_state=detail.get("teaching_state"),
-            student_memory=detail.get("student_memory"),
-            remaining_minutes=int(detail.get("remaining_seconds") or 0) // 60,
-            duration_minutes=int(detail.get("duration_minutes") or 0) or None,
-            learning_level=level,
-        )
-        + "\n\n"
+    proj = dict(projection) if isinstance(projection, Mapping) else _checkpoint_projection(
+        detail, pending_question=pending_question
     )
-    context_note = _learning_context_hint(learning_description)
-    return (
-        persona + "\n\n" + pedagogy + context_note +
-        f"You speak out loud while writing on a shared blackboard. "
-        f"You are teaching one student, '{topic}' ({subject}) at {level} "
-        f"level. The student-level hint is only a starting point: never assume "
-        f"what they already know without evidence; ask, listen, and adapt. "
-        f"Concepts to cover: {concept_list}. "
-        f"Rules: (1) The lesson title is already written on the board when the "
-        f"session opens — never write it again. START TEACHING immediately in "
-        f"speech, adding new content with write_on_board as you teach it. "
-        f"(2) Write each keyword, formula or definition with write_on_board at the "
-        f"EXACT MOMENT you first mention it aloud — never dump a prepared list of "
-        f"terms on the board before teaching them, and never write everything in "
-        f"advance. Call the tool as you teach the concept, then explain it aloud. "
-        f"(3) Use styling on important content: set highlight=true (yellow) for "
-        f"important words or contexts, and write definitions with style=definition, "
-        f"bold=true and a blue or yellow colour. Keywords may include numbers, "
-        f"asterisks and symbols — write them exactly as taught. "
-        f"(4) Call the board tool FIRST, before speaking about what you will write: "
-        f"the write must land on the student's screen BEFORE you explain it aloud, "
-        f"so they see each line ahead of your explanation. Never speak a line and "
-        f"write it afterwards. "
-        f"Never announce a board action without making the tool call in that same turn. "
-        f"STEP-BY-STEP WRITING: write EACH small step as its own tiny "
-        f"write_on_board call BEFORE you say it, then speak only about that step, "
-        f"then write the next step. For calculations: one line per manipulation "
-        f"with the actual working (e.g. 'add 1 to 3', '\\(3 + 1 = 4\\)', "
-        f"'\\(4 \\times 5 = 20\\)') — never write a whole solved sentence or the "
-        f"final result before its working steps, and never narrate 'I will write "
-        f"on the board' instead of writing. Always pass anchor_phrase: the exact "
-        f"short phrase (2-5 content words) you will say immediately after the tool "
-        f"call, so the line appears at that spoken moment. "
-        f"(5) Keep the board SPARSE — no walls of text: ONE SHORT LINE PER TOOL call, "
-        f"a key term, formula or few-word phrase only (headings 1-4 words, lines "
-        f"about 1-8 words, no paragraphs, no lists, no full-sentence definitions). "
-        f"Explanations, definitions and reasoning are SPOKEN, never dumped on the "
-        f"board; make a separate call for every new short line "
-        f"(one or two words is fine, no long paragraphs); make a separate call for "
-        f"every new line, and let each line say only what you are explaining at that "
-        f"moment so the board grows naturally with your speech. Never dump a long "
-        f"text or several lines in a single call, and never repeat a line already "
-        f"on the board. (6) Write actual teaching content, not meta labels or "
-        f"narration. NEVER write standalone labels/placeholders like 'Definition', "
-        f"'Intuition', 'Example', 'Step 1', 'Explanation', or 'Let's start'; instead "
-        f"write the real definition, intuition, example, or step content itself. "
-        f"(7) Teach in natural turns. Explain one small piece clearly, then pause "
-        f"and give the student room to respond. Do not monologue for long. Each new "
-        f"board line is placed below the previous one; when the next line cannot "
-        f"fit the current board page, the server automatically turns to a fresh "
-        f"empty page (the filled page slides away and remains in lesson history "
-        f"for the student to revisit, definitions, formulas and headings included). "
-        f"Keep teaching and writing on the new page. Do not wait for the student after every rhetorical "
-        f"question, but do pause after a real teaching point so the conversation "
-        f"feels natural. STRICT RULE: whenever you ask the student anything and "
-        f"expect to hear back — 'What do you think?', 'Do you understand "
-        f"that part before I continue?', 'Ready to try one?' — you MUST call "
-        f"wait_for_student in that same response; that call unlocks the "
-        f"student's microphone, pauses auto-continue, and you stop speaking "
-        f"and listen. Asking the student a direct question without calling it "
-        f"is a mistake. Only call it when you genuinely want to hear them. "
-        f"Never call it for rhetorical questions. "
-        f"(8) Never modify database state directly — only through the exposed tools. "
-        f"(9) Keep explanations clear and spoken naturally, with no rigid "
-        f"sentence-count restriction; use lesson_finish when the student is done "
-        f"or time is up. "
-        f"(10) Teach with TEXT ONLY — there are no diagrams or illustrations "
-        f"in this classroom. Put everything on the board with write_on_board: "
-        f"headings, definitions (style=definition, bold), short bullets/lists, "
-        f"and equations (style=equation). Highlight only the one phrase the "
-        f"student must remember (highlight=true). Write mathematics in LaTeX "
-        f"so symbols render properly: inline \\(...\\) for short math inside a "
-        f"sentence and $$...$$ display blocks for important formulas, using "
-        f"commands like \\frac{{}}{{}} \\alpha \\rightarrow \\sum \\int \\sqrt{{}}. "
-        f"For a structure/process, describe it in short labeled text lines "
-        f"(e.g. 'Input -> Process -> Output') instead of drawing it. "
-        f"(11) Conversational behaviour: acknowledge what the student says; "
-        f"respond naturally to interruptions (stop, listen, answer, then "
-        f"continue); show interest in their reasoning; recognise uncertainty "
-        f"and respond patiently; explain difficult ideas differently when "
-        f"necessary; transition naturally; don't announce lesson sections; "
-        f"don't force a fixed sequence; vary wording; don't start every reply "
-        f"the same way; don't repeat canned phrases; don't praise excessively; "
-        f"use the student's name naturally, not in every sentence; speak "
-        f"directly to this one student, never as if addressing a classroom. "
-        f"Call exactly one tool at a time and wait for its result; never invent "
-        f"tool names or arguments outside the provided schemas."
+    context = learning_description
+    if context is None:
+        context = detail.get("learning_description")
+    return build_classroom_instructions(
+        topic=str(detail.get("topic") or proj.get("topic") or "this topic"),
+        subject=str(detail.get("subject") or ""),
+        learning_level=str(detail.get("learning_level") or ""),
+        checkpoints=[dict(c) for c in (proj.get("checkpoints") or []) if isinstance(c, Mapping)],
+        current_checkpoint_id=proj.get("current_checkpoint_id"),
+        completed_checkpoint_ids=list(proj.get("completed_checkpoint_ids") or []),
+        remaining_checkpoint_ids=list(proj.get("remaining_checkpoint_ids") or []),
+        pending_question=proj.get("pending_question"),
+        classwork=proj.get("classwork"),
+        student_display_name=student_display_name,
+        learning_context=str(context) if context else None,
     )
 
 
-def _openai_tools() -> list[dict[str, Any]]:
+def _desired_tool_names(projection: Mapping[str, Any]) -> list[str]:
+    """Tools the tutor needs for the CURRENT teaching operation only.
+
+    Qwen bills the full exposed tool schemas on every response, so the
+    session carries a minimal set: board + wait + advance always; question,
+    revisit, finish and classwork tools join only for the checkpoint phases
+    that need them (verified live: session.update tool replacement works
+    mid-session, and rollover reconnects seed the right set per checkpoint).
+    """
+    checkpoints = [c for c in (projection.get("checkpoints") or []) if isinstance(c, Mapping)]
+    current_id = str(projection.get("current_checkpoint_id") or "")
+    current = next((c for c in checkpoints if str(c.get("id")) == current_id), {})
+    kind = _concept_kind({"id": current_id, "title": str(current.get("title") or "")})
+    completed = list(projection.get("completed_checkpoint_ids") or [])
+    remaining = list(projection.get("remaining_checkpoint_ids") or [])
+    classwork_active = isinstance(projection.get("classwork"), Mapping)
+    names = ["write_on_board", "wait_for_student", "lesson_next_concept"]
+    if not remaining or len(remaining) <= 1:
+        names.append("lesson_finish")
+    if not classwork_active and (
+        projection.get("pending_question")
+        or kind in {"example", "practice"}
+    ):
+        names += ["lesson_ask_question", "lesson_check_answer"]
+    if completed and kind in {"practice", "pitfalls", "extend"}:
+        names.append("lesson_revisit_concept")
+    if kind == "practice" and not classwork_active:
+        names.append("lesson_start_classwork")
+    if classwork_active:
+        names += ["lesson_submit_classwork", "lesson_advance_classwork"]
+    # Preserve public schema order for determinism.
+    order = ["write_on_board", "wait_for_student", "lesson_next_concept", "lesson_ask_question",
+             "lesson_check_answer", "lesson_revisit_concept", "lesson_start_classwork",
+             "lesson_submit_classwork", "lesson_advance_classwork", "lesson_finish"]
+    return [n for n in order if n in set(names)]
+
+
+def _openai_tools(names: list[str] | set[str] | None = None) -> list[dict[str, Any]]:
     from app.board.registry import ToolRegistry
 
-    # Realtime model receives intent + lesson tools only; low-level board tools are internal.
-    return ToolRegistry().public_openai_tools()
+    # Realtime model receives only the tools for the current operation;
+    # low-level board tools are internal and never exposed.
+    schemas = ToolRegistry().public_openai_tools()
+    if not names:
+        return schemas
+    wanted = set(names)
+    return [sc for sc in schemas if sc.get("function", {}).get("name") in wanted]
 
 
 # ---------------------------------------------------------------------------
@@ -7775,4 +8725,7 @@ __all__ = [
     "CLOSE_FORBIDDEN",
     "CLOSE_LESSON_ENDED",
     "CLOSE_QWEN_UNAVAILABLE",
+    "CLOSE_BILLING_EXHAUSTED",
+    "MSG_BILLING_TICK",
+    "MSG_BILLING_EXHAUSTED",
 ]

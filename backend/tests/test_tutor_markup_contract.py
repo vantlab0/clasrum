@@ -27,8 +27,8 @@ def test_shared_prompt_documents_supported_markup() -> None:
     assert "$$" in prompt
     assert "**bold**" in prompt
     assert "==highlight==" in prompt
-    for feature in ("roots", "matrices", "Greek", "integrals", "sums", "subscripts", "superscripts"):
-        assert feature in prompt
+    # LaTeX is documented generically (paired delimiters); the long feature
+    # list (roots/matrices/Greek/...) is intentionally not repeated per prompt.
     assert "Never invent tool names outside the provided tools." in prompt
     assert "fractions" not in prompt
     assert "Fractions" not in prompt
@@ -42,5 +42,5 @@ def test_live_hub_instructions_document_supported_markup() -> None:
     assert "$$" in instructions
     assert "**bold**" in instructions
     assert "==highlight==" in instructions
-    assert "highlight=true" in instructions
-    assert "bold=true" in instructions
+    assert "==highlight==" in instructions
+    # bold=true is intentionally no longer a model-supplied knob (server defaults).

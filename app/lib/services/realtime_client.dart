@@ -35,6 +35,8 @@ enum RealtimeMessageType {
   pong,
   viewportFocus,
   startupStatus,
+  billingTick,
+  billingExhausted,
   unknown,
 }
 
@@ -95,6 +97,16 @@ class RealtimeMessage {
       micTurnDetection != null &&
       micTurnDetection!.isNotEmpty &&
       micTurnDetection != 'manual';
+
+  /// Per-minute wallet billing fields (`billing.tick` / `billing.exhausted`).
+  String? get billingBalanceNgn => payload['balance_ngn']?.toString();
+  String? get billingPricePerMinuteNgn =>
+      payload['price_per_minute_ngn']?.toString();
+  int? get billingMinuteIndex {
+    final raw = payload['minute_index'];
+    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  }
+
   String? get errorCode => payload['code'] as String?;
   String? get errorMessage => payload['message'] as String?;
   bool get errorRetryable => payload['retryable'] == true;
@@ -490,7 +502,8 @@ class RealtimeClient extends ChangeNotifier {
   // ------------------------------------------------------------------- send --
 
   /// Lightweight microphone telemetry for diagnosing live audio paths.
-  void sendMicDiagnostic(String event, [Map<String, dynamic> extra = const {}]) {
+  void sendMicDiagnostic(String event,
+      [Map<String, dynamic> extra = const {}]) {
     _send(<String, dynamic>{'type': 'mic.diag', 'event': event, ...extra});
   }
 
@@ -541,17 +554,20 @@ class RealtimeClient extends ChangeNotifier {
         _reconnectTimer = null;
         _connectTimeout?.cancel();
         _connectTimeout = null;
-        _activeResponseId = null; _activeResponseIds.clear(); // fresh session
+        _activeResponseId = null;
+        _activeResponseIds.clear(); // fresh session
         if (_state == ConnectionState.connecting) {
           _setState(ConnectionState.connected);
         }
         break;
       case RealtimeMessageType.sessionInterrupted:
-        _activeResponseId = null; _activeResponseIds.clear(); // interrupted
+        _activeResponseId = null;
+        _activeResponseIds.clear(); // interrupted
         _setState(ConnectionState.interrupted);
         break;
       case RealtimeMessageType.sessionEnded:
-        _activeResponseId = null; _activeResponseIds.clear();
+        _activeResponseId = null;
+        _activeResponseIds.clear();
         _setState(ConnectionState.disconnected);
         break;
       case RealtimeMessageType.error:
@@ -670,6 +686,13 @@ class RealtimeClient extends ChangeNotifier {
     _channel = null;
     _subscription = null;
     _leaseId = null;
+    if (closeCode == 4021) {
+      // Wallet cannot cover the next live minute. The billing.exhausted
+      // message already triggered the top-up alert; never auto-reconnect
+      // (that would loop against the billing gate).
+      _setState(ConnectionState.disconnected);
+      return;
+    }
     if (wasConnecting) {
       if (_lastError == null) {
         final detail = <String>[
@@ -801,6 +824,10 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.viewportFocus;
       case 'startup.status':
         return RealtimeMessageType.startupStatus;
+      case 'billing.tick':
+        return RealtimeMessageType.billingTick;
+      case 'billing.exhausted':
+        return RealtimeMessageType.billingExhausted;
       case 'error':
       case 'session.error':
         return RealtimeMessageType.error;

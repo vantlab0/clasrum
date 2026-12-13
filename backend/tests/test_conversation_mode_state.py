@@ -57,6 +57,9 @@ def test_state_from_lesson_reads_persisted_mode():
 
 
 def test_structured_plan_fields_present():
+    # LangGraph checkpoint plans are minimal checkpoint sequences: library
+    # fields from a full generated plan are not retained in checkpoint state
+    # (the relational lesson_plans row keeps the full plan for MinGPT reads).
     plan = normalize_state({"plan": {"objectives": [], "concepts": [],
         "prerequisites": ["x"], "teaching_stages": [{"name": "hook"}],
         "examples": [{"concept_id": "c"}], "understanding_checks": [{"q": "?"}],
@@ -64,4 +67,5 @@ def test_structured_plan_fields_present():
         "completion_criteria": ["c"]}})["plan"]
     for key in ("prerequisites", "teaching_stages", "examples", "understanding_checks",
                 "exercises", "final_assessment", "completion_criteria"):
-        assert key in plan, key
+        assert key not in plan, key
+    assert plan["concepts"] == []

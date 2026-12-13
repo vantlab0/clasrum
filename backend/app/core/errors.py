@@ -20,6 +20,8 @@ class ErrorCode:
     RATE_LIMITED = "rate_limited"
     QWEN_UNAVAILABLE = "qwen_unavailable"
     INTERNAL_ERROR = "internal_error"
+    INSUFFICIENT_FUNDS = "insufficient_funds"
+    PAYMENTS_UNAVAILABLE = "payments_unavailable"
 
 
 #: HTTP status suggested for each stable error code.
@@ -33,6 +35,8 @@ STATUS_FOR_CODE: dict[str, int] = {
     ErrorCode.RATE_LIMITED: 429,
     ErrorCode.QWEN_UNAVAILABLE: 503,
     ErrorCode.INTERNAL_ERROR: 500,
+    ErrorCode.INSUFFICIENT_FUNDS: 402,
+    ErrorCode.PAYMENTS_UNAVAILABLE: 503,
 }
 
 
@@ -130,3 +134,11 @@ def qwen_unavailable(message: str = "Realtime tutor is unavailable", **kwargs: A
 
 def internal_error(message: str = "Internal server error", **kwargs: Any) -> ApiError:
     return ApiError(500, ErrorCode.INTERNAL_ERROR, message, **kwargs)
+
+
+def insufficient_funds(message: str = "Insufficient wallet balance", **kwargs: Any) -> ApiError:
+    return ApiError(402, ErrorCode.INSUFFICIENT_FUNDS, message, **kwargs)
+
+
+def payments_unavailable(message: str = "Payments are not available", **kwargs: Any) -> ApiError:
+    return ApiError(503, ErrorCode.PAYMENTS_UNAVAILABLE, message, **kwargs)

@@ -8,6 +8,19 @@ void main() {
     expect(clockDuration(3661), '1:01:01');
   });
 
+  test('spentLabel formats compact spent time', () {
+    expect(spentLabel(-1), '0s');
+    expect(spentLabel(45), '45s');
+    expect(spentLabel(12 * 60), '12m');
+    expect(spentLabel(80 * 60), '1h 20m');
+  });
+
+  test('compactTokens formats counts compactly', () {
+    expect(compactTokens(950), '950');
+    expect(compactTokens(12300), '12.3k');
+    expect(compactTokens(1200000), '1.2M');
+  });
+
   test('percentLabel accepts fractions and legacy percentages', () {
     expect(percentLabel(0.42), '42%');
     expect(percentLabel(42), '42%');

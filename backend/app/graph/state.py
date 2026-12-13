@@ -42,15 +42,24 @@ MASTERY_STATUSES = frozenset(
 
 
 class PlanConcept(TypedDict, total=False):
-    """One concept of a lesson plan (also serialised into ``lesson_plans``)."""
+    """One teaching checkpoint of a lesson plan (also in ``lesson_plans``).
+
+    The classroom checkpoint is deliberately small: a stable id, a short
+    title, its order/status, and at most one concise teaching description.
+    Legacy ``objectives``/enrichment keys are accepted on read but are not
+    retained in the normalized (LangGraph checkpoint) plan — see
+    :func:`_normalize_plan`. The relational ``lesson_plans`` row keeps the
+    full generated plan for REST/MinGPT compatibility.
+    """
 
     id: str
     title: str
     order: int
     status: str  # pending | in_progress | completed
+    description: NotRequired[str]  # one concise teaching description
     objectives: list[str]
     estimated_minutes: NotRequired[int]
-    # Optional per-concept enrichment (additive).
+    # Optional per-concept enrichment (legacy read-compat only).
     examples: NotRequired[list[dict[str, Any]]]
     understanding_checks: NotRequired[list[dict[str, Any]]]
     exercises: NotRequired[list[dict[str, Any]]]
@@ -415,7 +424,23 @@ def normalize_state(raw: Any) -> LessonState:
     )
 
 
+def _short_text(value: Any, limit: int = 200) -> str:
+    return " ".join(str(value or "").split())[:limit].strip()
+
+
 def _normalize_plan(raw: dict[str, Any]) -> LessonPlan:
+    """Normalize a plan to the minimal classroom checkpoint sequence.
+
+    Only the ordered checkpoints (id/title/order/status plus one concise
+    description, derived from the first legacy objective when no explicit
+    description exists), the topic/subject, and generation metadata are
+    retained in LangGraph checkpoint state. Long objectives, assessment
+    checkpoint collections, teaching-stage trees, example/exercise/
+    understanding-check libraries and final-assessment documents are NOT
+    retained here; the full generated plan remains in the relational
+    ``lesson_plans`` row for REST/MinGPT reads (see graph ``_upsert_plan_row``
+    merge).
+    """
     concepts: list[PlanConcept] = []
     for index, item in enumerate(_as_list(raw.get("concepts"))):
         if not isinstance(item, dict):
@@ -424,46 +449,34 @@ def _normalize_plan(raw: dict[str, Any]) -> LessonPlan:
         status = str(item.get("status") or ConceptStatus.PENDING)
         if status not in {ConceptStatus.PENDING, ConceptStatus.IN_PROGRESS, ConceptStatus.COMPLETED}:
             status = ConceptStatus.PENDING
+        objectives = _known_strings(item.get("objectives"))
+        description = _short_text(item.get("description") or (objectives[0] if objectives else ""))
         concept: PlanConcept = PlanConcept(
             id=concept_id,
-            title=str(item.get("title") or concept_id),
+            title=_short_text(item.get("title") or concept_id, 240),
             order=int(item.get("order") or index + 1),
             status=status,
-            objectives=_known_strings(item.get("objectives")),
+            objectives=[description] if description and objectives else objectives[:1],
         )
+        if description:
+            concept["description"] = description
         estimated = item.get("estimated_minutes")
         if isinstance(estimated, int):
             concept["estimated_minutes"] = estimated
         concepts.append(concept)
+    concepts.sort(key=lambda c: int(c.get("order") or 0))
     plan = LessonPlan(
-        objectives=_known_strings(raw.get("objectives")),
+        objectives=_known_strings(raw.get("objectives"))[:1],
         concepts=concepts,
         generated_by=str(raw.get("generated_by") or "deterministic"),
     )
     timing = _as_dict(raw.get("timing_budget"))
     if timing:
         plan["timing_budget"] = TimingBudget(**timing)  # type: ignore[typeddict-item]
-    checkpoints = [dict(item) for item in _as_list(raw.get("assessment_checkpoints")) if isinstance(item, dict)]
-    if checkpoints:
-        plan["assessment_checkpoints"] = checkpoints  # type: ignore[typeddict-item]
     if raw.get("topic"):
         plan["topic"] = str(raw["topic"])
     if raw.get("subject"):
         plan["subject"] = str(raw["subject"])
-    # additive MiniGPT structured-plan fields
-    plan["prerequisites"] = _known_strings(raw.get("prerequisites"))
-    plan["completion_criteria"] = _known_strings(raw.get("completion_criteria"))
-    plan["teaching_stages"] = [dict(item) for item in _as_list(raw.get("teaching_stages")) if isinstance(item, dict)]
-    plan["examples"] = [dict(item) for item in _as_list(raw.get("examples")) if isinstance(item, dict)]
-    plan["understanding_checks"] = [dict(item) for item in _as_list(raw.get("understanding_checks")) if isinstance(item, dict)]
-    plan["exercises"] = [dict(item) for item in _as_list(raw.get("exercises")) if isinstance(item, dict)]
-    fa = _as_dict(raw.get("final_assessment"))
-    if fa:
-        plan["final_assessment"] = FinalAssessment(
-            description=str(fa.get("description") or ""),
-            questions=[dict(q) for q in _as_list(fa.get("questions")) if isinstance(q, dict)],
-            passing_criteria=_known_strings(fa.get("passing_criteria")),
-        )
     return plan
 
 
@@ -558,6 +571,177 @@ def teaching_state(state: LessonState) -> dict[str, Any]:
     }
 
 
+def minimal_checkpoints(plan: LessonPlan | dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Ordered, minimal teaching checkpoints: id, title and one short description."""
+    concepts = list((plan or {}).get("concepts") or []) if isinstance(plan, dict) else []
+    ordered = [c for c in concepts if isinstance(c, dict)]
+    ordered.sort(key=lambda c: int(c.get("order") or 0))
+    result: list[dict[str, Any]] = []
+    for index, concept in enumerate(ordered):
+        cid = str(concept.get("id") or f"checkpoint_{index + 1}")
+        objectives = concept.get("objectives") or []
+        description = _short_text(
+            concept.get("description") or (objectives[0] if objectives else ""), 200
+        )
+        item: dict[str, Any] = {
+            "id": cid,
+            "title": _short_text(concept.get("title") or cid, 240),
+        }
+        if description:
+            item["description"] = description
+        result.append(item)
+    return result
+
+
+def _current_classwork_item(state: LessonState | dict[str, Any]) -> dict[str, Any] | None:
+    """Only the active classwork item (never the whole set) for Qwen context."""
+    classwork = state.get("classwork") if isinstance(state, dict) else None
+    if not isinstance(classwork, dict) or classwork.get("status") != "active":
+        return None
+    items = [i for i in (classwork.get("items") or []) if isinstance(i, dict)]
+    try:
+        index = max(0, min(int(classwork.get("current_index") or 0), len(items) - 1)) if items else 0
+    except (TypeError, ValueError):
+        index = 0
+    current = items[index] if items else {}
+    return {
+        "id": str(classwork.get("id") or "classwork"),
+        "title": _short_text(classwork.get("title") or "Classwork", 120),
+        "current_index": index,
+        "total_items": len(items),
+        "current_item": {
+            "id": str(current.get("id") or ""),
+            "prompt": _short_text(current.get("prompt") or "", 400),
+            "kind": str(current.get("kind") or "short_answer"),
+            "status": str(current.get("status") or "pending"),
+        },
+    }
+
+
+def classroom_checkpoint_state(
+    state: LessonState | dict[str, Any] | None,
+    *,
+    pending_question: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The ONLY lesson state the active classroom (Qwen) pipeline may use.
+
+    Topic, ordered checkpoints, current/completed/remaining checkpoint ids
+    and lesson status — plus the current pending question or active
+    classwork item only when one genuinely exists. No student memory, no
+    understanding scores, no assessment history, no transcripts/summaries.
+    """
+    data = dict(state or {})
+    plan = data.get("plan") or {}
+    # ``load_lesson_state`` payloads nest the DTO; accept both shapes.
+    teaching = data.get("teaching_state") if isinstance(data.get("teaching_state"), dict) else {}
+    checkpoints = minimal_checkpoints(plan)
+    known_ids = [c["id"] for c in checkpoints]
+    completed = [
+        str(cid)
+        for cid in (data.get("completed_concepts") or teaching.get("completed_concept_ids") or [])
+        if str(cid) in set(known_ids)
+    ]
+    current = data.get("current_concept") or teaching.get("current_concept_id")
+    current = str(current) if current and str(current) in set(known_ids) else None
+    if current is None:
+        current = next((cid for cid in known_ids if cid not in set(completed)), None)
+    remaining = [cid for cid in known_ids if cid not in set(completed)]
+    result: dict[str, Any] = {
+        "topic": str(data.get("topic") or ""),
+        "checkpoints": checkpoints,
+        "current_checkpoint_id": current,
+        "current_concept_id": current,
+        "completed_checkpoint_ids": completed,
+        "completed_concept_ids": list(completed),
+        "remaining_checkpoint_ids": remaining,
+        "pending_concept_ids": list(remaining),
+        "status": str(data.get("status") or teaching.get("status") or LessonStatus.CREATED),
+    }
+    if pending_question and pending_question.get("question"):
+        result["pending_question"] = {
+            "question_id": pending_question.get("question_id"),
+            "question": _short_text(pending_question.get("question"), 500),
+            "concept": pending_question.get("concept"),
+        }
+    classwork = _current_classwork_item(data if data.get("classwork") else teaching)
+    if classwork is not None:
+        result["classwork"] = classwork
+    return result
+
+
+def compact_tool_result(
+    state: LessonState | dict[str, Any] | None,
+    *,
+    tool_name: str = "",
+    args: dict[str, Any] | None = None,
+    pending_question: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compact tool result for Qwen: next action only, never full state.
+
+    Checkpoint tools return success + current/next checkpoint + finished.
+    Question/classwork tools return only the current interaction. No
+    assessment history, understanding scores, weak areas or student memory.
+    """
+    checkpoint = classroom_checkpoint_state(state or {}, pending_question=pending_question)
+    checkpoints = checkpoint["checkpoints"]
+    title_by_id = {c["id"]: c["title"] for c in checkpoints}
+    current_id = checkpoint["current_checkpoint_id"]
+    # Next checkpoint = first remaining checkpoint after the current one.
+    remaining = checkpoint["remaining_checkpoint_ids"]
+    next_id: str | None = None
+    if current_id and current_id in remaining:
+        idx = remaining.index(current_id)
+        next_id = remaining[idx + 1] if idx + 1 < len(remaining) else None
+    elif remaining:
+        next_id = remaining[0]
+    is_finished = bool(
+        checkpoint["status"] == LessonStatus.COMPLETED
+        or (checkpoints and not remaining)
+    )
+    result: dict[str, Any] = {
+        "ok": True,
+        "tool": tool_name or None,
+        "current_checkpoint_id": current_id,
+        "current_concept_id": current_id,
+        "current_checkpoint_title": title_by_id.get(current_id or ""),
+        "next_checkpoint_id": next_id,
+        "next_concept_id": next_id,
+        "next_checkpoint_title": title_by_id.get(next_id or "") if next_id else None,
+        "completed_checkpoint_ids": checkpoint["completed_checkpoint_ids"],
+        "is_finished": is_finished,
+        "finished": is_finished,
+        "status": checkpoint["status"],
+    }
+    result = {k: v for k, v in result.items() if v is not None}
+    if checkpoint.get("pending_question"):
+        result["pending_question"] = checkpoint["pending_question"]
+    args = args or {}
+    if tool_name in {"lesson_check_answer", "lesson_submit_classwork"}:
+        latest: dict[str, Any] | None = None
+        for item in reversed((state or {}).get("assessment_results") or []):
+            if isinstance(item, dict) and str(item.get("student_answer") or "") == str(args.get("student_answer") or ""):
+                latest = item
+                break
+        if latest is None:
+            results = [i for i in ((state or {}).get("assessment_results") or []) if isinstance(i, dict)]
+            latest = results[-1] if results and tool_name == "lesson_check_answer" else None
+        if latest is not None:
+            result["verdict"] = latest.get("verdict")
+            result["correct"] = latest.get("correct")
+            if latest.get("feedback"):
+                result["feedback"] = _short_text(latest.get("feedback"), 300)
+        else:
+            if args.get("verdict"):
+                result["verdict"] = args.get("verdict")
+            if isinstance(args.get("correct"), bool):
+                result["correct"] = args.get("correct")
+            if args.get("feedback"):
+                result["feedback"] = _short_text(args.get("feedback"), 300)
+    if checkpoint.get("classwork"):
+        result["classwork"] = checkpoint["classwork"]
+    return result
+
+
 __all__ = [
     "AssessmentCheckpoint",
     "FinalAssessment",
@@ -574,6 +758,7 @@ __all__ = [
     "MASTERY_MAX",
     "MASTERY_MIN",
     "MASTERY_STATUSES",
+    "minimal_checkpoints",
     "PlanConcept",
     "STATUS_LEARNING",
     "STATUS_MASTERED",
@@ -583,6 +768,8 @@ __all__ = [
     "TimingBudget",
     "clamp",
     "clamp_mastery",
+    "classroom_checkpoint_state",
+    "compact_tool_result",
     "compute_progress",
     "concept_by_id",
     "concept_by_title_or_id",

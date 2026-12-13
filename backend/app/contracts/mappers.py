@@ -34,6 +34,38 @@ def ensure_utc(value: datetime | None) -> datetime | None:
     return value.astimezone(timezone.utc)
 
 
+def time_spent_seconds(lesson: Lesson) -> int:
+    """Actual live seconds for display: accumulated connected time first.
+
+    Falls back to the started->ended wall-clock span for lessons taught
+    before live-second accumulation existed (single continuous sessions,
+    where the span is accurate). Never uses the planned duration.
+    """
+    live = max(int(getattr(lesson, "live_seconds", 0) or 0), 0)
+    if live > 0:
+        return live
+    started = ensure_utc(lesson.started_at)
+    ended = ensure_utc(lesson.ended_at)
+    if started is not None and ended is not None and ended > started:
+        return int((ended - started).total_seconds())
+    return 0
+
+
+def display_total_tokens(lesson: Lesson) -> int:
+    """User-facing session token total.
+
+    Content tokens actually introduced by the session when tracked;
+    falls back to the billed input+output sum for lessons taught before
+    content tracking existed.
+    """
+    content = max(int(getattr(lesson, "content_tokens", 0) or 0), 0)
+    if content > 0:
+        return content
+    return max(int(getattr(lesson, "input_tokens", 0) or 0), 0) + max(
+        int(getattr(lesson, "output_tokens", 0) or 0), 0
+    )
+
+
 def elapsed_seconds(lesson: Lesson, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
     base = max(int(lesson.elapsed_seconds or 0), 0)
@@ -198,6 +230,12 @@ def lesson_summary(
         started_at=lesson.started_at,
         last_activity_at=lesson.last_activity_at,
         ended_at=lesson.ended_at,
+        time_spent_seconds=time_spent_seconds(lesson),
+        input_tokens=max(int(getattr(lesson, "input_tokens", 0) or 0), 0),
+        output_tokens=max(int(getattr(lesson, "output_tokens", 0) or 0), 0),
+        total_tokens=display_total_tokens(lesson),
+        billed_tokens=max(int(getattr(lesson, "input_tokens", 0) or 0), 0)
+        + max(int(getattr(lesson, "output_tokens", 0) or 0), 0),
         has_transcript=has_transcript,
         has_notes=has_notes,
         board_revision=int(lesson.board_revision or 0),

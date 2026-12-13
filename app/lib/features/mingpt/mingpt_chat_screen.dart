@@ -14,7 +14,7 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/settings/settings_screen.dart';
-import '../../features/upgrade/upgrade_screen.dart';
+import '../../features/wallet/wallet_screen.dart';
 import '../../main.dart';
 import '../../services/conversation_voice_client.dart';
 import '../../services/conversation_service.dart';
@@ -66,7 +66,8 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
       config: widget.config, storage: widget.storage ?? _NullStorage());
 
   final ScrollController _scrollController = ScrollController();
-  final GlobalKey<MiniGptChromeState> _chromeKey = GlobalKey<MiniGptChromeState>();
+  final GlobalKey<MiniGptChromeState> _chromeKey =
+      GlobalKey<MiniGptChromeState>();
   final List<ChatMessage> _messages = <ChatMessage>[];
 
   Conversation? _conversation;
@@ -556,10 +557,11 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
     if (id == null) return;
     if (_voiceClient != null) return; // already active
 
-    if (mounted) setState(() {
-      _voiceConnected = false;
-      _voiceError = null;
-    });
+    if (mounted)
+      setState(() {
+        _voiceConnected = false;
+        _voiceError = null;
+      });
 
     try {
       // 1) Create/ensure the backend voice session (REST).
@@ -621,7 +623,9 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
         );
         // live waveform follows voice audio amplitude
         _ampSub?.cancel();
-        _ampSub = _voiceRecorder!.onAmplitudeChanged(const Duration(milliseconds: 100)).listen((amp) {
+        _ampSub = _voiceRecorder!
+            .onAmplitudeChanged(const Duration(milliseconds: 100))
+            .listen((amp) {
           final db = amp.current; // dBFS
           final norm = ((db + 45) / 45).clamp(0.0, 1.0); // ~-45dB..0dB -> 0..1
           _onVoiceAmplitude(norm.toDouble());
@@ -803,8 +807,8 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
         return;
       case 'upgrade':
         if (!mounted) return;
-        Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const UpgradeScreen()));
+        await showWalletBottomSheet(context,
+            config: widget.config, storage: st);
         return;
       case 'logout':
         final auth = AuthScope.maybeOf(context)?.authService;
@@ -871,6 +875,10 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
       onVoiceEnd: _endVoiceSession,
       onDictation: startSpeechToText,
       onAttachment: _handleAttachment,
+      pendingAttachments: _pendingAttachments,
+      onRemoveAttachment: (attachment) {
+        setState(() => _pendingAttachments.remove(attachment));
+      },
       onMenuAction: _handleMenuAction,
       onRenameChat: _onRenameChat,
       onPinChat: _onPinChat,
@@ -903,9 +911,20 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
 
   Widget _messageList() {
     if (_messages.isEmpty) return _emptyState();
+    // The chrome header (floating pill row at top: inset + 16, height 46)
+    // and composer (floating pill, height 50) overlay this list, so the
+    // scroll padding must clear both: the first bubble starts below the
+    // header pill, and the last message can scroll fully above the
+    // composer instead of hiding underneath it.
+    final topInset = MediaQuery.paddingOf(context).top;
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
+    final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
+    final bottomPadding = keyboardInset > 0
+        ? keyboardInset + 12 + 50 + 16
+        : bottomInset + 24 + 50 + 16;
     return ListView.builder(
       controller: _scrollController,
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+      padding: EdgeInsets.fromLTRB(16, topInset + 78, 16, bottomPadding),
       itemCount: _messages.length,
       itemBuilder: (context, index) {
         final message = _messages[index];

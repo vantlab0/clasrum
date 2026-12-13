@@ -231,9 +231,28 @@ class AiAudioPlaybackController extends ChangeNotifier {
       'chunksPlayed=$_chunksPlayed stale=${_staleResponseIds.length} '
       'remaining=$_lastRemainingFrames drained=$_nativeDrained';
 
+  /// Samples actually handed to the native player, per response. Used to
+  /// decide whether an interrupt must stop the shared native player at all:
+  /// stopping it destroys other responses' already-fed audio.
+  final Map<String, int> _fedSamplesByResponse = <String, int>{};
+
+  Future<void>? _initializing;
+
   /// Ensures the PCM output is configured for [sampleRate]. Reconfigures only
-  /// when needed and safe (no buffered/active audio).
-  Future<void> ensureInitialized({int? sampleRate}) async {
+  /// when needed and safe (no buffered/active audio). Concurrent callers
+  /// share one in-flight setup instead of racing multiple player setups.
+  Future<void> ensureInitialized({int? sampleRate}) {
+    final running = _initializing;
+    if (running != null) return running;
+    late final Future<void> future;
+    future = _ensureInitialized(sampleRate: sampleRate).whenComplete(() {
+      if (identical(_initializing, future)) _initializing = null;
+    });
+    _initializing = future;
+    return future;
+  }
+
+  Future<void> _ensureInitialized({int? sampleRate}) async {
     if (_disposed) return;
     final desired = _normalizeSampleRate(sampleRate);
     if (_setup && _sampleRate == desired) return;
@@ -266,6 +285,12 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
   }
 
+  Future<void> _ensureAndPump(int? sampleRate) async {
+    await ensureInitialized(sampleRate: sampleRate);
+    if (_disposed) return;
+    await _pumpFeed();
+  }
+
   /// Enqueues an incoming `audio.delta` frame.
   Future<void> enqueueDelta({
     required String base64Pcm16,
@@ -284,9 +309,12 @@ class AiAudioPlaybackController extends ChangeNotifier {
       return;
     }
     try {
-      await ensureInitialized(sampleRate: sampleRate);
-      if (!_setup) return;
-
+      // Registration (active response, dedupe, queueing) is deliberately
+      // synchronous, BEFORE any await: callers fire enqueues unawaited in
+      // arrival order, and an await here let audio.done overtake chunks that
+      // were still registering — losing done-credit and stuttering playback.
+      // Player setup happens afterwards; queued audio is never dropped just
+      // because setup is still in flight.
       // New response after completion/interruption: reset response tracking.
       if (_state == AiPlaybackState.completed ||
           _state == AiPlaybackState.interrupted ||
@@ -357,7 +385,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (_state != AiPlaybackState.playing) {
         _setState(AiPlaybackState.buffering);
       }
-      unawaited(_pumpFeed());
+      unawaited(_ensureAndPump(sampleRate));
     } catch (e) {
       debugPrint('[AiAudioPlayback] enqueueDelta failed: $e');
       // Malformed frame must not crash the classroom.
@@ -479,9 +507,18 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _playbackClock.interruptResponse(staleId);
     _playbackClock.noteActiveResponse(_activeResponseId);
     _playbackLevel = 0.0;
-    try {
-      await _player.stop();
-    } catch (_) {}
+    // Only touch the shared native player if the interrupted response had
+    // actually been fed to it. The server sends audio.truncated for audio
+    // it buffered but never released; stopping the player for those destroys
+    // neighbouring responses' already-fed audio (audible hole + click).
+    final fedForStale = staleId == null
+        ? 0
+        : (_fedSamplesByResponse.remove(staleId) ?? 0);
+    if (fedForStale > 0) {
+      try {
+        await _player.stop();
+      } catch (_) {}
+    }
     _setState(AiPlaybackState.interrupted);
     // Re-enable so the next tutor response can play automatically.
     _playbackEnabled = true;
@@ -501,6 +538,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _feedAgain = false;
     _staleResponseIds.clear();
     _lastSequenceByResponse.clear();
+    _fedSamplesByResponse.clear();
     _responseDoneIds.clear();
     _knownTotals.clear();
     _queue.clear();
@@ -571,7 +609,11 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
 
     // Prebuffer before first feed to reduce startup underruns/crackling.
-    if (!_feedingStartedForResponse && !_responseDone) {
+    // Waived while the native player still holds audio (response boundary):
+    // re-accumulating a full prebuffer there just opens a gap.
+    if (!_feedingStartedForResponse &&
+        !_responseDone &&
+        _lastRemainingFrames == 0) {
       var bufferedSamples = 0;
       for (final c in _queue) {
         bufferedSamples += c.samples.length;
@@ -597,6 +639,13 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (mergedFeed == null || mergedFeed.samples.isEmpty) return;
       final merged = mergedFeed.samples;
       _feedingStartedForResponse = true;
+      // The slice has left the app queue: the native buffer must not read as
+      // "drained" while this feed is still in flight, or completion can fire
+      // mid-slice and later chunks lose their audio.done credit.
+      _nativeDrained = false;
+      mergedFeed.byResponse.forEach((rid, count) {
+        _fedSamplesByResponse[rid] = (_fedSamplesByResponse[rid] ?? 0) + count;
+      });
       await _player.feed(merged);
       if (_disposed) return;
       _playbackClock.noteFed(mergedFeed.byResponse);
@@ -666,6 +715,9 @@ class AiAudioPlaybackController extends ChangeNotifier {
   /// healthy response.
   void _completeIfDrained() {
     if (_disposed) return;
+    // A feed in flight has already dequeued its slice; completing now would
+    // lose this response's done-credit when the slice lands.
+    if (_feedInFlight) return;
     if (_queue.isEmpty && _responseDone && _activeResponseId != null) {
       // This is the whole model response finishing, not a chunk boundary.
       debugPrint(
@@ -684,6 +736,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
       if (completingResponseId != null && completingResponseId.isNotEmpty) {
         _responseDoneIds.remove(completingResponseId);
         _knownTotals.remove(completingResponseId);
+        _fedSamplesByResponse.remove(completingResponseId);
         _emitPlaybackProgress(forceResponseId: completingResponseId);
       }
       _activeResponseId = null;

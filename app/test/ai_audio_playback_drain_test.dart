@@ -239,4 +239,61 @@ void main() {
     c.markDone(responseId: 'r1');
     expect(c.activeResponseId, 'r2');
   });
+
+  test('interrupt of a never-fed response does not stop the shared player',
+      () async {
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter_pcm_sound/methods'),
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    // Below the 240 ms prebuffer: queued but never fed to the player.
+    final pcm = base64Encode(Uint8List(200));
+    await c.enqueueDelta(
+        base64Pcm16: pcm,
+        sampleRate: 24000,
+        responseId: 'r_unfed',
+        sequence: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(c.debugBufferedCount, 1);
+    calls.clear();
+
+    await c.interrupt(interruptedResponseId: 'r_unfed', keepNewer: true);
+    // No release/setup: neighbouring responses' fed audio is untouched.
+    expect(calls, isNot(contains('release')));
+    expect(c.debugBufferedCount, 0);
+  });
+
+  test('interrupt of a fed response still stops the shared player', () async {
+    final calls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter_pcm_sound/methods'),
+      (call) async {
+        calls.add(call.method);
+        return null;
+      },
+    );
+    final c = AiAudioPlaybackController();
+    addTearDown(c.dispose);
+    // Above the prebuffer: fed to the player on enqueue.
+    final pcm = base64Encode(Uint8List(16000));
+    await c.enqueueDelta(
+        base64Pcm16: pcm,
+        sampleRate: 24000,
+        responseId: 'r_fed',
+        sequence: 0);
+    await Future<void>.delayed(const Duration(milliseconds: 150));
+    expect(calls, contains('feed'));
+    calls.clear();
+
+    await c.interrupt(interruptedResponseId: 'r_fed', keepNewer: true);
+    expect(calls, contains('release'));
+  });
 }

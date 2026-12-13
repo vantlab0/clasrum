@@ -62,6 +62,7 @@ from app.graph.memory import (
 )
 from app.graph.state import (
     LessonState,
+    compact_tool_result,
     new_lesson_state,
     normalize_conversation_mode,
     normalize_state,
@@ -193,6 +194,11 @@ async def _run_action_and_commit(
     state = await _run_action(db, lesson_id, action, payload)
     await db.commit()
     return state
+
+
+async def latest_pending_question(db: Any, lesson_id: str) -> dict[str, Any] | None:
+    """The single currently-pending question, if any (classroom resume/rollover)."""
+    return await _latest_pending_question(db, lesson_id)
 
 
 async def _latest_pending_question(db: Any, lesson_id: str) -> dict[str, Any] | None:
@@ -586,9 +592,22 @@ async def run_lesson_tool(
     else:  # pragma: no cover - defensive
         raise ValueError(f"unhandled lesson tool {tool_name!r}")
 
-    payload = _state_payload(state)
-    # Keep the tool result compact: teaching state only (contract §4).
-    return payload.get("teaching_state") or payload
+    # Compact Qwen-facing result: current/next checkpoint + finished flag
+    # (or the single current question/classwork interaction). Never the full
+    # teaching-state DTO, lesson plan, assessment history or student memory —
+    # those stay in LangGraph/DB for REST/MinGPT, not in Qwen's context.
+    pending_question = None
+    if tool_name in {"lesson_ask_question", "lesson_next_concept", "lesson_revisit_concept"}:
+        try:
+            pending_question = await _latest_pending_question(db, lesson_id)
+        except Exception:  # pragma: no cover - pending is best-effort context
+            pending_question = None
+    return compact_tool_result(
+        normalize_state(state),
+        tool_name=tool_name,
+        args=dict(args or {}),
+        pending_question=pending_question,
+    )
 
 
 async def resume_lesson(db: Any, lesson_id: str) -> dict[str, Any] | None:
@@ -619,6 +638,7 @@ __all__ = [
     "finish_lesson",
     "get_teaching_state",
     "init_persistence",
+    "latest_pending_question",
     "load_lesson_plan",
     "load_lesson_state",
     "new_state_for_lesson",

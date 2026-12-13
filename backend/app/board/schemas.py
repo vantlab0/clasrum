@@ -1426,8 +1426,8 @@ class ToolSpec(StrictModel):
     #: realtime session in favour of the intent tools.
     exposed_to_realtime: bool = True
 
-    def openai_schema(self) -> dict[str, Any]:
-        return openai_tool_schema(self.name, self.description, self.args_model)
+    def openai_schema(self, *, compact: bool = False) -> dict[str, Any]:
+        return openai_tool_schema(self.name, self.description, self.args_model, compact=compact)
 
 
 # (name, event_type, target_mode, args_model, description, allowed element types)
@@ -1610,9 +1610,7 @@ _BOARD_SPECS: tuple[tuple[str, str, BoardTargetMode, type[BaseModel], str, tuple
         "write_text",  # maps to write_text event; heading styles map inside build_payload
         "new",
         WriteOnBoardArgs,
-        "Write teaching content on the blackboard: headings, paragraphs, definitions, "
-        "lists, plain text, or LaTeX formulas. Use this for all board text/equations. "
-        "Content is placed by the board layout system; do not supply pixel coordinates.",
+        "Write one short board line (text/LaTeX).",
         (),
     ),
 )
@@ -1621,71 +1619,47 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     (
         "lesson_next_concept",
         LessonNextConceptArgs,
-        "Advance the lesson to the next concept (or a specific concept id). Call only "
-        "after the current concept has been taught and checked. Do not advance just "
-        "to keep moving; make sure this student is with you first.",
+        "Advance checkpoint.",
     ),
     (
         "lesson_update_progress",
         LessonUpdateProgressArgs,
-        "Record observed progress / understanding for the current concept. Use after "
-        "the student demonstrates understanding. Base it on real evidence in what "
-        "the student said, not on assumption; do not spam it.",
+        "Record a brief evidence-based progress note (optional; do not spam).",
     ),
     (
         "lesson_ask_question",
         LessonAskQuestionArgs,
-        "Ask the student one clear question about the current concept. Phrase it "
-        "naturally in your own words, like a good tutor would in conversation - "
-        "not a canned quiz line.",
+        "Ask one clear question.",
     ),
     (
         "lesson_check_answer",
         LessonCheckAnswerArgs,
-        "Evaluate the student's answer and update mastery from that evidence. Follow "
-        "with spoken feedback to the student. Be honest and specific; when they're "
-        "close, say what's right and gently address what isn't; recognise "
-        "uncertainty and offer to re-explain; don't pad with excessive praise.",
+        "Evaluate answer; feedback after.",
     ),
     (
         "lesson_revisit_concept",
         LessonRevisitConceptArgs,
-        "Go back to an earlier concept and re-teach it with a different approach. "
-        "Explain it differently - a simpler analogy, a concrete example, a smaller "
-        "step - rather than repeating the same words louder.",
+        "Re-teach earlier checkpoint differently.",
     ),
     (
         "lesson_start_classwork",
         LessonStartClassworkArgs,
-        "Start a tracked classwork set (multiple questions presented one at a "
-        "time). Explain instructions, write the first question on the board, "
-        "then call wait_for_student(wait_kind='classwork') and truly wait for "
-        "the student's spoken submission. Never mark classwork complete just "
-        "because the student went silent.",
+        "Start classwork; write Q1, then wait (classwork).",
     ),
     (
         "lesson_submit_classwork",
         LessonSubmitClassworkArgs,
-        "Record and evaluate the student's spoken answer for the CURRENT "
-        "classwork question. Numeric answers are verified independently by "
-        "the backend. Use verdict=incomplete while the student is still "
-        "solving (not a final answer). Then give spoken feedback on their "
-        "reasoning and call lesson_advance_classwork.",
+        "Evaluate current classwork answer.",
     ),
     (
         "lesson_advance_classwork",
         LessonAdvanceClassworkArgs,
-        "Move to the next classwork question (or finish the set when all are "
-        "evaluated). Blocked until the current question has been evaluated "
-        "via lesson_submit_classwork. After advancing, present the next "
-        "question on the board and wait again with wait_kind='classwork'.",
+        "Advance evaluated classwork item.",
     ),
     (
         "lesson_finish",
         LessonFinishArgs,
-        "Finish the lesson with a short spoken summary in your own words, and say "
-        "something brief and warm to the student. Only call when the student is done "
-        "or time is up.",
+        "Finish with short spoken summary.",
     ),
 )
 
@@ -1717,15 +1691,8 @@ _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     (
         "wait_for_student",
         WaitForStudentArgs,
-        "Pause automatic teaching and unlock the student's microphone. STRICT "
-        "RULE: whenever you ask the student anything and expect to hear back "
-        "— e.g. 'What do you think?', 'Do you understand that part "
-        "before I continue?', 'Ready to try one?' — you MUST call this tool "
-        "in that same response (asking without calling it is a mistake: "
-        "auto-continue would talk over their answer). Call it ONLY when you "
-        "genuinely want to hear the student; never for rhetorical questions "
-        "you answer yourself. When in doubt whether you are waiting for "
-        "them: if you asked them directly, call it.",
+        "Pause; unlock microphone after a direct question genuinely "
+        "needing an answer in the same response (never rhetorical).",
     ),
 )
 
@@ -1780,7 +1747,10 @@ _LESSON_TOOL_SPECS: tuple[ToolSpec, ...] = tuple(
         target_mode="none",
         args_model=args_model,
         description=description,
-        exposed_to_realtime=True,
+        # lesson_update_progress stays executable internally (REST/tests) but
+        # is not sent to Qwen: the classroom pipeline records no understanding
+        # scores, and checkpoint progression carries the needed state.
+        exposed_to_realtime=(name != "lesson_update_progress"),
     )
     for name, args_model, description in _LESSON_SPECS
 )
@@ -1862,11 +1832,53 @@ def _clean_json_schema(node: Any) -> Any:
     return node
 
 
-def openai_tool_schema(name: str, description: str, args_model: type[BaseModel]) -> dict[str, Any]:
+_COMPACT_STRIP_KEYS = frozenset({
+    "description", "pattern", "examples", "title", "default", "format",
+    "minLength", "maxLength", "minimum", "maximum", "exclusiveMinimum",
+    "exclusiveMaximum", "multipleOf", "minItems", "maxItems",
+})
+
+#: Optional properties omitted from the *public* (Qwen) schema only. Server
+#: validation still accepts them with defaults; the model simply is not
+#: offered knobs it does not need for teaching.
+_COMPACT_DROP_PROPERTIES: dict[str, frozenset[str]] = {
+    "write_on_board": frozenset({"font_scale", "underline", "writing_style", "related_concept", "side_preference", "highlight_color", "color", "position", "bold", "highlight"}),
+    "lesson_next_concept": frozenset({"reason", "target_concept_id"}),
+    "lesson_ask_question": frozenset({"concept", "expected_answer"}),
+    "lesson_check_answer": frozenset({"correct", "concept", "feedback"}),
+    "lesson_revisit_concept": frozenset({"reason"}),
+    "lesson_start_classwork": frozenset({"concept", "instructions"}),
+    "lesson_submit_classwork": frozenset({"correct", "feedback"}),
+    "lesson_finish": frozenset({"reason"}),
+    "wait_for_student": frozenset({"timeout_seconds", "reason"}),
+}
+_COMPACT_STYLE_VALUES = ("h2", "body", "definition", "equation")
+
+
+def _strip_compact(node: Any) -> Any:
+    """Strip prose/validation-pattern metadata from a *public* tool schema.
+
+    Server-side Pydantic validation is unchanged (the model still receives
+    types, enums, required fields and numeric/string bounds); only text the
+    model does not need to produce valid calls is removed from the wire
+    schema sent to Qwen on every response.
+    """
+    if isinstance(node, dict):
+        return {k: _strip_compact(v) for k, v in node.items() if k not in _COMPACT_STRIP_KEYS}
+    if isinstance(node, list):
+        return [_strip_compact(item) for item in node]
+    return node
+
+
+def openai_tool_schema(
+    name: str, description: str, args_model: type[BaseModel], *, compact: bool = False
+) -> dict[str, Any]:
     """Build one OpenAI-style function-tool schema from a pydantic argument model."""
     raw = args_model.model_json_schema(mode="validation")
     defs = raw.get("$defs", {})
     parameters = _clean_json_schema(_inline_refs(raw, defs))
+    if compact:
+        parameters = _strip_compact(parameters)
     parameters.pop("$defs", None)
     parameters.setdefault("type", "object")
     parameters.setdefault("additionalProperties", False)
@@ -1891,12 +1903,39 @@ def openai_tool_schemas() -> list[dict[str, Any]]:
 
 
 def public_openai_tool_schemas() -> list[dict[str, Any]]:
-    """Tool schemas exposed to the realtime conversational model.
+    """Compact tool schemas exposed to the realtime conversational model.
 
-    Includes the lightweight intent tools and lesson tools; excludes the 22
-    low-level board tools which remain available for internal execution only.
+    Only the 11 realtime tools are included; the 22 low-level board tools
+    remain registered/executable internally but are NOT sent to Qwen. Public
+    schemas are compact (short descriptions, no per-property prose/patterns)
+    while server-side validation keeps the full Pydantic contracts.
     """
-    return [spec.openai_schema() for spec in TOOL_SPECS if spec.exposed_to_realtime]
+    schemas: list[dict[str, Any]] = []
+    for spec in TOOL_SPECS:
+        if not spec.exposed_to_realtime:
+            continue
+        schema = spec.openai_schema(compact=True)
+        parameters = schema.get("function", {}).get("parameters", {})
+        properties = parameters.get("properties", {}) if isinstance(parameters, dict) else {}
+        drop = _COMPACT_DROP_PROPERTIES.get(spec.name, frozenset())
+        for prop in drop:
+            properties.pop(prop, None)
+        if isinstance(parameters, dict) and isinstance(parameters.get("required"), list):
+            parameters["required"] = [r for r in parameters["required"] if r not in drop]
+        if spec.name == "wait_for_student" and isinstance(properties.get("wait_kind"), dict):
+            enum = properties["wait_kind"].get("enum")
+            if isinstance(enum, list):
+                properties["wait_kind"]["enum"] = [v for v in ("answer", "classwork") if v in enum]
+        if spec.name == "lesson_start_classwork":
+            q_items = properties.get("questions", {}).get("items", {}) if isinstance(properties.get("questions"), dict) else {}
+            q_props = q_items.get("properties", {}) if isinstance(q_items, dict) else {}
+            q_props.pop("kind", None)
+        if spec.name == "write_on_board" and isinstance(properties.get("style"), dict):
+            enum = properties["style"].get("enum")
+            if isinstance(enum, list):
+                properties["style"]["enum"] = [v for v in _COMPACT_STYLE_VALUES if v in enum]
+        schemas.append(schema)
+    return schemas
 
 
 __all__ = [

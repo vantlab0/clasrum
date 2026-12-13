@@ -37,6 +37,7 @@ from app.lessons.transcripts import append_transcript_entry, fetch_entries
 from app.conversations.llm import (
     ASSESSMENT_OPEN,
     generate_reply,
+    resolve_image_attachments,
     stream_reply,
     strip_assessment_block,
 )
@@ -458,9 +459,14 @@ async def send_message(
         db, lesson.id, Speaker.STUDENT, content or "(attachment)", attachments=attachments or [],
     )
 
+    # Model-only image resolution (owned uploads -> JPEG data URLs). The
+    # persisted transcript above keeps the lightweight wire attachment.
+    model_attachments = await resolve_image_attachments(
+        db, student.id, attachments or [], settings=settings
+    )
     raw_reply = await generate_reply(
         settings=settings, system_prompt=system_prompt,
-        history=history, user_message=content, attachments=attachments,
+        history=history, user_message=content, attachments=model_attachments,
     )
     clean_reply, assessment = strip_assessment_block(raw_reply)
 
@@ -526,11 +532,14 @@ async def stream_message(
         db, lesson.id, Speaker.STUDENT, content or "(attachment)", attachments=attachments or [],
     )
 
+    model_attachments = await resolve_image_attachments(
+        db, student.id, attachments or [], settings=settings
+    )
     full = ""
     emitted = ""
     async for delta in stream_reply(
         settings=settings, system_prompt=system_prompt,
-        history=history, user_message=content, attachments=attachments,
+        history=history, user_message=content, attachments=model_attachments,
     ):
         full += delta
         safe = _safe_visible_prefix(full)

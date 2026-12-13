@@ -11,6 +11,8 @@ import re
 from datetime import datetime, timezone
 from typing import Annotated, Any, Literal
 
+from decimal import Decimal, InvalidOperation
+
 from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
 
 #: Pragmatic RFC 5321-ish check; ``email-validator`` is not a declared
@@ -372,6 +374,16 @@ class LessonSummary(WireModel):
     started_at: OptUTCDateTime = None
     last_activity_at: OptUTCDateTime = None
     ended_at: OptUTCDateTime = None
+    # Actual time spent live (connected seconds) and token usage recorded by
+    # the realtime hub. ``total_tokens`` is the session's content tokens (new
+    # tokens introduced; prompt counted once) shown to the user, while
+    # ``billed_tokens``/input/output are Alibaba's billed sums (full history
+    # re-read on every response).
+    time_spent_seconds: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    total_tokens: int = 0
+    billed_tokens: int = 0
     has_transcript: bool = False
     has_notes: bool = False
     board_revision: int = 0
@@ -390,6 +402,13 @@ class LessonListResponse(WireModel):
     total: int = 0
     limit: int = 50
     offset: int = 0
+    # Aggregates over ALL of the student's lessons matching the list filter
+    # (not just this page), for the home-screen totals strip.
+    total_time_spent_seconds: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_tokens: int = 0
+    total_billed_tokens: int = 0
 
 
 # ---------------------------------------------------------------------------
@@ -723,6 +742,75 @@ class ResumeResponse(WireModel):
     board: BoardSnapshotEnvelope
     transcript_cursor: int
     needs_notes_prompt: bool
+
+
+# ---------------------------------------------------------------------------
+# wallet / Bachs top-ups
+# ---------------------------------------------------------------------------
+
+
+class WalletOverview(WireModel):
+    balance_ngn: str
+    balance_kobo: int
+    currency: str = "NGN"
+    # Per-minute live-tutorial price (the billing unit since per-minute
+    # deduction replaced the flat per-lesson charge).
+    price_per_minute_ngn: str
+    # Deprecated alias of price_per_minute_ngn, kept for older app builds.
+    lesson_price_ngn: str
+    payments_enabled: bool
+    configured: bool
+
+
+class CreateTopupRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    amount_ngn: str = Field(min_length=1, max_length=32)
+
+    @field_validator("amount_ngn")
+    @classmethod
+    def _valid_amount(cls, value: str) -> str:
+        text = value.strip()
+        try:
+            amount = Decimal(text)
+        except InvalidOperation as exc:
+            raise ValueError("amount_ngn must be a decimal string") from exc
+        if not amount.is_finite() or amount <= 0:
+            raise ValueError("amount_ngn must be a positive decimal string")
+        if amount != amount.quantize(Decimal("0.01")):
+            raise ValueError("amount_ngn must have at most 2 decimal places")
+        # Canonical Bachs-style formatting, e.g. "500" -> "500.00".
+        return format(amount.quantize(Decimal("0.01")), "f")
+
+
+class WalletTopupResponse(WireModel):
+    id: str
+    reference: str
+    amount_ngn: str
+    credited_amount_ngn: str | None = None
+    currency: str = "NGN"
+    status: str
+    checkout_id: str | None = None
+    checkout_url: str | None = None
+    expires_at: OptUTCDateTime = None
+    created_at: UTCDateTime
+
+
+class WalletTransactionResponse(WireModel):
+    id: str
+    type: str
+    amount_ngn: str
+    balance_after_ngn: str
+    reference: str
+    lesson_id: str | None = None
+    created_at: UTCDateTime
+
+
+class WalletTransactionsResponse(WireModel):
+    items: list[WalletTransactionResponse] = Field(default_factory=list)
+    total: int = 0
+    limit: int = 50
+    offset: int = 0
 
 
 

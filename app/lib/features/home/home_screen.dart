@@ -19,6 +19,7 @@ import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/learning_context_service.dart';
+import '../live/lesson_board_screen.dart';
 import '../../services/realtime_client.dart';
 
 /// Home screen: premium entry point to start or continue learning.
@@ -526,11 +527,29 @@ class _HomeScreenState extends State<HomeScreen> {
         _parseDate(lesson['updated_at'] ?? lesson['created_at']);
   }
 
-  Future<void> _openLesson(String id) async {
+  Future<void> _openLesson(Map<String, dynamic> lesson) async {
+    final id = lesson['id'] as String? ?? '';
     if (id.isEmpty) return;
     await widget.storage.setLastLessonId(id);
     await widget.storage.markLessonOpened(id);
     if (mounted) setState(() {});
+    final status = (lesson['status'] as String? ?? '').toLowerCase();
+    if (status == 'completed' || status == 'abandoned') {
+      // Closed sessions never re-enter a live tutor session; the saved
+      // board stays readable instead.
+      if (!mounted) return;
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => LessonBoardScreen(
+            config: widget.config,
+            storage: widget.storage,
+            lessonId: id,
+            title: _lessonTitle(lesson),
+          ),
+        ),
+      );
+      return;
+    }
     widget.onStartLesson(id);
   }
 
@@ -1041,11 +1060,21 @@ class _HomeScreenState extends State<HomeScreen> {
         final displayTime = _lessonDisplayTime(lesson);
         final timestamp = displayTime != null ? relativeTime(displayTime) : '—';
         final imageUrl = _unsplashPreviewUrl(id: id, topic: title);
+        final spentSeconds =
+            (lesson['time_spent_seconds'] as num?)?.toInt() ?? 0;
+        final lessonTokens = (lesson['total_tokens'] as num?)?.toInt() ??
+            (((lesson['input_tokens'] as num?)?.toInt() ?? 0) +
+                ((lesson['output_tokens'] as num?)?.toInt() ?? 0));
+        final usageParts = <String>[
+          if (spentSeconds > 0) '${spentLabel(spentSeconds)} spent',
+          if (lessonTokens > 0) '${compactTokens(lessonTokens)} tokens',
+        ];
         return _RecentSessionCard(
           imageUrl: imageUrl,
           title: title,
           timestamp: timestamp,
-          onTap: id.isEmpty ? null : () => _openLesson(id),
+          usageLabel: usageParts.isEmpty ? null : usageParts.join(' · '),
+          onTap: id.isEmpty ? null : () => _openLesson(lesson),
           onMenuSelected: (value) {
             switch (value) {
               case _SessionMenuAction.rename:
@@ -1608,11 +1637,14 @@ class _RecentSessionCard extends StatefulWidget {
     required this.timestamp,
     required this.onTap,
     required this.onMenuSelected,
+    this.usageLabel,
   });
 
   final String imageUrl;
   final String title;
   final String timestamp;
+  /// e.g. `24m spent · 182k tokens`; null hides the stats line.
+  final String? usageLabel;
   final VoidCallback? onTap;
   final ValueChanged<_SessionMenuAction> onMenuSelected;
 
@@ -1809,6 +1841,19 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                               height: 1.3,
                             ),
                           ),
+                          if (widget.usageLabel != null) ...[
+                            const SizedBox(height: 3),
+                            Text(
+                              widget.usageLabel!,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xB3FFFFFF),
+                                fontSize: 11.5,
+                                height: 1.3,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

@@ -14,6 +14,7 @@ from app.realtime.hub import (
     LessonRealtimeHub,
     LessonSocket,
     MAX_AUTO_CONTINUES_PER_TURN,
+    MAX_PLAIN_AUTO_CONTINUES_PER_TURN,
     ResponseLifecycle,
     _teacher_instructions,
 )
@@ -104,10 +105,10 @@ async def test_completed_teaching_response_auto_continues_once() -> None:
     # responses, so the chain pauses here -- not because of a cap of 1).
     assert qwen.create_response_count == 1
     assert socket.auto_continue_count == 1
-    # The follow-up must not hallucinate a student answer or praise them.
-    assert len(qwen.prompt_texts) == 1
-    assert "No student has answered" in qwen.prompt_texts[0]
-    assert "student-1" not in qwen.prompt_texts[0]
+    # Normal auto-continuation is a bare guarded response.create: no synthetic
+    # user message is appended to Qwen's conversation (the "silence is not an
+    # answer" rule lives in the compact session instructions).
+    assert qwen.prompt_texts == []
 
 
 @pytest.mark.asyncio
@@ -476,13 +477,13 @@ async def test_tool_continuations_do_not_consume_speech_auto_cap() -> None:
 
 @pytest.mark.asyncio
 async def test_auto_continue_cap_continues_without_question() -> None:
-    """At the (raised) cap, plain auto-continue stops instead of spinning;
-    the tutor must then involve the student or finish the lesson."""
+    """Plain auto-continue is effectively unbounded (continuous teaching):
+    at the plain cap it still stops instead of spinning forever."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
-    socket.auto_continue_count = MAX_AUTO_CONTINUES_PER_TURN
-    socket.continuations_this_turn = MAX_AUTO_CONTINUES_PER_TURN
+    socket.auto_continue_count = MAX_PLAIN_AUTO_CONTINUES_PER_TURN
+    socket.continuations_this_turn = MAX_PLAIN_AUTO_CONTINUES_PER_TURN
     lifecycle = ResponseLifecycle(
         response_id="r_cap", created_at=0.0, has_audio=True, has_text=True
     )
@@ -491,6 +492,22 @@ async def test_auto_continue_cap_continues_without_question() -> None:
     )
     assert qwen.create_response_count == 0  # hard cap stops the automatic chain
     assert qwen.prompt_texts == []  # no question and no wait_for_student pause
+
+
+async def test_plain_auto_continue_beyond_old_cap_keeps_teaching() -> None:
+    """Continuous teaching: passing the old cap of 8 does not stop the tutor."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.auto_continue_count = MAX_AUTO_CONTINUES_PER_TURN
+    lifecycle = ResponseLifecycle(
+        response_id="r_cont", created_at=0.0, has_audio=True, has_text=True
+    )
+    await hub._maybe_auto_continue(
+        socket, "lesson-1", "r_cont", "completed", lifecycle
+    )
+    assert qwen.create_response_count == 1
+    assert socket.auto_continue_count == MAX_AUTO_CONTINUES_PER_TURN + 1
 
 
 @pytest.mark.asyncio
@@ -561,7 +578,9 @@ async def test_barge_in_keeps_answer_window_and_commits_once() -> None:
         socket, "lesson-1", {"type": "input_audio_buffer.committed"}
     )
     assert qwen.create_response_count == 1
-    assert qwen.prompt_texts and "answered" in qwen.prompt_texts[-1]
+    # The committed student utterance is already in Qwen's buffer; the reply
+    # is requested with a bare response.create, not a synthetic prompt.
+    assert qwen.prompt_texts == []
     assert socket.waiting_for_student is False
     assert socket.mic_unlocked is False
 

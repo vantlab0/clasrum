@@ -613,12 +613,12 @@ async def test_local_barge_fallback_commits_buffered_utterance(monkeypatch) -> N
     assert socket.active_student_turn_id == "student_turn_6"
     await _wait_for(lambda: qwen.commit_count == 1)
     assert socket.pending_commit_manual is True
-    # Exactly one prompted response for the rescued utterance.
+    # Exactly one (bare) response for the rescued utterance.
     await hub._on_audio_buffer_committed(
         socket, "lesson-1", {"type": "input_audio_buffer.committed", "item_id": "item_5"}
     )
     assert qwen.create_response_count == 1
-    assert len(qwen.prompt_texts) == 1
+    assert qwen.prompt_texts == []
     await asyncio.sleep(0.15)
     assert qwen.commit_count == 1
 

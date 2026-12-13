@@ -39,6 +39,34 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["*"]
 
+    # --- Bachs wallet top-ups (Option C: bank-transfer checkout) ----------
+    # Payments stay off until both flags/keys are set on the server; with
+    # wallet_payments_enabled=False lessons remain free exactly as before.
+    wallet_payments_enabled: bool = False
+    # Per-minute price charged to the wallet while a live tutorial session
+    # runs (steady-lesson cost ~NGN 12.82/min at the Dec 2026 CBN rate;
+    # NGN 35/min holds ~60% gross margin). Decimal string in NGN (Bachs
+    # money convention), configurable per deployment. Lesson creation
+    # itself is free; billing starts when the live session starts.
+    live_tutorial_price_per_minute_ngn: str = "35.00"
+    # Deprecated alias kept for older deployments' env files; superseded by
+    # live_tutorial_price_per_minute_ngn above.
+    live_lesson_price_ngn: str = ""
+    # sk_sandbox_... / sk_live_... from the Bachs Developer Portal. The key
+    # prefix selects the environment (sandbox-api vs api.bachs.io).
+    bachs_api_key: str = ""
+    # Webhook endpoint signing secret (Developer Portal -> Webhooks). This is
+    # NOT the API key.
+    bachs_webhook_secret: str = ""
+    # Optional explicit base URL override (e.g. a proxy). Empty = derive
+    # from the API-key prefix.
+    bachs_api_base_url: str = ""
+    # Optional hosted-checkout redirect targets (https URLs). Bachs appends
+    # ?checkout_id=... to the success URL. Empty = omit (the app polls the
+    # top-up status instead).
+    bachs_checkout_success_url: str = ""
+    bachs_checkout_cancel_url: str = ""
+
     # --- Supabase (optional compatibility auth) ---------------------------
     # When configured, backend can accept Supabase-issued access tokens and
     # map them to local users for existing ownership/data flows.
@@ -128,6 +156,26 @@ class Settings(BaseSettings):
     @property
     def qwen_configured(self) -> bool:
         return bool(self.qwen_api_key)
+
+    @property
+    def bachs_configured(self) -> bool:
+        """True when both the API key and webhook secret are present."""
+        return bool(self.bachs_api_key.strip() and self.bachs_webhook_secret.strip())
+
+    @property
+    def payments_ready(self) -> bool:
+        """Wallet charging is live only when explicitly enabled AND configured."""
+        return bool(self.wallet_payments_enabled and self.bachs_configured)
+
+    @property
+    def effective_bachs_base_url(self) -> str:
+        override = (self.bachs_api_base_url or "").strip().rstrip("/")
+        if override:
+            return override
+        key = (self.bachs_api_key or "").strip()
+        if key.startswith("sk_live_"):
+            return "https://api.bachs.io"
+        return "https://sandbox-api.bachs.io"
 
 
 @lru_cache(maxsize=1)

@@ -42,6 +42,34 @@ void main() {
       expect(RealtimeClient.parseType('mic.lock'), RealtimeMessageType.micLock);
     });
 
+    test('recognizes per-minute billing messages and payload fields', () {
+      expect(RealtimeClient.parseType('billing.tick'),
+          RealtimeMessageType.billingTick);
+      expect(RealtimeClient.parseType('billing.exhausted'),
+          RealtimeMessageType.billingExhausted);
+
+      final exhausted = RealtimeMessage(
+        type: RealtimeMessageType.billingExhausted,
+        payload: <String, dynamic>{
+          'type': 'billing.exhausted',
+          'balance_ngn': '12.00',
+          'price_per_minute_ngn': '35.00',
+        },
+      );
+      expect(exhausted.billingBalanceNgn, '12.00');
+      expect(exhausted.billingPricePerMinuteNgn, '35.00');
+
+      final tick = RealtimeMessage(
+        type: RealtimeMessageType.billingTick,
+        payload: <String, dynamic>{
+          'type': 'billing.tick',
+          'minute_index': 3,
+          'balance_ngn': '105.00',
+        },
+      );
+      expect(tick.billingMinuteIndex, 3);
+    });
+
     test('recognizes session.error as error', () {
       expect(
           RealtimeClient.parseType('session.error'), RealtimeMessageType.error);

@@ -369,6 +369,9 @@ def generate_plan(
             title=title,
             order=index + 1,
             status=ConceptStatus.PENDING,
+            # One concise teaching description for the classroom checkpoint;
+            # the full generated plan (kept in the DB row) is never sent to Qwen.
+            description=objectives[0] if objectives else "",
             objectives=objectives,
             estimated_minutes=int(per_concept[index]) if index < len(per_concept) else 5,
         )

@@ -22,6 +22,7 @@ import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
+import '../wallet/wallet_screen.dart';
 import 'ai_audio_playback.dart';
 import 'widgets/tutor_avatar_overlay.dart';
 import 'mic_capture_gate.dart';
@@ -87,6 +88,7 @@ class _LiveScreenState extends State<LiveScreen>
     _micOpChain = run;
     return run;
   }
+
   StreamSubscription<Amplitude>? _amplitudeSub;
   bool _speechDetected = false;
   // Manual-turn mic: an answer window opens when the backend sends mic.unlock
@@ -101,15 +103,21 @@ class _LiveScreenState extends State<LiveScreen>
   /// mic.unlock turn_detection). Local silence detection remains the
   /// fallback when the provider does not end the turn first.
   bool _serverVadEnabled = false;
+
   /// Hands-free mode: the microphone is always open and turns are opened
   /// automatically, so there is no on-screen mic button.
   bool _autoMicEnabled = true;
+
   /// Browsers require a real user gesture before audio capture can start.
   /// One tap enables the always-on mic; after that there is no mic button.
   bool _micGestureEnabled = false;
   bool _showMicEnableModal = false;
   bool _endingSession = false;
   Completer<void>? _sessionEndCompleter;
+  // Per-minute wallet billing: latest tick values + one-shot alert guard.
+  bool _billingAlertShowing = false;
+  String? _billingBalanceNgn;
+  String? _billingPricePerMinuteNgn;
   bool _micFirstFrameReported = false;
   DateTime? _lastMicDiagAt;
   Timer? _autoMicRestartTimer;
@@ -389,6 +397,41 @@ class _LiveScreenState extends State<LiveScreen>
       await widget.client.disconnect();
     } catch (_) {}
     await widget.client.connect(lessonId: lessonId);
+  }
+
+  /// Wallet ran out mid-lesson (or could not cover minute one): stop
+  /// audio/mic locally, disconnect intentionally so the client never
+  /// auto-reconnects against the billing gate, then show the alert. The
+  /// alert's Top up button opens the wallet bottom sheet; either way the
+  /// live screen exits afterwards because the server ended the lesson.
+  Future<void> _showInsufficientBalanceModal() async {
+    if (_billingAlertShowing || !mounted) return;
+    _billingAlertShowing = true;
+    _micContinuous = false;
+    unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
+    unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
+    try {
+      await widget.client.disconnect();
+    } catch (_) {
+      // Socket may already be closed by the server after billing.exhausted.
+    }
+    if (!mounted) return;
+    final topUp = await showInsufficientBalanceDialog(
+      context,
+      balanceNgn: _billingBalanceNgn,
+      pricePerMinuteNgn: _billingPricePerMinuteNgn,
+    );
+    if (!mounted) return;
+    if (topUp) {
+      await showWalletBottomSheet(
+        context,
+        config: widget.client.config,
+        storage: widget.client.storage,
+      );
+    }
+    if (mounted) {
+      Navigator.of(context).pop();
+    }
   }
 
   void _startTutorWaitTimer() {
@@ -879,8 +922,26 @@ class _LiveScreenState extends State<LiveScreen>
           unawaited(_lockMicLocally());
         }
         break;
+      case RealtimeMessageType.billingTick:
+        setState(() {
+          _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
+          _billingPricePerMinuteNgn =
+              message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
+        });
+        break;
+      case RealtimeMessageType.billingExhausted:
+        // Balance cannot cover the next minute: the server has ended the
+        // lesson and is closing the socket (4021, no auto-reconnect).
+        setState(() {
+          _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
+          _billingPricePerMinuteNgn =
+              message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
+        });
+        unawaited(_showInsufficientBalanceModal());
+        break;
       case RealtimeMessageType.sessionEnded:
-        if (_sessionEndCompleter != null && !_sessionEndCompleter!.isCompleted) {
+        if (_sessionEndCompleter != null &&
+            !_sessionEndCompleter!.isCompleted) {
           _sessionEndCompleter!.complete();
         }
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.completed));
@@ -1768,16 +1829,15 @@ class _LiveScreenState extends State<LiveScreen>
 
       await widget.client.audioStart(
         requestId: requestId,
-        reason: passive
-            ? 'listen'
-            : (_micBargeInTurn ? 'barge_in' : 'answer'),
+        reason: passive ? 'listen' : (_micBargeInTurn ? 'barge_in' : 'answer'),
       );
       _diag('audio_start_sent', {'request': requestId});
       Stream<Uint8List> stream;
       try {
         final pendingStream = _gestureStreamFuture;
         _gestureStreamFuture = null;
-        stream = await (pendingStream ?? _recorder.startStream(_micRecordConfig()));
+        stream =
+            await (pendingStream ?? _recorder.startStream(_micRecordConfig()));
       } catch (error, stack) {
         // Recorder failed to start (permission revoked, device busy,
         // worklet error): tear the half-open turn down cleanly instead
@@ -1987,7 +2047,8 @@ class _LiveScreenState extends State<LiveScreen>
   void _diag(String event, [Map<String, dynamic> extra = const {}]) {
     final now = DateTime.now();
     final last = _lastMicDiagAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 1)) return;
+    if (last != null && now.difference(last) < const Duration(seconds: 1))
+      return;
     _lastMicDiagAt = now;
     widget.client.sendMicDiagnostic(event, {
       'phase': _micPhase.name,
@@ -2688,10 +2749,12 @@ class _LiveScreenState extends State<LiveScreen>
                         child: Container(
                           padding: const EdgeInsets.fromLTRB(24, 28, 24, 22),
                           decoration: BoxDecoration(
-                            color: AppColors.surfaceHigh.withValues(alpha: 0.94),
+                            color:
+                                AppColors.surfaceHigh.withValues(alpha: 0.94),
                             borderRadius: BorderRadius.circular(24),
                             border: Border.all(
-                              color: AppColors.pureWhite.withValues(alpha: 0.35),
+                              color:
+                                  AppColors.pureWhite.withValues(alpha: 0.35),
                             ),
                             boxShadow: AppShadows.floatingDock,
                           ),
@@ -2738,7 +2801,8 @@ class _LiveScreenState extends State<LiveScreen>
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: AppColors.primary,
                                     foregroundColor: AppColors.pureWhite,
-                                    padding: const EdgeInsets.symmetric(vertical: 14),
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 14),
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(14),
                                     ),
@@ -2746,7 +2810,8 @@ class _LiveScreenState extends State<LiveScreen>
                                   onPressed: _enableMicFromGesture,
                                   child: const Text(
                                     'Enable microphone',
-                                    style: TextStyle(fontWeight: FontWeight.w700),
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.w700),
                                   ),
                                 ),
                               ),
@@ -2783,7 +2848,6 @@ class _LiveScreenState extends State<LiveScreen>
                 ),
               ),
             ),
-
         ],
       ),
     );

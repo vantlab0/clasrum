@@ -1,9 +1,12 @@
+import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/theme.dart';
 import '../../../core/widgets/translucent_popup.dart';
+import '../mini_gpt_input_bar.dart' show PendingAttachment;
 
 // MiniGPT theme: Ice White canvas + Deep Slate Navy + steel blue-grey.
 const _iceWhite = Color(0xFFF4F6F9); // #F4F6F9
@@ -67,11 +70,20 @@ class MiniGptChrome extends StatefulWidget {
   /// Whether any chat/message exists; switches conditional background.
   final bool hasMessages;
 
+  /// Attachments queued in the parent, previewed as pills above the
+  /// composer until the next send consumes them.
+  final List<PendingAttachment> pendingAttachments;
+
+  /// Removes one queued attachment from the preview strip.
+  final ValueChanged<PendingAttachment>? onRemoveAttachment;
+
   const MiniGptChrome({
     super.key,
     required this.child,
     required this.recentChats,
     this.hasMessages = false,
+    this.pendingAttachments = const <PendingAttachment>[],
+    this.onRemoveAttachment,
     this.activeChatId,
     required this.onNewChat,
     required this.onSelectChat,
@@ -301,118 +313,260 @@ class MiniGptChromeState extends State<MiniGptChrome> {
   }
 
   Widget _composer() {
-    return Center(
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 300),
-        curve: Curves.easeOut,
-        // static (unfocused) width reduced ~15px; expands on click to original size
-        width: _focusNode.hasFocus ? 540 : 425,
-        constraints: const BoxConstraints(maxWidth: 540),
-        height: 50,
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(40),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 180),
-              decoration: BoxDecoration(
-                // bright frosted Ice White pill
-                color: _kComposer,
-                borderRadius: BorderRadius.circular(40),
-                // inner highlight border
-                border: Border.all(color: const Color(0xD9FFFFFF), width: 1),
-                // elevated shadow
-                boxShadow: <BoxShadow>[
-                  BoxShadow(
-                      color: _navy.withValues(alpha: 0.16),
-                      blurRadius: 24,
-                      offset: const Offset(0, 8)),
-                ],
-              ),
-              // live-wave transition (voice-only) keeps same capsule size
-              child: _voiceActive
-                  ? _LiveWaveform(
-                      connecting: _voiceConnecting,
-                      amplitude: _voiceAmplitude,
-                      onTap: _exitVoice)
-                  : Row(
-                      children: [
-                        const SizedBox(width: 4),
-                        _composerButton(
-                          key: _attachKey,
-                          child: const Icon(
-                            Icons.add,
-                            color: _navy,
-                            size: 23,
-                          ),
-                          onTap: _showAttachments,
-                        ),
-                        Expanded(
-                          child: TextField(
-                            controller: _controller,
-                            focusNode: _focusNode,
-                            style: const TextStyle(
-                              color: _navy,
-                              fontSize: 15.5,
-                              fontWeight: FontWeight.w400,
-                              letterSpacing: -0.15,
-                            ),
-                            cursorColor: _blue,
-                            textInputAction: TextInputAction.send,
-                            onChanged: (_) => setState(() {}),
-                            onSubmitted: (_) => _send(),
-                            decoration: const InputDecoration(
-                              hintText: 'Reply to MiniGpt',
-                              hintStyle: TextStyle(
-                                color: Color(0xFF72849E),
-                                fontSize: 15.5,
-                              ),
-                              border: InputBorder.none,
-                              enabledBorder: InputBorder.none,
-                              focusedBorder: InputBorder.none,
-                              disabledBorder: InputBorder.none,
-                              // No secondary background / highlight inside typing area
-                              filled: false,
-                              fillColor: Colors.transparent,
-                              contentPadding:
-                                  EdgeInsets.symmetric(horizontal: 8),
-                              isCollapsed: true,
-                            ),
-                          ),
-                        ),
-                        _composerButton(
-                          child: const Icon(
-                            Icons.mic_none,
-                            color: _navy,
-                            size: 21,
-                          ),
-                          onTap: _enterVoice,
-                        ),
-                        const SizedBox(width: 2),
-                        GestureDetector(
-                          onTap: _send,
-                          child: Container(
-                            width: 38,
-                            height: 38,
-                            decoration: BoxDecoration(
-                              color: _blue,
-                              borderRadius: BorderRadius.circular(40),
-                            ),
-                            alignment: Alignment.center,
-                            child: CustomPaint(
-                              size: const Size(20, 20),
-                              painter: _hasText
-                                  ? _SendPainter()
-                                  : _WaveformPainter(),
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                      ],
-                    ),
+    final pill = AnimatedContainer(
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+      // static (unfocused) width reduced ~15px; expands on click to original size
+      width: _focusNode.hasFocus ? 540 : 425,
+      constraints: const BoxConstraints(maxWidth: 540),
+      height: 50,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(40),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            decoration: BoxDecoration(
+              // bright frosted Ice White pill
+              color: _kComposer,
+              borderRadius: BorderRadius.circular(40),
+              // inner highlight border
+              border: Border.all(color: const Color(0xD9FFFFFF), width: 1),
+              // elevated shadow
+              boxShadow: <BoxShadow>[
+                BoxShadow(
+                    color: _navy.withValues(alpha: 0.16),
+                    blurRadius: 24,
+                    offset: const Offset(0, 8)),
+              ],
             ),
+            // live-wave transition (voice-only) keeps same capsule size
+            child: _voiceActive
+                ? _LiveWaveform(
+                    connecting: _voiceConnecting,
+                    amplitude: _voiceAmplitude,
+                    onTap: _exitVoice)
+                : Row(
+                    children: [
+                      const SizedBox(width: 4),
+                      _composerButton(
+                        key: _attachKey,
+                        child: const Icon(
+                          Icons.add,
+                          color: _navy,
+                          size: 23,
+                        ),
+                        onTap: _showAttachments,
+                      ),
+                      Expanded(
+                        child: TextField(
+                          controller: _controller,
+                          focusNode: _focusNode,
+                          style: const TextStyle(
+                            color: _navy,
+                            fontSize: 15.5,
+                            fontWeight: FontWeight.w400,
+                            letterSpacing: -0.15,
+                          ),
+                          cursorColor: _blue,
+                          textInputAction: TextInputAction.send,
+                          onChanged: (_) => setState(() {}),
+                          onSubmitted: (_) => _send(),
+                          decoration: const InputDecoration(
+                            hintText: 'Reply to MiniGpt',
+                            hintStyle: TextStyle(
+                              color: Color(0xFF72849E),
+                              fontSize: 15.5,
+                            ),
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            disabledBorder: InputBorder.none,
+                            // No secondary background / highlight inside typing area
+                            filled: false,
+                            fillColor: Colors.transparent,
+                            contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                            isCollapsed: true,
+                          ),
+                        ),
+                      ),
+                      _composerButton(
+                        child: const Icon(
+                          Icons.mic_none,
+                          color: _navy,
+                          size: 21,
+                        ),
+                        onTap: _enterVoice,
+                      ),
+                      const SizedBox(width: 2),
+                      GestureDetector(
+                        onTap: _send,
+                        child: Container(
+                          width: 38,
+                          height: 38,
+                          decoration: BoxDecoration(
+                            color: _blue,
+                            borderRadius: BorderRadius.circular(40),
+                          ),
+                          alignment: Alignment.center,
+                          child: CustomPaint(
+                            size: const Size(20, 20),
+                            painter:
+                                _hasText ? _SendPainter() : _WaveformPainter(),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 5),
+                    ],
+                  ),
           ),
         ),
+      ),
+    );
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 540),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            if (widget.pendingAttachments.isNotEmpty) ...<Widget>[
+              _attachmentPreviewStrip(),
+              const SizedBox(height: 10),
+            ],
+            Center(child: pill),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Pill previews for queued attachments, sitting directly above the
+  /// composer pill. Images show a real clipped thumbnail; uploads in
+  /// flight and failures are labelled instead of hiding state.
+  Widget _attachmentPreviewStrip() {
+    return SizedBox(
+      height: 54,
+      child: ListView.separated(
+        scrollDirection: Axis.horizontal,
+        itemCount: widget.pendingAttachments.length,
+        separatorBuilder: (_, __) => const SizedBox(width: 8),
+        itemBuilder: (context, index) =>
+            _attachmentPill(widget.pendingAttachments[index]),
+      ),
+    );
+  }
+
+  Widget _attachmentPill(PendingAttachment attachment) {
+    final hasError = attachment.error != null;
+    return Container(
+      constraints: const BoxConstraints(maxWidth: 230),
+      padding: const EdgeInsets.fromLTRB(6, 6, 4, 6),
+      decoration: BoxDecoration(
+        color: _kComposer,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: hasError ? const Color(0xFFE5484D) : const Color(0x242B3E5C),
+        ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: _navy.withValues(alpha: 0.08),
+            blurRadius: 12,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          _attachmentThumb(attachment),
+          const SizedBox(width: 9),
+          Flexible(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  attachment.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: _navy,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+                Text(
+                  attachment.error ??
+                      (attachment.isUploading ? 'Uploading…' : 'Ready to send'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: hasError ? const Color(0xFFE5484D) : _steel,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (attachment.isUploading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 6),
+              child: SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: _navy),
+              ),
+            ),
+          GestureDetector(
+            onTap: () => widget.onRemoveAttachment?.call(attachment),
+            behavior: HitTestBehavior.opaque,
+            child: const Padding(
+              padding: EdgeInsets.all(7),
+              child: Icon(Icons.close, size: 16, color: _steel),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _attachmentThumb(PendingAttachment attachment) {
+    final fallback = Icon(
+      attachment.isImage
+          ? Icons.image_outlined
+          : Icons.insert_drive_file_outlined,
+      size: 18,
+      color: _navy,
+    );
+    Widget child = fallback;
+    if (attachment.isImage) {
+      if (attachment.bytes != null && attachment.bytes!.isNotEmpty) {
+        child = Image.memory(
+          attachment.bytes!,
+          width: 36,
+          height: 36,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        );
+      } else if (!kIsWeb && attachment.localPath.isNotEmpty) {
+        child = Image.file(
+          File(attachment.localPath),
+          width: 36,
+          height: 36,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        );
+      }
+    }
+    return ClipOval(
+      child: Container(
+        width: 36,
+        height: 36,
+        color: _navy.withValues(alpha: 0.08),
+        alignment: Alignment.center,
+        child: child,
       ),
     );
   }
@@ -445,10 +599,11 @@ class MiniGptChromeState extends State<MiniGptChrome> {
 
   /// Called by parent when the live voice session ends; restores the composer.
   void onVoiceEnd() {
-    if (mounted) setState(() {
-      _voiceActive = false;
-      _voiceConnecting = false;
-    });
+    if (mounted)
+      setState(() {
+        _voiceActive = false;
+        _voiceConnecting = false;
+      });
   }
 
   Future<void> _showChatActions(

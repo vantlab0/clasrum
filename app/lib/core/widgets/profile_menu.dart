@@ -6,7 +6,7 @@ import '../../core/config.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../features/settings/settings_screen.dart';
-import '../../features/upgrade/upgrade_screen.dart';
+import '../../features/wallet/wallet_screen.dart';
 import '../../main.dart';
 import '../../services/realtime_client.dart';
 import 'pwony_icons.dart';
@@ -195,10 +195,10 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
 
   Future<void> _openUpgrade() async {
     if (!mounted) return;
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => const UpgradeScreen(),
-      ),
+    await showWalletBottomSheet(
+      context,
+      config: widget.config,
+      storage: widget.storage,
     );
   }
 
@@ -438,7 +438,7 @@ class _AccountDropdownMenu extends StatelessWidget {
               ),
               _MenuItem(
                 icon: PwonyIconKind.upgradePro,
-                label: 'Upgrade to Pro',
+                label: 'Wallet',
                 onTap: onUpgrade,
                 foreground: foreground,
                 light: light,

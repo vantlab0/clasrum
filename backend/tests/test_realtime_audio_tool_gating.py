@@ -936,8 +936,8 @@ async def test_late_tool_output_failure_does_not_kill_qwen_loop() -> None:
 
 
 @pytest.mark.asyncio
-async def test_confirmed_missing_audio_truncates_and_repeats_once() -> None:
-    """A missing chunk at audio.done discards partial speech and asks for a repeat."""
+async def test_confirmed_missing_audio_is_filled_with_silence() -> None:
+    """A missing chunk at audio.done is silence-filled; speech still plays."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -959,14 +959,17 @@ async def test_confirmed_missing_audio_truncates_and_repeats_once() -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
-    truncated = socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
-    assert [m["reason"] for m in truncated] == ["audio_sequence_missing"]
+    deltas = socket.websocket.of_type(MSG_AUDIO_DELTA)
+    assert [d["sequence"] for d in deltas] == [0, 1, 2]
+    assert deltas[0]["data"] == "A" and deltas[2]["data"] == "C"
+    # The filled chunk is digital silence, not speech.
+    import base64 as _b64
+
+    assert set(_b64.b64decode(deltas[1]["data"])) == {0}
+    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED) == []
     assert socket.audio_gap_count == 1
-    # Only the bounded auto-continue instruction; audio gaps never prompt a repeat.
-    assert len(qwen.prompt_texts) == 1
-    assert "Continue teaching naturally" in qwen.prompt_texts[0]
-    assert "gap" not in qwen.prompt_texts[0].lower()
+    # Bare bounded auto-continue (no synthetic prompt); gaps never prompt a repeat.
+    assert qwen.prompt_texts == []
     assert socket.audio_gap_count == 1
     assert reasons.count("audio_gap_repeat") == 0  # no gap-created response
     assert qwen.create_response_count == 1  # one bounded auto-continue only
@@ -992,7 +995,7 @@ async def test_audio_only_repeat_rejects_board_tools(monkeypatch) -> None:
     qwen.push(_delta("C", 2))
     qwen.push({"type": "response.audio.done", "response_id": "r1"})
     qwen.push(_done())
-    await _wait_for(lambda: socket.websocket.of_type(MSG_AUDIO_TRUNCATED))
+    await _wait_for(lambda: socket.websocket.of_type(MSG_AUDIO_DELTA))
     # Simulate the bounded audio-only gap repeat (no plain auto-continue now).
     socket.next_response_audio_only_recovery = True
     qwen.push(_created("r2"))
@@ -1011,7 +1014,11 @@ async def test_audio_only_repeat_rejects_board_tools(monkeypatch) -> None:
 
     assert qwen.create_response_count == 1
     assert any("gap_recovery_audio_only" in output for _, output, _ in qwen.function_outputs)
-    assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
+    # r1's speech played (gap silence-filled); the recovery response r2
+    # produced no speech because its board tool was rejected.
+    assert all(
+        m.get("response_id") != "r2" for m in socket.websocket.of_type(MSG_AUDIO_DELTA)
+    )
 
 
 @pytest.mark.asyncio
@@ -1075,8 +1082,8 @@ async def test_failed_response_with_gap_does_not_repeat() -> None:
 
 
 @pytest.mark.asyncio
-async def test_late_delta_after_confirmed_gap_is_not_played() -> None:
-    """A chunk arriving after the boundary cannot resurrect discarded speech."""
+async def test_late_delta_after_gap_fill_is_not_played_twice() -> None:
+    """A chunk arriving after the boundary cannot play after its silence fill."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -1091,13 +1098,15 @@ async def test_late_delta_after_confirmed_gap_is_not_played() -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    assert socket.websocket.of_type(MSG_AUDIO_DELTA) == []
-    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED)
+    deltas = socket.websocket.of_type(MSG_AUDIO_DELTA)
+    assert [d["sequence"] for d in deltas] == [0, 1, 2]
+    assert "B" not in [d["data"] for d in deltas]
+    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED) == []
 
 
 @pytest.mark.asyncio
-async def test_gap_repeat_is_bounded_to_one_attempt() -> None:
-    """A second consecutive gap truncates but does not spawn another repeat."""
+async def test_repeated_small_gaps_are_each_filled() -> None:
+    """Consecutive small gaps are each silence-filled; speech always plays."""
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -1116,11 +1125,62 @@ async def test_gap_repeat_is_bounded_to_one_attempt() -> None:
     await qwen.queue.put(None)
     await asyncio.wait_for(task, timeout=2)
 
-    # Only the bounded auto-continue instruction; no gap-repeat was prompted.
-    assert len(qwen.prompt_texts) == 1
-    assert "gap" not in qwen.prompt_texts[0].lower()
+    # Bare bounded auto-continue; no gap-repeat was prompted.
+    assert qwen.prompt_texts == []
     assert socket.audio_gap_repeats == 0  # no gap repeat response in manual mode
-    assert len(socket.websocket.of_type(MSG_AUDIO_TRUNCATED)) == 2
+    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED) == []
+    assert socket.audio_gap_count == 2
+    sequences = [d["sequence"] for d in socket.websocket.of_type(MSG_AUDIO_DELTA)]
+    assert sequences == [0, 1, 2, 0, 1, 2]
+
+
+@pytest.mark.asyncio
+async def test_long_response_over_gap_span_still_plays() -> None:
+    """A span over the old 256-sequence cap with every chunk present plays."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push(_created())
+    for seq in range(300):
+        qwen.push(_delta("x", seq))
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push(_done())
+    await qwen.queue.put(None)
+    await asyncio.wait_for(task, timeout=5)
+
+    assert len(socket.websocket.of_type(MSG_AUDIO_DELTA)) == 300
+    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED) == []
+    assert socket.audio_gap_count == 0
+
+
+@pytest.mark.asyncio
+async def test_stale_delta_only_call_does_not_cancel_speech() -> None:
+    """A delta-only call absent from the done manifest is ignored, not fatal."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push(_created())
+    qwen.push(_delta("Hello.", 0))
+    qwen.push(
+        {
+            "type": "response.function_call_arguments.delta",
+            "response_id": "r1",
+            "call_id": "ghost_call",
+            "name": "write_on_board",
+        }
+    )
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push(_done())
+    await qwen.queue.put(None)
+    await asyncio.wait_for(task, timeout=2)
+
+    assert [d["data"] for d in socket.websocket.of_type(MSG_AUDIO_DELTA)] == ["Hello."]
+    assert socket.websocket.of_type(MSG_AUDIO_TRUNCATED) == []
+    assert socket.response_gates["r1"].calls["ghost_call"].ignored is True
 
 
 @pytest.mark.asyncio

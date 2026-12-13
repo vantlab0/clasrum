@@ -184,6 +184,11 @@ async def test_tool_continuation_and_auto_continue_not_both() -> None:
 async def test_legitimate_multistage_chaining_preserved(monkeypatch) -> None:
     """Speech-only segments still auto-continue up to the cap."""
     monkeypatch.setattr(hub_module, "AUTO_CONTINUE_COOLDOWN_SECONDS", 0.0)
+    # Production plain continuations are effectively unbounded (continuous
+    # teaching); pin the cap small here to prove the cap still bounds a chain.
+    monkeypatch.setattr(
+        hub_module, "MAX_PLAIN_AUTO_CONTINUES_PER_TURN", MAX_AUTO_CONTINUES_PER_TURN
+    )
     hub = LessonRealtimeHub()
     qwen = FakeQwen()
     socket = _socket(qwen)
@@ -278,6 +283,9 @@ class AutoQwen(FakeQwen):
 async def test_single_user_question_one_teaching_sequence_and_cap(monkeypatch) -> None:
     """One committed answer -> chained segments; bounded; never duplicate per response."""
     monkeypatch.setattr(hub_module, "AUTO_CONTINUE_COOLDOWN_SECONDS", 0.0)
+    monkeypatch.setattr(
+        hub_module, "MAX_PLAIN_AUTO_CONTINUES_PER_TURN", MAX_AUTO_CONTINUES_PER_TURN
+    )
     hub = LessonRealtimeHub()
     qwen = AutoQwen()
     socket = _socket(qwen)
