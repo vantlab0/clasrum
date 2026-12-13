@@ -435,7 +435,7 @@ void main() {
     expect(sequences(), [1]);
   });
 
-  test('20. sequential fallback with found anchor releases at its estimate', () {
+  test('20. low-confidence first event releases at audible playback (write-before-speak)', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
     manifest('r1',
@@ -444,14 +444,15 @@ void main() {
         mode: 'sequential_fallback',
         confidence: 'low',
         anchorIndexByEventId: {'e1': 3});
+    coordinator.onPlaybackProgress(progress('r1', played: 0, fed: 48000, total: 48000));
+    expect(released, isEmpty, reason: 'nothing heard yet: still held');
     coordinator.onPlaybackProgress(progress('r1', played: 500, fed: 48000, total: 48000));
-    expect(released, isEmpty, reason: 'not yet reached the estimate');
-    coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
     expect(sequences(), [1],
-        reason: 'anchor-found fallback text appears at its estimated spoken position');
+        reason: 'unreliable placement shows as soon as speech is audible, '
+            'instead of waiting on a guessed estimate');
   });
 
-  test('20b. sequential fallback without anchor holds to completion (strict sync)', () {
+  test('20b. sequential fallback without anchor releases at audible playback, not completion', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'unmatched words'));
     manifest('r1',
@@ -460,10 +461,28 @@ void main() {
         mode: 'sequential_fallback',
         confidence: 'low');
     coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
-    expect(released, isEmpty,
-        reason: 'never dump text ahead of the speech it belongs to');
-    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
-    expect(sequences(), [1]);
+    expect(sequences(), [1],
+        reason: 'anchor-not-found text must not wait for the whole response: '
+            'the student hears the teacher talk about invisible content');
+  });
+
+  test('20c. only the first low-confidence event releases early; later ones keep their estimate', () {
+    coordinator.enqueue(syncEvent(
+        sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'first unmatched words'));
+    coordinator.enqueue(syncEvent(
+        sequence: 2, eventId: 'e2', responseId: 'r1', anchor: 'second unmatched words'));
+    manifest('r1',
+        totalSamples: 48000,
+        revealByEventId: {'e1': 24000, 'e2': 36000},
+        mode: 'sequential_fallback',
+        confidence: 'low',
+        anchorIndexByEventId: {'e1': 2, 'e2': 9});
+    coordinator.onPlaybackProgress(progress('r1', played: 1000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'first low-confidence event shows at audible playback');
+    coordinator.onPlaybackProgress(progress('r1', played: 20000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'second event still waits for its estimate');
+    coordinator.onPlaybackProgress(progress('r1', played: 36000, fed: 48000, total: 48000));
+    expect(sequences(), [1, 2]);
   });
 
   test('24. max-hold failsafe releases long-held text once manifest seen', () async {

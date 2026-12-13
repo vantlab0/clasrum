@@ -81,6 +81,21 @@ def test_find_phrase_word_index_first_occurrence() -> None:
     assert find_phrase_word_index(words, "using sunlight") == len(words) - 2
 
 
+def test_normalize_number_words_match_spoken_forms() -> None:
+    # Digits on the board must match the same quantities spoken aloud.
+    assert normalize_to_words("Total fare for 3 miles") == normalize_to_words(
+        "total fare for three miles"
+    )
+    assert normalize_to_words("y = 2.5(4) + 3") == normalize_to_words(
+        "y two point five four three"
+    )
+    assert normalize_to_words("negative 4") == normalize_to_words("-4")
+    assert find_phrase_word_index(
+        normalize_to_words("the total fare for three miles is seventeen"),
+        "total fare for 3 miles",
+    ) == 1
+
+
 def test_find_phrase_word_index_missing_and_punctuation() -> None:
     words = normalize_to_words("Plants use SUNLIGHT, mostly.")
     assert find_phrase_word_index(words, "sunlight") == 2
@@ -202,7 +217,11 @@ def test_tracker_all_text_before_audio_is_not_causal() -> None:
     tracker.set_transcript_done(TRANSCRIPT)
     tracker.register_event({"event_id": "e1", "sequence": 1, "anchor_phrase": "using sunlight"})
     entry = tracker.build_manifest()["events"][0]
-    assert entry["synchronization_mode"] == MODE_SEQUENTIAL_FALLBACK
+    # Marks are untrusted, so placement falls back to a proportional
+    # estimate at the found anchor word (phrase_anchor mode) — but never
+    # above low confidence: the client treats low-confidence first events
+    # as write-before-speak rather than waiting on the guess.
+    assert entry["synchronization_mode"] == MODE_PHRASE_ANCHOR
     assert entry["confidence"] == "low"
 
 

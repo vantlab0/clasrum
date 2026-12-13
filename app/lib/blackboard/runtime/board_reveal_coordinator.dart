@@ -108,6 +108,10 @@ class _ResponseState {
   // the coordinator never extrapolates it a second time.
   bool progressSeen = false;
 
+  /// True once this response's first event used the low-confidence
+  /// write-before-speak early release (see _isReleasable).
+  bool earlyReleased = false;
+
   int playedSamples = 0;
   int fedSamples = 0;
   bool playing = false;
@@ -610,6 +614,33 @@ class BoardRevealCoordinator {
       if (adoptedPlayed != null && adoptedPlayed > 0) return true;
     }
 
+    // Write-before-speak for UNRELIABLE placements: when the manifest's
+    // placement for this event is only a low-confidence estimate (or
+    // carries no confidence/mode at all), its reveal sample is a guess
+    // that can sit deep in the response — or, when the anchor was not
+    // found, hold the text until the response finishes playing. The
+    // student then hears the teacher talk about content that is not on
+    // the board yet (live 2026-12-13). Instead, the FIRST such event of a
+    // response releases as soon as the response is audibly playing:
+    // high/medium-confidence causal anchors keep strict synchronization,
+    // and later events in the same response still follow their samples.
+    if (!state.earlyReleased && state.manifestSeen) {
+      final eventId = item.event.eventId;
+      if (_manifestRevealByEventId.containsKey(eventId)) {
+        final confidence = state.manifestConfidence[eventId];
+        final mode = state.manifestMode[eventId];
+        if (confidence == 'low' ||
+            mode == 'sequential_fallback' ||
+            (confidence == null && mode == null)) {
+          final earlyPlayed = _playedSamplesFor(state);
+          if (earlyPlayed != null && earlyPlayed > 0) {
+            state.earlyReleased = true;
+            return true;
+          }
+        }
+      }
+    }
+
     final revealSample = _revealSampleFor(item, state);
     if (revealSample != null) {
       final played = _playedSamplesFor(state);
@@ -716,13 +747,30 @@ class BoardRevealCoordinator {
   }
 }
 
+/// Spoken number words -> digit tokens, mirroring the backend
+/// `_NUMBER_WORDS` in board_sync.py, so anchors with digits match their
+/// spoken forms. "point"/"minus"/"negative" are dropped (punctuation
+/// stripping already removes "." and "-").
+const Map<String, String> _numberWords = <String, String>{
+  'zero': '0', 'one': '1', 'two': '2', 'three': '3', 'four': '4',
+  'five': '5', 'six': '6', 'seven': '7', 'eight': '8', 'nine': '9',
+  'ten': '10', 'eleven': '11', 'twelve': '12', 'thirteen': '13',
+  'fourteen': '14', 'fifteen': '15', 'sixteen': '16', 'seventeen': '17',
+  'eighteen': '18', 'nineteen': '19', 'twenty': '20', 'thirty': '30',
+  'forty': '40', 'fifty': '50', 'sixty': '60', 'seventy': '70',
+  'eighty': '80', 'ninety': '90', 'hundred': '100', 'thousand': '1000',
+  'million': '1000000',
+};
+const Set<String> _droppedTokens = <String>{'point', 'minus', 'negative'};
+
 /// Lowercase word tokens of [text] with punctuation removed, mirroring the
-/// backend trigger normalization (`normalize_to_words`).
+/// backend normalization (`normalize_to_words` in board_sync.py).
 List<String> normalizeWords(String text) {
   final cleaned = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9\s]'), ' ');
   return cleaned
       .split(RegExp(r'\s+'))
-      .where((w) => w.isNotEmpty)
+      .where((w) => w.isNotEmpty && !_droppedTokens.contains(w))
+      .map((w) => _numberWords[w] ?? w)
       .toList(growable: false);
 }
 

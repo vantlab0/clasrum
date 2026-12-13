@@ -104,8 +104,8 @@ class LayoutConfig:
     height: float = 1.0
     margin_x: float = 0.04
     margin_y: float = 0.045
-    section_gap: float = 0.032
-    element_gap: float = 0.022
+    section_gap: float = 0.02
+    element_gap: float = 0.013
     max_content_width: float = 0.88
     min_width: float = 0.06
     min_height: float = 0.028
@@ -167,7 +167,7 @@ DEFAULT_SIZES: dict[str, tuple[float, float]] = {
     "text": (0.40, 0.065),
     "definition": (0.42, 0.10),
     "bullet_list": (0.38, 0.18),
-    "equation": (0.32, 0.09),
+    "equation": (0.32, 0.055),
     "diagram": (0.36, 0.28),
     "coordinate_system": (0.34, 0.28),
     "graph": (0.36, 0.30),
@@ -717,9 +717,17 @@ def estimate_equation_size(latex: str, *, font_scale: float = 1.0) -> tuple[floa
     text = str(latex or "").strip()
     scale = max(0.5, min(2.5, float(font_scale or 1.0)))
     width = max(0.16, min(0.82, len(text) * 0.015 * scale + 0.04))
-    height = max(0.06, min(0.26, 0.065 * scale))
+    # Height derives from the rendered equation fraction (0.022 of board
+    # height, mirrored in TEXT_STYLE_SPECS), not an arbitrary constant: a
+    # simple expression occupies ~2.1em, stacked constructs (fractions,
+    # sums, integrals, roots) ~3.1em. The previous flat 0.065*scale
+    # (x1.5 for stacked forms) reserved roughly double the painted height,
+    # so pages switched while visually half-empty (live 2026-12-13).
+    font_h = TEXT_STYLE_SPECS["equation"].fraction * scale
+    height = font_h * 2.1
     if any(token in text for token in ("\\frac", "\\sum", "\\int", "\\sqrt")):
-        height = min(0.30, height * 1.5)
+        height = font_h * 3.1
+    height = max(0.04, min(0.26, height))
     return (_r(width), _r(height))
 
 
@@ -1242,6 +1250,10 @@ class BlackboardLayoutManager:
         return candidates[0][0], candidates[0][1]
 
     def _advance_flow(self, region: str, rect: Rect, *, section_break: bool) -> None:
+        if region == "right_of_avatar":
+            # Beside-avatar writes continue the main column downward from
+            # their actual position instead of leaving the cursor stale.
+            region = "main_column"
         if region not in {"main_column", "left_column"}:
             return
         gap = self.config.section_gap if section_break else self.config.element_gap
