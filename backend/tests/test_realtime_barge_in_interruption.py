@@ -22,9 +22,11 @@ from app.realtime.hub import (
     CLIENT_AUDIO_START,
     MSG_AUDIO_DELTA,
     MSG_AUDIO_TRUNCATED,
+    MSG_MIC_UNLOCK,
     MSG_USER_SPEECH_STARTED,
     LessonRealtimeHub,
     LessonSocket,
+    _is_direct_student_question,
 )
 
 
@@ -441,6 +443,51 @@ async def test_multiple_consecutive_interruptions() -> None:
     assert socket.response_gates["r2"].discarded is True
     assert {m["response_id"] for m in ws.of_type(MSG_AUDIO_TRUNCATED)} == {"r1", "r2"}
     assert qwen.clear_audio_count == clears_before
+    qwen.queue.put_nowait(None)
+    await asyncio.wait_for(task, timeout=3)
+
+
+def test_direct_student_question_detection() -> None:
+    assert _is_direct_student_question("What do you think, David?", "David")
+    assert _is_direct_student_question("Do you understand that part before I continue?", "David")
+    assert _is_direct_student_question("Shall we try one together?", "")
+    assert _is_direct_student_question("David, are you ready?", "David")
+    assert not _is_direct_student_question("Why does the denominator factor?", "David")
+    assert not _is_direct_student_question("Photosynthesis converts light into chemical energy.", "David")
+    assert not _is_direct_student_question("David discovered this in 1642.", "David")
+    assert not _is_direct_student_question("", "David")
+
+
+@pytest.mark.asyncio
+async def test_direct_question_without_wait_tool_synthesizes_wait() -> None:
+    """Strict rule safety net: tutor asks the student directly but never
+    calls wait_for_student — hub must unlock the mic, pause auto-continue
+    (no new response.create), and arm the wait timeout."""
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    ws = FakeWs()
+    socket = _socket(qwen, ws)
+    socket.student_display_name = "David"
+    socket.startup_has_board_event = True
+    task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
+    qwen.push({"type": "response.created", "response": {"id": "r1"}})
+    qwen.push(_delta("r1", 0))
+    qwen.push({
+        "type": "response.audio_transcript.done",
+        "response_id": "r1",
+        "transcript": "What do you think, David?",
+    })
+    qwen.push({"type": "response.audio.done", "response_id": "r1"})
+    qwen.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+    await _wait_for(lambda: bool(ws.of_type(MSG_MIC_UNLOCK)))
+    unlock = ws.of_type(MSG_MIC_UNLOCK)[0]
+    assert unlock["request_id"].startswith("hubwait_")
+    assert socket.waiting_for_student is True
+    assert socket.mic_request_id == unlock["request_id"]
+    await asyncio.sleep(0.1)
+    assert qwen.create_response_count == 0  # auto-continue skipped while waiting
+    if socket.answer_wait_task is not None:
+        socket.answer_wait_task.cancel()
     qwen.queue.put_nowait(None)
     await asyncio.wait_for(task, timeout=3)
 

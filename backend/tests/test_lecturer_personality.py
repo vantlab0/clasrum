@@ -360,9 +360,14 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "highlight=true" in text
     assert "never repeat a line already on the board" in lowered or "do not repeat" in lowered
     assert "actual teaching content" in lowered or "teaching content" in lowered
-    # wait_for_student rules (unchanged).
+    # Playful + straight/active delivery, never moany/shaky/whispery.
+    assert "very playful" in lowered
+    assert "shaky" in lowered
+    assert "never moan" in lowered or "never speak with a moaning" in lowered
+    # wait_for_student rules (strict duty when asking the student).
     assert "wait_for_student" in text
-    assert "genuinely need" in lowered or "actual answer" in lowered
+    assert "must call wait_for_student" in lowered
+    assert "genuinely need" in lowered or "actual answer" in lowered or "genuinely want to hear" in lowered
     assert "rhetorical" in lowered
     assert "microphone" in lowered
     # Natural turns (auto-continue monologue removed).

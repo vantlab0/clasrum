@@ -1608,11 +1608,15 @@ _INTENT_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
     (
         "wait_for_student",
         WaitForStudentArgs,
-        "Pause automatic teaching and unlock the student's microphone ONLY when "
-        "you have just asked a direct question and genuinely need their answer "
-        "before you can continue. The microphone stays locked at all other times. "
-        "Do NOT call this for rhetorical questions, prompts you answer yourself, "
-        "or routine checks - in those cases keep teaching automatically.",
+        "Pause automatic teaching and unlock the student's microphone. STRICT "
+        "RULE: whenever you ask the student anything and expect to hear back "
+        "— e.g. 'What do you think?', 'Do you understand that part "
+        "before I continue?', 'Ready to try one?' — you MUST call this tool "
+        "in that same response (asking without calling it is a mistake: "
+        "auto-continue would talk over their answer). Call it ONLY when you "
+        "genuinely want to hear the student; never for rhetorical questions "
+        "you answer yourself. When in doubt whether you are waiting for "
+        "them: if you asked them directly, call it.",
     ),
 )
 

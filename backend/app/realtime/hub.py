@@ -6264,6 +6264,46 @@ class LessonRealtimeHub:
             )
             return
 
+        # Strict wait_for_student safety net: the tutor asked the student a
+        # direct question but did not call wait_for_student. Synthesize the
+        # wait (mic unlock + skip auto-continue + timeout) instead of
+        # talking over the student's answer. Only for completed responses
+        # with actual tutor text; tool-based waits already set waiting.
+        if (
+            status == "completed"
+            and not socket.waiting_for_student
+            and not socket.lesson_finished
+            and not socket.closed.is_set()
+        ):
+            spoken_question = " ".join(socket.current_tutor_transcript.split())
+            if _is_direct_student_question(spoken_question, socket.student_display_name):
+                request_id = f"hubwait_{response_id}"
+                socket.waiting_for_student = True
+                socket.mic_unlocked = True
+                socket.mic_request_id = request_id
+                socket.student_turn_origin = "answer"
+                socket.auto_continue_count = 0
+                socket.board_intent_nudge_count = 0
+                logger.warning(
+                    "direct student question without wait_for_student; synthesizing wait lesson=%s response=%s request=%s question=%s",
+                    lesson_id, response_id, request_id, spoken_question[:160],
+                )
+                try:
+                    await socket.websocket.send_json(
+                        {
+                            MSG_TYPE: MSG_MIC_UNLOCK,
+                            "lesson_id": lesson_id,
+                            "request_id": request_id,
+                            "reason": spoken_question[:200],
+                            "requires_answer": True,
+                            "turn_detection": self._configured_turn_detection_label(socket),
+                        }
+                    )
+                except Exception:  # pragma: no cover - transport teardown
+                    logger.debug("synthesized mic.unlock send failed lesson=%s", lesson_id, exc_info=True)
+                self._arm_student_wait_timeout(socket)
+                return
+
         gap_repeat_instruction = ""
         gap_repeat_eligible = (
             gate is not None
@@ -6708,7 +6748,7 @@ class LessonRealtimeHub:
                     "'Definition', 'Intuition', 'Example', or 'Step 1'; write the real definition/intuition/example content. "
                     "never supply x/y coordinates - describe the semantic position and the backend layout manager places it. "
                     "Teach in natural turns, never rushing: make the board tool call first, then explain one small point aloud, then pause and give the student time to read the board and think before continuing. "
-                    "Call wait_for_student ONLY when you need the student's actual answer before you can continue; that call unlocks their microphone automatically, then listen."
+                    "STRICT: whenever you ask the student anything and expect to hear back (e.g. 'What do you think?', 'Do you understand before I continue?'), you MUST call wait_for_student in that same response — it unlocks their microphone and pauses auto-continue; asking without calling it is a mistake. Only call it when you genuinely want to hear them."
                 )
             else:
                 prompt = (
@@ -6732,7 +6772,7 @@ class LessonRealtimeHub:
                     "Highlight important words with highlight=true; write definitions with style=definition, bold=true and a blue or yellow colour. "
                     "Teach with text only (no diagrams): use write_on_board with LaTeX equations and highlighted key phrases. "
                     "Leave physical placement to the backend layout manager. Call the board tool FIRST, then explain one small point aloud and pause naturally; "
-                    "call wait_for_student when you truly need the student's answer, which unlocks their microphone automatically."
+                    "STRICT: whenever you ask the student anything and expect to hear back, you MUST call wait_for_student in that same response — it unlocks their microphone and pauses auto-continue until they answer (or the wait times out)."
                 )
 
             if socket.images_delivered:
@@ -7303,6 +7343,46 @@ async def _lesson_detail(lesson_id: str) -> dict[str, Any]:
         return _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
 
 
+_STUDENT_QUESTION_MARKERS = (
+    "do you",
+    "what do you",
+    "can you",
+    "are you",
+    "would you",
+    "shall we",
+    "did you",
+    "have you",
+    "tell me",
+    "your turn",
+    "ready to try",
+    "ready for",
+)
+
+
+def _is_direct_student_question(text: object, student_name: str = "") -> bool:
+    """True when tutor speech directly asks the student something.
+
+    Safety net for the strict wait_for_student rule: if the tutor ends a
+    response with a direct question to the student ("What do you think,
+    David?", "Do you understand that part before I continue?") but forgot
+    to call wait_for_student, the hub synthesizes the wait instead of
+    auto-continuing over the student's answer. Conservative: requires a
+    question mark plus a second-person marker (or the student's name
+    shortly before the question mark).
+    """
+    import re as _re
+
+    t = " ".join(str(text or "").split()).lower()
+    if "?" not in t:
+        return False
+    if any(marker in t for marker in _STUDENT_QUESTION_MARKERS):
+        return True
+    name = (student_name or "").strip().lower()
+    if name:
+        return _re.search(rf"\b{_re.escape(name)}\b[^.?!]{{0,40}}\?", t) is not None
+    return False
+
+
 def _learning_context_hint(raw: object | None, limit: int = 6000) -> str:
     """Render optional student-supplied teaching context as bounded prompt data."""
     text = str(raw or "").strip()
@@ -7442,9 +7522,13 @@ def _teacher_instructions(
         f"for the student to revisit, definitions, formulas and headings included). "
         f"Keep teaching and writing on the new page. Do not wait for the student after every rhetorical "
         f"question, but do pause after a real teaching point so the conversation "
-        f"feels natural. Call wait_for_student ONLY when you have asked a direct "
-        f"question and genuinely need the student's answer; that call unlocks the "
-        f"student's microphone automatically; stop speaking and listen for the answer. "
+        f"feels natural. STRICT RULE: whenever you ask the student anything and "
+        f"expect to hear back — 'What do you think?', 'Do you understand "
+        f"that part before I continue?', 'Ready to try one?' — you MUST call "
+        f"wait_for_student in that same response; that call unlocks the "
+        f"student's microphone, pauses auto-continue, and you stop speaking "
+        f"and listen. Asking the student a direct question without calling it "
+        f"is a mistake. Only call it when you genuinely want to hear them. "
         f"Never call it for rhetorical questions. "
         f"(8) Never modify database state directly — only through the exposed tools. "
         f"(9) Keep explanations clear and spoken naturally, with no rigid "
