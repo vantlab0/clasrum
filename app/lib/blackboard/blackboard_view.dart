@@ -20,6 +20,7 @@ import 'render/board_render_cache.dart';
 import 'render/generative_renderer.dart';
 import 'render/legacy_drawing_renderer.dart';
 import 'render/svg_picture_cache.dart';
+import 'runtime/speech_word_highlight.dart';
 import 'render/writing_pen.dart';
 import 'runtime/animation_scheduler.dart';
 import 'runtime/blackboard_controller.dart';
@@ -255,6 +256,7 @@ class BlackboardView extends StatelessWidget {
                     layerPictures: controller.renderCache.layerPictures,
                     reflow: reflow,
                     narrow: narrow,
+                    speechTokenHighlights: controller.speechTokenHighlights,
                   ),
                 ),
                 // LaTeX elements are real flutter_math_fork widgets layered on
@@ -265,6 +267,7 @@ class BlackboardView extends StatelessWidget {
                     controller: controller,
                     transform: transform,
                     reflow: reflow,
+                    speechTokenHighlights: controller.speechTokenHighlights,
                   ),
                 ),
               ],
@@ -370,11 +373,15 @@ class _LatexOverlay extends StatefulWidget {
     required this.controller,
     required this.transform,
     required this.reflow,
+    this.speechTokenHighlights = const <String, Set<int>>{},
   });
 
   final BlackboardController controller;
   final BoardTransform transform;
   final Map<String, BoardPoint> reflow;
+
+  /// Live speech-highlight state (elementId → matched token indexes).
+  final Map<String, Set<int>> speechTokenHighlights;
 
   @override
   State<_LatexOverlay> createState() => _LatexOverlayState();
@@ -470,7 +477,16 @@ class _LatexOverlayState extends State<_LatexOverlay> {
                   ),
                 );
               },
-              child: _mathWidget(expression, fontSize, color),
+              child: (widget.speechTokenHighlights[element.elementId] ?? const <int>{}).isEmpty
+                  ? _mathWidget(expression, fontSize, color)
+                  : Container(
+                      decoration: BoxDecoration(
+                        color: const Color(0x40FFC93C),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                      child: _mathWidget(expression, fontSize, color),
+                    ),
             ),
           ),
         ),
@@ -513,15 +529,27 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     final left = widget.transform.sx(position.x);
     final top = widget.transform.sy(position.y);
 
+    final hasTermSegment = element.payload['term'] is String &&
+        (element.payload['term'] as String).isNotEmpty;
     final segments = <BoardTextSegment>[
-      if (element.payload['term'] is String &&
-          (element.payload['term'] as String).isNotEmpty)
+      if (hasTermSegment)
         BoardTextSegment(
           BoardSegmentKind.bold,
           '${element.payload['term']}: ',
         ),
       ...element.textSegments,
     ];
+    // Live speech highlighting: matched token indexes are global across
+    // element.textSegments (the synthetic term segment is not tokenized).
+    final speechTokens = boardSpeechTokens(element);
+    final matchedIndexes =
+        widget.speechTokenHighlights[element.elementId] ?? const <int>{};
+    final matchedBySegment = <int, List<SpeechToken>>{};
+    for (final ti in matchedIndexes) {
+      if (ti < 0 || ti >= speechTokens.length) continue;
+      final tok = speechTokens[ti];
+      (matchedBySegment[tok.segmentIndex] ??= <SpeechToken>[]).add(tok);
+    }
 
     final baseStyle = TextStyle(
       fontSize: fontSize,
@@ -533,27 +561,39 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     );
 
     // Split into paragraph blocks around display-math segments.
+    final termOffset = hasTermSegment ? 1 : 0;
     final blocks = <Widget>[];
-    var inlineRun = <BoardTextSegment>[];
+    var inlineRun = <({BoardTextSegment segment, int origIndex})>[];
     void flushInline() {
       if (inlineRun.isEmpty) return;
       final run = inlineRun;
-      inlineRun = <BoardTextSegment>[];
+      inlineRun = <({BoardTextSegment segment, int origIndex})>[];
       blocks.add(
         RichText(
           text: TextSpan(
             style: baseStyle,
             children: <InlineSpan>[
-              for (final segment in run) _segmentSpan(segment, baseStyle, color),
+              for (final item in run)
+                _segmentSpan(
+                  item.segment,
+                  baseStyle,
+                  color,
+                  matchedTokens:
+                      matchedBySegment[item.origIndex] ?? const <SpeechToken>[],
+                ),
             ],
           ),
         ),
       );
     }
 
-    for (final segment in segments) {
+    for (var si = 0; si < segments.length; si++) {
+      final segment = segments[si];
+      final origIndex = si - termOffset;
       if (segment.kind == BoardSegmentKind.mathDisplay) {
         flushInline();
+        final mathWidget = _mathWidget(segment.text, fontSize * 1.05, color,
+            displayMode: true);
         blocks.add(
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 4),
@@ -562,14 +602,22 @@ class _LatexOverlayState extends State<_LatexOverlay> {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
-                child: _mathWidget(segment.text, fontSize * 1.05, color,
-                    displayMode: true),
+                child: (matchedBySegment[origIndex] ?? const <SpeechToken>[]).isEmpty
+                    ? mathWidget
+                    : Container(
+                        decoration: BoxDecoration(
+                          color: const Color(0x40FFC93C),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                        child: mathWidget,
+                      ),
               ),
             ),
           ),
         );
       } else {
-        inlineRun.add(segment);
+        inlineRun.add((segment: segment, origIndex: origIndex));
       }
     }
     flushInline();
@@ -609,32 +657,95 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   InlineSpan _segmentSpan(
     BoardTextSegment segment,
     TextStyle base,
-    Color color,
-  ) {
+    Color color, {
+    List<SpeechToken> matchedTokens = const <SpeechToken>[],
+  }) {
+    const highlightBg = Color(0x59FFC93C);
     switch (segment.kind) {
       case BoardSegmentKind.bold:
-        return TextSpan(
-          text: segment.text,
-          style: base.copyWith(fontWeight: FontWeight.w700),
+        if (matchedTokens.isEmpty) {
+          return TextSpan(
+            text: segment.text,
+            style: base.copyWith(fontWeight: FontWeight.w700),
+          );
+        }
+        return _highlightedSpan(
+          segment.text,
+          base.copyWith(fontWeight: FontWeight.w700),
+          highlightBg,
+          matchedTokens,
         );
       case BoardSegmentKind.highlight:
-        return TextSpan(
-          text: segment.text,
-          style: base.copyWith(
-            fontWeight: FontWeight.w600,
-            backgroundColor: const Color(0x59FFC93C),
-          ),
+        if (matchedTokens.isEmpty) {
+          return TextSpan(
+            text: segment.text,
+            style: base.copyWith(
+              fontWeight: FontWeight.w600,
+              backgroundColor: highlightBg,
+            ),
+          );
+        }
+        return _highlightedSpan(
+          segment.text,
+          base.copyWith(fontWeight: FontWeight.w600),
+          highlightBg,
+          matchedTokens,
         );
       case BoardSegmentKind.mathInline:
+        final math = _mathWidget(segment.text, base.fontSize ?? 16, color);
         return WidgetSpan(
           alignment: PlaceholderAlignment.baseline,
           baseline: TextBaseline.alphabetic,
-          child: _mathWidget(segment.text, base.fontSize ?? 16, color),
+          child: matchedTokens.isEmpty
+              ? math
+              : Container(
+                  decoration: BoxDecoration(
+                    color: const Color(0x40FFC93C),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  padding: const EdgeInsets.symmetric(horizontal: 2),
+                  child: math,
+                ),
         );
       case BoardSegmentKind.text:
       case BoardSegmentKind.mathDisplay:
-        return TextSpan(text: segment.text, style: base);
+        if (matchedTokens.isEmpty) {
+          return TextSpan(text: segment.text, style: base);
+        }
+        return _highlightedSpan(segment.text, base, highlightBg, matchedTokens);
     }
+  }
+
+  /// Splits [text] at the matched token ranges, painting matched ranges
+  /// with a live highlight background (spoken-so-far words).
+  InlineSpan _highlightedSpan(
+    String text,
+    TextStyle style,
+    Color background,
+    List<SpeechToken> matchedTokens,
+  ) {
+    final ranges = matchedTokens
+        .where((t) => !t.isMath && t.start >= 0 && t.end > t.start && t.end <= text.length)
+        .toList()
+      ..sort((a, b) => a.start.compareTo(b.start));
+    if (ranges.isEmpty) return TextSpan(text: text, style: style);
+    final children = <InlineSpan>[];
+    var cursor = 0;
+    for (final tok in ranges) {
+      if (tok.start < cursor) continue;
+      if (tok.start > cursor) {
+        children.add(TextSpan(text: text.substring(cursor, tok.start), style: style));
+      }
+      children.add(TextSpan(
+        text: text.substring(tok.start, tok.end),
+        style: style.copyWith(backgroundColor: background),
+      ));
+      cursor = tok.end;
+    }
+    if (cursor < text.length) {
+      children.add(TextSpan(text: text.substring(cursor), style: style));
+    }
+    return TextSpan(children: children, style: style);
   }
 
   Widget _mathWidget(String expression, double fontSize, Color color,
@@ -732,6 +843,7 @@ class _BoardPainter extends CustomPainter {
     required this.layerPictures,
     required this.reflow,
     required this.narrow,
+    this.speechTokenHighlights = const <String, Set<int>>{},
   });
 
   final BoardDocument document;
@@ -745,6 +857,9 @@ class _BoardPainter extends CustomPainter {
   final BoardLayerPictureCache layerPictures;
   final Map<String, BoardPoint> reflow;
   final bool narrow;
+
+  /// Live speech-highlight state: elementId → matched board-token indexes.
+  final Map<String, Set<int>> speechTokenHighlights;
 
   /// Test/debug counter: elements actually sent to a canvas this frame.
   static int debugPaintedElementCount = 0;
@@ -1114,6 +1229,45 @@ class _BoardPainter extends CustomPainter {
         RRect.fromRectAndRadius(bgRect, const Radius.circular(4)),
         bgPaint,
       );
+    }
+
+    // Live speech highlight: translucent backdrop behind words the tutor
+    // has already spoken (matched via speech_word_highlight.dart).
+    final matchedTokens = speechTokenHighlights[element.elementId];
+    if (matchedTokens != null && matchedTokens.isNotEmpty) {
+      final tokens = boardSpeechTokens(element);
+      final layout = _textEngine.layout(
+        text: text,
+        spec: styleSpec,
+        color: color,
+        fontSizePx: fontSizePx,
+        maxWidthPx: maxWidthPx,
+        textAlign: textAlign,
+        bold: bold,
+      );
+      canvas.save();
+      canvas.translate(px, py);
+      canvas.clipPath(layout.revealClip(progress));
+      final hlPaint = Paint()
+        ..color = const Color(0x59FFC93C)
+        ..style = PaintingStyle.fill;
+      for (final idx in matchedTokens) {
+        if (idx < 0 || idx >= tokens.length) continue;
+        final tok = tokens[idx];
+        if (tok.isMath || tok.segmentIndex != 0) continue;
+        if (tok.start < 0 || tok.end > text.length || tok.end <= tok.start) continue;
+        final boxes = layout.painter.getBoxesForSelection(
+          TextSelection(baseOffset: tok.start, extentOffset: tok.end),
+        );
+        for (final box in boxes) {
+          final rect = Rect.fromLTRB(box.left, box.top, box.right, box.bottom).inflate(2);
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(rect, const Radius.circular(4)),
+            hlPaint,
+          );
+        }
+      }
+      canvas.restore();
     }
 
     final paintedRect = _textEngine.paintText(

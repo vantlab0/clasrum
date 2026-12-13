@@ -82,6 +82,29 @@ class BlackboardController extends ChangeNotifier {
   /// The live document behind any history preview.
   BoardDocument get liveDocument => _document;
 
+  /// Live speech-highlight state: elementId → matched board-token indexes
+  /// (see speech_word_highlight.dart). Painters draw those words with a
+  /// highlight backdrop while the tutor speaks them.
+  Map<String, Set<int>> _speechTokenHighlights = const <String, Set<int>>{};
+  Map<String, Set<int>> get speechTokenHighlights => _speechTokenHighlights;
+
+  void setSpeechTokenHighlights(Map<String, Set<int>> next) {
+    if (_disposed) return;
+    if (_highlightsEqual(_speechTokenHighlights, next)) return;
+    _speechTokenHighlights = next;
+    notifyListeners();
+  }
+
+  static bool _highlightsEqual(Map<String, Set<int>> a, Map<String, Set<int>> b) {
+    if (a.length != b.length) return false;
+    for (final entry in a.entries) {
+      final other = b[entry.key];
+      if (other == null || other.length != entry.value.length) return false;
+      if (!entry.value.every(other.contains)) return false;
+    }
+    return true;
+  }
+
   /// History page currently being previewed, or null when following live.
   BoardDocument? get previewDocument => _previewDocument;
 

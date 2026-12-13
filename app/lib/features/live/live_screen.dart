@@ -11,10 +11,12 @@ import 'package:record/record.dart';
 
 import '../../blackboard/blackboard_view.dart';
 import '../../blackboard/model/board_document.dart';
+import '../../blackboard/model/board_element.dart';
 import '../../blackboard/model/board_event.dart';
 import '../../blackboard/model/board_geometry.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
 import '../../blackboard/runtime/board_reveal_coordinator.dart';
+import '../../blackboard/runtime/speech_word_highlight.dart';
 import '../../blackboard/runtime/board_fullness_detector.dart';
 import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../blackboard/runtime/board_vertical_layout.dart';
@@ -1087,19 +1089,49 @@ class _LiveScreenState extends State<LiveScreen>
     if (isTransition && mounted) setState(() {});
   }
 
+  final SpeechWordHighlighter _speechHighlighter = SpeechWordHighlighter();
+
+  /// Recently written board elements eligible for live speech highlighting
+  /// (newest writes first; the tutor talks about recent lines, not history).
+  List<BoardElement> _recentWrittenElements() {
+    final els = _boardController.document.visibleElements.where((e) {
+      return e.kind == BoardEventType.writeText ||
+          e.kind == BoardEventType.writeHeading ||
+          e.kind == BoardEventType.writeDefinition ||
+          e.kind == BoardEventType.writeBulletList ||
+          e.kind == BoardEventType.updateText ||
+          e.kind == BoardEventType.writeEquation ||
+          e.kind == BoardEventType.updateEquation ||
+          e.isLatex;
+    }).toList()
+      ..sort((a, b) => b.createdSequence.compareTo(a.createdSequence));
+    return els.take(8).toList(growable: false);
+  }
+
   /// Tutor transcript progression feeds the reveal coordinator's local
-  /// phrase resolution (fallback when no server manifest offset exists).
+  /// phrase resolution (fallback when no server manifest offset exists) and
+  /// the live word highlighter (spoken words light up on the board).
   void _applyTranscriptEntry(Map<String, dynamic> payload) {
     final raw = payload['entry'];
     if (raw is! Map) return;
     final entry = Map<String, dynamic>.from(raw);
     if (entry['speaker']?.toString() != 'tutor') return;
+    final responseId =
+        entry['response_id']?.toString() ?? _responseIdFromPayload(payload);
+    final text = entry['text']?.toString() ?? '';
+    final isFinal = entry['is_final'] == true;
     _boardSync.onTranscript(
-      responseId:
-          entry['response_id']?.toString() ?? _responseIdFromPayload(payload),
-      text: entry['text']?.toString() ?? '',
-      isFinal: entry['is_final'] == true,
+      responseId: responseId,
+      text: text,
+      isFinal: isFinal,
     );
+    final highlights = _speechHighlighter.update(
+      responseId: responseId,
+      text: text,
+      isFinal: isFinal,
+      candidateElements: _recentWrittenElements(),
+    );
+    _boardController.setSpeechTokenHighlights(highlights);
   }
 
   void _applyBoardEvent(Map<String, dynamic> payload) {
