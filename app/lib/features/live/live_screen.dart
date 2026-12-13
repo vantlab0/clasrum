@@ -64,6 +64,11 @@ class _LiveScreenState extends State<LiveScreen>
   final AudioRecorder _recorder = AudioRecorder();
   StreamSubscription<Uint8List>? _audioStreamSub;
 
+  /// Recorder stream started synchronously inside the mic-enable tap
+  /// (browser gesture credit). Consumed by the next _startListening; if
+  /// that flow aborts first, _discardGestureStream releases the device.
+  Future<Stream<Uint8List>>? _gestureStreamFuture;
+
   /// Serializes every mic start/stop behind one chain. Concurrent
   /// unawaited stop calls (error handler, lifecycle, dispose, submit)
   /// previously raced the recorder: double stop() reaches the browser
@@ -1396,6 +1401,7 @@ class _LiveScreenState extends State<LiveScreen>
     }
     if (_cameraActive || _cameraOpening) {
       _ptt.cancelTurn();
+      await _discardGestureStream();
       _pendingSubmitOnListening = false;
       if (mounted) {
         setState(() => _error = 'Close the camera to use the microphone.');
@@ -1412,7 +1418,9 @@ class _LiveScreenState extends State<LiveScreen>
     if (!mounted || !_ptt.isCurrent(activation.generation)) return;
     if (!hasPermission) {
       // Keep the window open for a retry once permission is granted; only
-      // reset the stuck push-to-talk activation.
+      // reset the stuck push-to-talk activation. Release any gesture-started
+      // stream so a later retry starts capture fresh inside its own tap.
+      await _discardGestureStream();
       _ptt.cancelTurn();
       _pendingSubmitOnListening = false;
       setState(() {
@@ -1459,7 +1467,43 @@ class _LiveScreenState extends State<LiveScreen>
     if (mounted) {
       setState(() => _micPhase = _MicPhase.idle);
     }
+    // Start the recorder SYNCHRONOUSLY inside this tap handler (before any
+    // await): browsers only credit AudioContext.resume()/getUserMedia to
+    // the user gesture while it is still on the call stack. Deferring the
+    // start behind permission/queue awaits left the context suspended and
+    // the stream producing zero frames (live 2026-12-13 08:59 session:
+    // audio.start sent, no first frame, tutor never interrupted).
+    _gestureStreamFuture ??= _recorder.startStream(_micRecordConfig());
     await _startAlwaysOnMic();
+  }
+
+  RecordConfig _micRecordConfig() => RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: 16000,
+        numChannels: 1,
+        autoGain: true,
+        echoCancel: true, // platform/hardware AEC where available
+        noiseSuppress: true,
+        // Prefer platform/hardware acoustic echo cancellation on Android.
+        androidConfig: const AndroidRecordConfig(
+          audioSource: AndroidAudioSource.voiceCommunication,
+          audioManagerMode: AudioManagerMode.modeInCommunication,
+        ),
+      );
+
+  /// Discards a gesture-started recorder stream that flow aborted before
+  /// listening began, ensuring its future errors are handled and the
+  /// device is released.
+  Future<void> _discardGestureStream() async {
+    final pending = _gestureStreamFuture;
+    _gestureStreamFuture = null;
+    if (pending == null) return;
+    try {
+      await pending;
+    } catch (_) {}
+    try {
+      await _recorder.stop();
+    } catch (_) {}
   }
 
   /// Open the very first hands-free turn right after the session is ready.
@@ -1731,30 +1775,16 @@ class _LiveScreenState extends State<LiveScreen>
       _diag('audio_start_sent', {'request': requestId});
       Stream<Uint8List> stream;
       try {
-        stream = await _recorder.startStream(
-        RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
-          numChannels: 1,
-          autoGain: true,
-          echoCancel: true, // platform/hardware AEC where available
-          noiseSuppress: true,
-          // Prefer platform/hardware acoustic echo cancellation on Android.
-          // These are best-effort; never assumed to be perfect on every
-          // device — capture suspension + echo-decay + frame discard still
-          // guarantee no tutor audio reaches Qwen.
-          androidConfig: const AndroidRecordConfig(
-            audioSource: AndroidAudioSource.voiceCommunication,
-            audioManagerMode: AudioManagerMode.modeInCommunication,
-          ),
-        ),
-        );
+        final pendingStream = _gestureStreamFuture;
+        _gestureStreamFuture = null;
+        stream = await (pendingStream ?? _recorder.startStream(_micRecordConfig()));
       } catch (error, stack) {
         // Recorder failed to start (permission revoked, device busy,
         // worklet error): tear the half-open turn down cleanly instead
         // of escaping as an uncaught async error, and let the student
         // retry. The server was told audio.start, so close that turn.
         debugPrint('[LiveScreen] microphone start failed: $error\n$stack');
+        _diag('mic_start_failed', {'error': '$error'});
         _ptt.cancelTurn();
         _pendingSubmitOnListening = false;
         await _stopMicNow(discard: true, silent: true);
@@ -2206,6 +2236,9 @@ class _LiveScreenState extends State<LiveScreen>
     required bool silent,
     bool notifyServer = true,
   }) async {
+    // Release a gesture-started stream this flow never consumed (aborted
+    // before listening) so the mic device is not left open with no frames.
+    await _discardGestureStream();
     _vadTimer?.cancel();
     _vadTimer = null;
     await _audioStreamSub?.cancel();

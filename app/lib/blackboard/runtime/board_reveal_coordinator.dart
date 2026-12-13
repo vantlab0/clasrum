@@ -66,6 +66,13 @@ class _PendingEvent {
   String? responseId;
   bool cancelled = false;
 
+  /// True when this event was produced by a silent tool-only response and
+  /// re-associated to the speaking response by the manifest (the tutor
+  /// wrote it BEFORE speaking about it). Adopted events release as soon
+  /// as the owning response is audibly playing — write-before-speak —
+  /// while natively-produced events keep strict anchor synchronization.
+  bool adopted = false;
+
   /// Wall-clock enqueue time, for the max-hold failsafe in _isReleasable.
   final DateTime enqueuedAt = DateTime.now();
 }
@@ -100,6 +107,7 @@ class _ResponseState {
   // straight from the playback clock (native remaining-frames corrected);
   // the coordinator never extrapolates it a second time.
   bool progressSeen = false;
+
   int playedSamples = 0;
   int fedSamples = 0;
   bool playing = false;
@@ -226,7 +234,9 @@ class BoardRevealCoordinator {
       event: event,
       passthrough: passthrough,
       ordinal: ordinal,
-    )..responseId = responseId;
+    )
+      ..responseId = responseId
+      ..adopted = responseId != event.syncResponseId;
     final producingState =
         event.syncResponseId == null ? null : _responses[event.syncResponseId];
     if ((state != null && state.cancelled) ||
@@ -268,7 +278,9 @@ class BoardRevealCoordinator {
         event: event,
         passthrough: passthrough,
         ordinal: 0,
-      )..responseId = responseId;
+      )
+        ..responseId = responseId
+        ..adopted = responseId != event.syncResponseId;
       if (state != null && state.cancelled) item.cancelled = true;
       _insertPending(item);
     }
@@ -356,7 +368,10 @@ class BoardRevealCoordinator {
         // Re-associate held events produced by the silent tool response to
         // this speaking response, whose playback governs their reveal.
         for (final item in _pending) {
-          if (item.event.eventId == eventId) item.responseId = responseId;
+          if (item.event.eventId == eventId) {
+            if (item.responseId != responseId) item.adopted = true;
+            item.responseId = responseId;
+          }
         }
       }
       if (events.length > state.manifestEventCount) {
@@ -583,6 +598,16 @@ class BoardRevealCoordinator {
     if ((state.manifestSeen || state.progressSeen) &&
         DateTime.now().difference(item.enqueuedAt) > maxHoldDuration) {
       return true;
+    }
+
+    // Write-before-speak for ADOPTED events only: the tutor wrote this
+    // content before speaking about it, so show it as soon as the owning
+    // response is audibly playing (played > 0) instead of waiting for a
+    // mid-response anchor estimate. Natively-produced events keep strict
+    // speech synchronization below.
+    if (item.adopted) {
+      final adoptedPlayed = _playedSamplesFor(state);
+      if (adoptedPlayed != null && adoptedPlayed > 0) return true;
     }
 
     final revealSample = _revealSampleFor(item, state);

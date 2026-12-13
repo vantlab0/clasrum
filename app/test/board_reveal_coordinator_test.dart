@@ -338,11 +338,14 @@ void main() {
     coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
     expect(released, isEmpty, reason: 'no manifest yet: held, not dumped by other audio');
     manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
-    expect(released, isEmpty, reason: 're-associated, but anchor not reached at 6000');
-    coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
-    expect(released, isEmpty);
+    // Write-before-speak: adopted events (written by the silent tool
+    // response before speaking) release as soon as the owning response is
+    // audibly playing — here playback is already at 6000 samples when the
+    // manifest re-associates the event, so it shows immediately instead of
+    // waiting for the 12000 anchor estimate.
+    expect(sequences(), [1], reason: 'adopted event released at audible playback');
     coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
-    expect(sequences(), [1], reason: 'released against the speaking response playback');
+    expect(sequences(), [1], reason: 'released once against the speaking response playback');
   });
 
   test('17. zero-audio manifest safety: flush once another response plays', () {
@@ -501,8 +504,12 @@ void main() {
         sequence: 1, eventId: 'e1', responseId: 'r_tool', anchor: 'welcome to matrices'));
     coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
     manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
+    // Adopted event: playback of r_speech is already audible (6000), so
+    // write-before-speak releases it at re-association; cancelling the
+    // producing tool response afterwards cannot un-release it.
+    expect(sequences(), [1], reason: 'adopted event released at audible playback');
     coordinator.cancelResponse('r_tool');
-    expect(coordinator.pendingCount, 1,
+    expect(coordinator.pendingCount, 0,
         reason: 'speech-owned event survives tool-response cancellation');
     coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
     expect(sequences(), [1]);
