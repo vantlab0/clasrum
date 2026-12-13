@@ -33,6 +33,10 @@ class BoardVerticalLayout {
   /// Normalized rect (board coordinates) occupied by the tutor avatar
   /// overlay: [avatarSize] square at the left edge, [bottomGap] above the
   /// safe-area bottom. Board content must never be placed inside it.
+  ///
+  /// The rect is inset to the avatar CIRCLE inscribed in its square box
+  /// (15% each side): only the circle itself is off-limits — the corners
+  /// and surrounding area beside/above the avatar stay writable.
   static BoardRect avatarExclusionFor({
     required Size screenSize,
     required double bottomPadding,
@@ -43,13 +47,16 @@ class BoardVerticalLayout {
     if (screenSize.width <= 0 || screenSize.height <= 0) {
       return const BoardRect(0, 0, 0, 0);
     }
+    final inset = avatarSize * 0.15;
     final bottomPx = bottomPadding + bottomGap + avatarSize;
     final y = (screenSize.height - bottomPx) / screenSize.height;
+    final x = (left + inset) / screenSize.width;
+    final top = (y * screenSize.height + inset) / screenSize.height;
     return BoardRect(
-      left / screenSize.width,
-      y.clamp(-1.0, 1.0),
-      avatarSize / screenSize.width,
-      avatarSize / screenSize.height,
+      x,
+      top.clamp(-1.0, 1.0),
+      (avatarSize - inset * 2) / screenSize.width,
+      (avatarSize - inset * 2) / screenSize.height,
     );
   }
 

@@ -123,7 +123,7 @@ async def test_create_lesson_validation(client, seeded_student, auth_headers):
         {"topic": "a", "learning_level": "high_school", "duration_minutes": 20},
         {"topic": "Valid topic", "learning_level": "high_school", "duration_minutes": 0},
         {"topic": "Valid topic", "learning_level": "high_school", "duration_minutes": 5000},
-        {"topic": "Valid topic", "learning_level": "high_school"},
+        # duration_minutes omitted is now VALID (server estimates it).
         {"learning_level": "high_school", "duration_minutes": 20},
     ]
     for payload in cases:

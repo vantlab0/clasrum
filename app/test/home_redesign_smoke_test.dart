@@ -56,14 +56,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Lesson setup'), findsOneWidget);
     expect(find.text('TOPIC'), findsOneWidget);
-    expect(find.text('DURATION'), findsOneWidget);
+    // No manual duration picker: the server estimates lesson length.
+    expect(find.text('DURATION'), findsNothing);
     expect(find.text('LEARNING CONTEXT'), findsOneWidget);
     expect(_semantics('Generate learning description with AI'), findsOneWidget);
     expect(find.text('Start Learning'), findsOneWidget);
-
-    await tester.tap(_semantics('Duration: 45 min'));
-    await tester.pumpAndSettle();
-    expect(find.text('45 min'), findsOneWidget);
 
     await tester.tap(_semantics('Close Lesson setup'));
     await tester.pumpAndSettle();

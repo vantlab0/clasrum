@@ -193,7 +193,9 @@ class CreateLessonRequest(WireModel):
 
     topic: str = Field(min_length=2, max_length=500)
     learning_level: str = Field(default="high_school", min_length=1, max_length=32)
-    duration_minutes: int = Field(ge=1, le=600)
+    # Optional: when omitted, the server estimates lesson length with the
+    # text model from topic/level/description (see estimate_lesson_duration).
+    duration_minutes: int | None = Field(default=None, ge=1, le=600)
     subject: str | None = Field(default=None, max_length=120)
     # Images attached on Home (data URLs, max 4). Normally described to text
     # by the vision model (see images_described) and NOT delivered to the

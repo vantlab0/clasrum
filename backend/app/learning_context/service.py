@@ -229,9 +229,90 @@ async def describe_images(
         return None
 
 
+def _fallback_duration_minutes(description: str | None) -> int:
+    """Deterministic estimate when no model/key is available."""
+    text = (description or "").strip()
+    if len(text) > 2500:
+        return 60
+    if len(text) > 800:
+        return 45
+    return 30
+
+
+async def estimate_lesson_duration(
+    topic: str,
+    learning_level: str | None,
+    description: str | None,
+    settings: Settings,
+) -> int:
+    """Estimate lesson length in minutes with the text model.
+
+    Replaces manual duration picking: the model judges scope from the
+    topic (and image/problem description when present). Returns a
+    clamped, 5-minute-rounded estimate; heuristic fallback offline.
+    """
+    import re
+
+    clean_topic = topic.strip()
+    if len(clean_topic) < 2:
+        return _fallback_duration_minutes(description)
+    key = settings.effective_notes_api_key
+    if not key:
+        return _fallback_duration_minutes(description)
+    level = (learning_level or "high_school").strip()
+    context = (description or "").strip()[:2000]
+    url = settings.notes_base_url.rstrip("/") + "/chat/completions"
+    request_body = {
+        "model": settings.notes_model,
+        "temperature": 0.2,
+        "messages": [
+            {
+                "role": "system",
+                "content": (
+                    "You estimate how many minutes a single live tutoring "
+                    "lesson needs. Consider the number of distinct concepts, "
+                    "difficulty for the level, worked examples/problem solving "
+                    "and question checks. Reply with ONLY the integer number "
+                    "of minutes (between 5 and 180), no other text."
+                ),
+            },
+            {
+                "role": "user",
+                "content": (
+                    f"Topic: {clean_topic}\nLearning level: {level}\n"
+                    f"Additional context: \"\"\"{context}\"\"\"\n"
+                    "How many minutes should this lesson take?"
+                ),
+            },
+        ],
+    }
+    try:
+        async with httpx.AsyncClient(timeout=min(float(settings.notes_timeout_seconds or 120.0), 60.0)) as client:
+            response = await client.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {key}",
+                    "Content-Type": "application/json",
+                },
+                json=request_body,
+            )
+        response.raise_for_status()
+        content = str(response.json()["choices"][0]["message"]["content"] or "")
+        match = re.search(r"\d{1,3}", content)
+        if not match:
+            return _fallback_duration_minutes(description)
+        minutes = int(match.group(0))
+        minutes = max(5, min(180, minutes))
+        return max(5, int(round(minutes / 5.0)) * 5)
+    except Exception as exc:  # estimation must never block lesson creation
+        logger.warning("duration estimate model call failed; using heuristic: %s", exc)
+        return _fallback_duration_minutes(description)
+
+
 __all__ = [
     "MAX_DESCRIPTION_CHARS",
     "MAX_IMAGE_DESCRIPTION_CHARS",
     "describe_images",
+    "estimate_lesson_duration",
     "generate_learning_description",
 ]

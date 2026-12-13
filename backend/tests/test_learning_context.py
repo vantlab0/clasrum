@@ -166,6 +166,66 @@ async def test_create_lesson_pre_described_images_skip_server_describe(monkeypat
         assert "attached_images" not in meta
 
 
+async def test_estimate_lesson_duration_parses_and_clamps(monkeypatch):
+    import httpx as httpx_module
+
+    from app.config import Settings as _Settings
+    from app.learning_context.service import estimate_lesson_duration
+
+    class _FakeResponse:
+        def __init__(self, content):
+            self._content = content
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": self._content}}]}
+
+    class _FakeClient:
+        content = "45"
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return _FakeResponse(type(self).content)
+
+    monkeypatch.setattr(httpx_module, "AsyncClient", _FakeClient)
+    settings = _Settings(qwen_api_key="test-key")
+    assert await estimate_lesson_duration("Calculus", "beginner", None, settings) == 45
+    _FakeClient.content = "7 minutes"
+    assert await estimate_lesson_duration("Calculus", "beginner", None, settings) == 5
+    _FakeClient.content = "400"
+    assert await estimate_lesson_duration("Calculus", "beginner", None, settings) == 180
+
+
+async def test_create_lesson_estimates_duration_when_omitted(monkeypatch, client, seeded_student, auth_headers):
+    import app.learning_context as lc_module
+
+    async def fake_estimate(topic, learning_level, description, settings):
+        return 35
+
+    monkeypatch.setattr(lc_module, "estimate_lesson_duration", fake_estimate)
+    response = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Newton laws",
+            "learning_level": "high_school",
+            "duration_minutes": None,
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["duration_minutes"] == 35
+
+
 def test_hub_skips_image_delivery_when_described():
     from app.realtime.hub import LessonRealtimeHub
 

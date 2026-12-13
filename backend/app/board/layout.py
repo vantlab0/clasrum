@@ -106,7 +106,7 @@ class LayoutConfig:
     margin_y: float = 0.045
     section_gap: float = 0.032
     element_gap: float = 0.022
-    max_content_width: float = 0.72
+    max_content_width: float = 0.88
     min_width: float = 0.06
     min_height: float = 0.028
     step_x: float = 0.01
@@ -927,6 +927,16 @@ class BlackboardLayoutManager:
                     continue
                 for name, area in candidates:
                     rect = self._scan_area(area, target, group_id=group_id, parent_id=parent_id)
+                    if rect is None and is_text and name == "right_of_avatar" and target.w > area.w + EPS:
+                        # Beside the avatar the usable width is narrower:
+                        # re-wrap the text at that width (more lines, taller
+                        # block) instead of failing to a fresh page while
+                        # space beside the avatar is still free.
+                        retry_payload = {**data, "max_width": area.w}
+                        rw, rh = _default_size({"kind": kind, "payload": retry_payload}, self.config)
+                        retry_target = Rect(0, 0, _r(min(rw, area.w)), _r(rh))
+                        if retry_target.w >= self.config.min_width - EPS:
+                            rect = self._scan_area(area, retry_target, group_id=group_id, parent_id=parent_id)
                     if rect is None:
                         continue
                     self.state.add(

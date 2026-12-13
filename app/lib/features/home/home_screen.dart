@@ -45,7 +45,6 @@ class _HomeScreenState extends State<HomeScreen> {
   final _descriptionController = TextEditingController();
   final _topicFocus = FocusNode();
   late String _level;
-  late int _duration;
   bool _creating = false;
   bool _configSheetOpen = false;
   String? _error;
@@ -71,7 +70,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     _level = widget.storage.defaultLearningLevel ?? 'beginner';
-    _duration = widget.storage.defaultDurationMinutes ?? 30;
+    // Lesson duration is estimated server-side by the text model.
     _topicFocus.addListener(() {
       if (!mounted) return;
       final focused = _topicFocus.hasFocus;
@@ -179,11 +178,9 @@ class _HomeScreenState extends State<HomeScreen> {
   /// both the inline bar and the setup sheet can show it.
   Future<String?> _createLesson({
     String? topic,
-    int? duration,
     String? description,
   }) async {
     final resolvedTopic = (topic ?? _topicController.text).trim();
-    final resolvedDuration = duration ?? _duration;
     // Hold lesson creation until any in-flight image description lands so
     // the textarea text (and the tutor's context) includes it.
     final pendingDescription = _pendingImageDescription;
@@ -214,7 +211,6 @@ class _HomeScreenState extends State<HomeScreen> {
         return 'Your session expired. Please sign in again.';
       }
       await widget.storage.setDefaultLearningLevel(_level);
-      await widget.storage.setDefaultDurationMinutes(resolvedDuration);
       final attachedImages = await _attachedImageDataUrls();
       final response = await http.post(
         widget.config.apiUri('/lessons'),
@@ -222,7 +218,8 @@ class _HomeScreenState extends State<HomeScreen> {
         body: convert.jsonEncode(<String, dynamic>{
           'topic': resolvedTopic,
           'learning_level': _level,
-          'duration_minutes': resolvedDuration,
+          // No duration_minutes: the server estimates lesson length with
+          // the text model from topic/level/description.
           if (resolvedDescription.isNotEmpty)
             'description': resolvedDescription,
           // When the description already IS the text equivalent of the
@@ -652,8 +649,8 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   /// Opens the dedicated lesson setup sheet built on the shared sheet pattern.
-  /// Topic, duration and description feed the same [_createLesson] flow as the
-  /// inline Start button.
+  /// Topic and description feed the same [_createLesson] flow as the inline
+  /// Start button; lesson duration is estimated by the server text model.
   Future<void> _showConfigSheet() async {
     _configSheetOpen = true;
     await showPremiumBottomSheet<void>(
@@ -661,7 +658,6 @@ class _HomeScreenState extends State<HomeScreen> {
       title: 'Lesson setup',
       builder: (_) => _LessonConfigSheet(
         initialTopic: _topicController.text,
-        initialDuration: _duration,
         initialDescription: _descriptionController.text,
         attachedImages:
             _attachedImages.map((attached) => attached.bytes).toList(),
@@ -678,7 +674,6 @@ class _HomeScreenState extends State<HomeScreen> {
           }
         },
         onTopicChanged: (value) => _topicController.text = value,
-        onDurationChanged: (value) => setState(() => _duration = value),
         onDescriptionChanged: (value) {
           _descriptionController.text = value;
           // A sheet-generated/edited description that is no longer the
@@ -692,12 +687,10 @@ class _HomeScreenState extends State<HomeScreen> {
         onAwaitImageDescription: _awaitPendingImageDescription,
         onStart: ({
           required topic,
-          required duration,
           required description,
         }) =>
             _createLesson(
           topic: topic,
-          duration: duration,
           description: description,
         ),
       ),
@@ -1074,58 +1067,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-/// Compact duration choice used inside the lesson setup sheet.
-class _ConfigPill extends StatelessWidget {
-  const _ConfigPill({
-    required this.label,
-    required this.semanticsLabel,
-    required this.onTap,
-    this.selected = false,
-  });
-
-  final String label;
-  final String semanticsLabel;
-  final VoidCallback onTap;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: semanticsLabel,
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(AppRadius.capsule),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 200),
-            curve: Curves.easeOutCubic,
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-            decoration: BoxDecoration(
-              color: selected ? AppColors.primary : AppColors.softWhite,
-              borderRadius: BorderRadius.circular(AppRadius.capsule),
-              border: Border.all(
-                color: selected ? AppColors.primary : AppColors.silver,
-              ),
-              boxShadow:
-                  selected ? AppShadows.activeTab : AppShadows.subtlePill,
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: selected ? AppColors.pureWhite : AppColors.primary,
-                fontSize: 13,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
 
 /// Black capsule primary action with a gentle, controlled press response.
 class _StartButton extends StatefulWidget {
@@ -1233,12 +1174,10 @@ class __StartButtonState extends State<_StartButton>
 class _LessonConfigSheet extends StatefulWidget {
   const _LessonConfigSheet({
     required this.initialTopic,
-    required this.initialDuration,
     required this.initialDescription,
     required this.attachedImages,
     required this.onRemoveAttachedImage,
     required this.onTopicChanged,
-    required this.onDurationChanged,
     required this.onDescriptionChanged,
     required this.onGenerateDescription,
     required this.onAwaitImageDescription,
@@ -1246,7 +1185,6 @@ class _LessonConfigSheet extends StatefulWidget {
   });
 
   final String initialTopic;
-  final int initialDuration;
   final String initialDescription;
 
   /// Images attached on the Home input bar, shown in the drawer so it is
@@ -1254,7 +1192,6 @@ class _LessonConfigSheet extends StatefulWidget {
   final List<Uint8List> attachedImages;
   final ValueChanged<int> onRemoveAttachedImage;
   final ValueChanged<String> onTopicChanged;
-  final ValueChanged<int> onDurationChanged;
   final ValueChanged<String> onDescriptionChanged;
   final Future<String> Function(String topic) onGenerateDescription;
 
@@ -1263,7 +1200,6 @@ class _LessonConfigSheet extends StatefulWidget {
   final Future<String?> Function() onAwaitImageDescription;
   final Future<String?> Function({
     required String topic,
-    required int duration,
     required String description,
   }) onStart;
 
@@ -1274,7 +1210,6 @@ class _LessonConfigSheet extends StatefulWidget {
 class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
-  late int _duration;
   late final List<Uint8List> _images;
   bool _generating = false;
   bool _starting = false;
@@ -1286,7 +1221,6 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     _topicController = TextEditingController(text: widget.initialTopic);
     _descriptionController =
         TextEditingController(text: widget.initialDescription);
-    _duration = widget.initialDuration;
     _images = List<Uint8List>.from(widget.attachedImages);
   }
 
@@ -1301,11 +1235,6 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     _topicController.dispose();
     _descriptionController.dispose();
     super.dispose();
-  }
-
-  void _pickDuration(int value) {
-    setState(() => _duration = value);
-    widget.onDurationChanged(value);
   }
 
   Future<void> _generateDescription() async {
@@ -1348,7 +1277,6 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
       }
       final error = await widget.onStart(
         topic: _topicController.text,
-        duration: _duration,
         description: _descriptionController.text,
       );
       if (!mounted || error == null) return;
@@ -1415,22 +1343,8 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               ),
             ),
           ),
-          const SizedBox(height: 20),
-          _label('DURATION'),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 10,
-            runSpacing: 10,
-            children: <Widget>[
-              for (final value in supportedDurations)
-                _ConfigPill(
-                  label: durationLabel(value),
-                  semanticsLabel: 'Duration: ${durationLabel(value)}',
-                  selected: value == _duration,
-                  onTap: () => _pickDuration(value),
-                ),
-            ],
-          ),
+          // No duration picker: the server estimates lesson length with
+          // the text model from topic/level/description at creation.
           if (_images.isNotEmpty) ...<Widget>[
             const SizedBox(height: 22),
             _label('ATTACHED IMAGES'),

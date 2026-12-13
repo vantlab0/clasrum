@@ -176,10 +176,11 @@ void main() {
         screenSize: const Size(400, 800),
         bottomPadding: 20,
       );
-      expect(rect.x, closeTo(4 / 400, 0.001));
-      expect(rect.w, closeTo(172 / 400, 0.001));
-      expect(rect.h, closeTo(172 / 800, 0.001));
-      expect(rect.bottom, closeTo(1 - 68 / 800, 0.001));
+      // Inset to the avatar circle inscribed in the 172px box (15% each side).
+      expect(rect.x, closeTo((4 + 25.8) / 400, 0.001));
+      expect(rect.w, closeTo(120.4 / 400, 0.001));
+      expect(rect.h, closeTo(120.4 / 800, 0.001));
+      expect(rect.bottom, closeTo(1 - 93.8 / 800, 0.001));
     });
 
     test('narrow reflow never places a block inside the exclusion zone', () {

@@ -136,13 +136,33 @@ async def create_lesson(
             lesson_description = f"{described_text}\n\nStudent's note: {user_text}"
     else:
         lesson_description = request.description
+    # Duration is model-estimated unless the caller pinned one explicitly.
+    effective_duration = request.duration_minutes
+    if effective_duration is None:
+        try:
+            from app.config import get_settings
+            from app.learning_context import estimate_lesson_duration
+
+            effective_duration = await estimate_lesson_duration(
+                request.topic,
+                request.learning_level,
+                lesson_description,
+                get_settings(),
+            )
+        except Exception:  # pragma: no cover - estimation must never block creation
+            logger.warning("duration estimation failed during lesson creation", exc_info=True)
+            effective_duration = 30
+        logger.info(
+            "lesson duration estimated topic=%s minutes=%s",
+            request.topic, effective_duration,
+        )
     lesson = await create_lesson_row(
         db,
         student_id=student.id,
         topic=request.topic,
         subject=request.subject,
         learning_level=request.learning_level,
-        duration_minutes=request.duration_minutes,
+        duration_minutes=effective_duration,
         status=LessonStatus.CREATED,
         # Live-tutorial lessons are structured topic lessons, never MiniGPT
         # general chats (the old general_chat default hid them from the
