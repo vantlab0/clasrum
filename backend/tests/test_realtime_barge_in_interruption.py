@@ -536,6 +536,29 @@ async def test_student_wait_timeout_defers_while_student_speaking(monkeypatch) -
 
 
 @pytest.mark.asyncio
+async def test_classwork_wait_timeout_reminds_and_keeps_waiting(monkeypatch) -> None:
+    """Classwork silence must never complete/advance: timeout sends a
+    gentle reminder prompt and restores the wait (auto-continue stays off)."""
+    monkeypatch.setattr(hub_module, "CLASSWORK_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(hub_module, "STUDENT_WAIT_POLL_SECONDS", 0.05)
+    hub = LessonRealtimeHub()
+    qwen = FakeQwen()
+    socket = _socket(qwen)
+    socket.waiting_for_student = True
+    socket.audio_turn_active = True
+    socket.mic_unlocked = True
+    socket.mic_request_id = "req_cw"
+    socket.wait_kind = "classwork"
+    socket.last_student_speech_at = 0.0
+    hub._arm_student_wait_timeout(socket)
+    await _wait_for(lambda: qwen.create_response_count == 1)
+    assert qwen.prompt_texts and "still working" in qwen.prompt_texts[0]
+    assert socket.waiting_for_student is True  # restored after reminder
+    assert socket.answer_wait_task is not None
+    socket.answer_wait_task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_student_wait_timeout_stands_down_when_provider_segmented(monkeypatch) -> None:
     monkeypatch.setattr(hub_module, "ANSWER_WAIT_SECONDS", 0.2)
     monkeypatch.setattr(hub_module, "STUDENT_WAIT_POLL_SECONDS", 0.05)

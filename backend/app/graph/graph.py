@@ -35,6 +35,14 @@ from app.db.constants import ConceptStatus, LessonStatus
 from app.db.models import Lesson, LessonAssessment, LessonCheckpoint, LessonPlan
 from app.graph import memory as memory_service
 from app.graph import planner
+from app.graph.answer_eval import (
+    NON_FINAL_VERDICTS,
+    VERDICT_CORRECT,
+    VERDICT_INCOMPLETE,
+    VERDICT_PARTIAL,
+    resolve_verdict,
+    weighted_understanding,
+)
 from app.graph.state import (
     AssessmentResult,
     LessonState,
@@ -61,6 +69,9 @@ ACTION_ASK_QUESTION = "ask_question"
 ACTION_UPDATE_PROGRESS = "update_progress"
 ACTION_FINISH = "finish"
 ACTION_TEACH = "teach"
+ACTION_START_CLASSWORK = "start_classwork"
+ACTION_SUBMIT_CLASSWORK = "submit_classwork"
+ACTION_ADVANCE_CLASSWORK = "advance_classwork"
 
 VALID_ACTIONS = frozenset(
     {
@@ -73,6 +84,9 @@ VALID_ACTIONS = frozenset(
         ACTION_UPDATE_PROGRESS,
         ACTION_FINISH,
         ACTION_TEACH,
+        ACTION_START_CLASSWORK,
+        ACTION_SUBMIT_CLASSWORK,
+        ACTION_ADVANCE_CLASSWORK,
     }
 )
 
@@ -518,6 +532,33 @@ async def load_plan_node(state: LessonState, config: Any) -> dict[str, Any]:
     }
 
 
+def _latest_verdict_for_concept(state: LessonState, concept: Any) -> str:
+    """Latest final verdict recorded for a concept ('' when none/legacy)."""
+    if concept is None:
+        return ""
+    titles = {
+        str(concept.get("id") or ""),
+        str(concept.get("title") or ""),
+    }
+    for item in reversed(state.get("assessment_results") or []):
+        if str(item.get("concept") or "") in titles:
+            return str(item.get("verdict") or "")
+    return ""
+
+
+def _advance_blocked_action(state: LessonState, concept: Any) -> str | None:
+    """Understanding gate for concept completion.
+
+    Blocks advancing past a concept whose latest evaluated answer is
+    explicitly incorrect (reteach first) — incomplete verdicts never
+    reach assessment_results (non-final), so they cannot block here.
+    Legacy bool-only results keep the historical behavior.
+    """
+    if _latest_verdict_for_concept(state, concept) == "incorrect":
+        return "reteach_concept"
+    return None
+
+
 async def teach_step_node(state: LessonState, config: Any) -> dict[str, Any]:
     db = _db(config)
     action = _action(config)
@@ -551,11 +592,17 @@ async def teach_step_node(state: LessonState, config: Any) -> dict[str, Any]:
 
     elif action == ACTION_ADVANCE:
         target = concept_by_title_or_id(plan, payload.get("target_concept_id"))
-        if target is not None and target.get("id") != current:
-            if target.get("status") != ConceptStatus.COMPLETED:
-                _set_concept_status(plan, str(target["id"]), ConceptStatus.IN_PROGRESS)
-            current = str(target["id"])
-        recommended = "teach_concept"
+        blocked = _advance_blocked_action(state, target) if target is not None else None
+        if blocked is not None:
+            # Understanding gate: latest answer for this concept was
+            # incorrect — do not move on; reteach first.
+            recommended = blocked
+        else:
+            if target is not None and target.get("id") != current:
+                if target.get("status") != ConceptStatus.COMPLETED:
+                    _set_concept_status(plan, str(target["id"]), ConceptStatus.IN_PROGRESS)
+                current = str(target["id"])
+            recommended = "teach_concept"
 
     elif action == ACTION_REVISIT:
         target = concept_by_title_or_id(plan, payload.get("concept_id"))
@@ -598,7 +645,8 @@ async def record_answer_node(state: LessonState, config: Any) -> dict[str, Any]:
     student_answer = str(payload.get("student_answer") or "").strip()
     if not student_answer:
         return {"last_updated": now_iso()}
-    correct = bool(payload.get("correct"))
+    raw_correct = payload.get("correct")
+    correct = bool(raw_correct) if isinstance(raw_correct, bool) else False
     question_id = payload.get("question_id")
     question_id = str(question_id) if question_id else None
     feedback = str(payload.get("feedback") or "").strip() or None
@@ -624,6 +672,29 @@ async def record_answer_node(state: LessonState, config: Any) -> dict[str, Any]:
         assessment_row = (
             await db.execute(select(LessonAssessment).where(LessonAssessment.id == question_id))
         ).scalar_one_or_none()
+    expected_answer = (
+        (assessment_row.expected_answer if assessment_row is not None else None)
+        or payload.get("expected_answer")
+    )
+    verdict, correct, _backend_checked = resolve_verdict(
+        expected_answer=expected_answer,
+        student_answer=student_answer,
+        verdict=payload.get("verdict"),
+        correct=correct if isinstance(raw_correct, bool) else None,
+    )
+
+    if verdict in NON_FINAL_VERDICTS:
+        # Still solving / unclear: record the attempt, judge nothing final.
+        if assessment_row is not None:
+            assessment_row.student_answer = student_answer[:4000]
+            assessment_row.feedback = feedback
+            if concept_title:
+                assessment_row.concept = concept_title[:240]
+        return {
+            "recommended_action": "await_answer" if verdict == VERDICT_INCOMPLETE else "reteach_concept",
+            "last_updated": now_iso(),
+        }
+
     if assessment_row is not None:
         assessment_row.student_answer = student_answer[:4000]
         assessment_row.correct = correct
@@ -650,20 +721,197 @@ async def record_answer_node(state: LessonState, config: Any) -> dict[str, Any]:
         expected_answer=assessment_row.expected_answer,
         student_answer=student_answer[:2000],
         correct=correct,
+        verdict=verdict,
         feedback=feedback,
-        mastery_delta=2 if correct else -2,
+        mastery_delta=2 if correct else (1 if verdict == VERDICT_PARTIAL else -2),
         at=now_iso(),
     )
     results.append(result)
     results = results[-MAX_ANSWER_EVIDENCE:]
-    correct_count = sum(1 for item in results if item.get("correct"))
-    understanding = round(clamp(correct_count / len(results)), 4) if results else 0.0
+    weak_areas = list(state.get("weak_areas") or [])
+    weak_key = concept_title or str(concept_id or "")
+    if verdict in (VERDICT_PARTIAL, "incorrect") and weak_key and weak_key not in weak_areas:
+        weak_areas.append(weak_key)
+        weak_areas = weak_areas[-20:]
+    elif correct and weak_key in weak_areas:
+        weak_areas = [item for item in weak_areas if item != weak_key]
     return {
         "assessment_results": results,
-        "understanding_score": understanding,
+        "understanding_score": weighted_understanding(results),
+        "weak_areas": weak_areas,
         "recommended_action": "advance_concept" if correct else "reteach_concept",
         "last_updated": now_iso(),
     }
+
+
+async def classwork_node(state: LessonState, config: Any) -> dict[str, Any]:
+    """Classwork lifecycle: start (rows+set) / submit (evaluate) / advance.
+
+    Completion requires every item to be evaluated and an explicit
+    advance past the last one — silence never completes classwork.
+    Incomplete submissions stay in progress (student still solving).
+    """
+    db = _db(config)
+    action = _action(config)
+    payload = _payload(config)
+    lesson = await db.get(Lesson, state["lesson_id"])
+    if lesson is None:
+        raise ValueError(f"lesson {state.get('lesson_id')} does not exist")
+    plan = state.get("plan") or {}
+    current_id = state.get("current_concept")
+    concept_title = _concept_title(plan, current_id) or str(payload.get("concept") or "")
+    results = list(state.get("assessment_results") or [])
+    weak_areas = list(state.get("weak_areas") or [])
+
+    if action == ACTION_START_CLASSWORK:
+        raw_questions = [
+            q for q in (payload.get("questions") or [])
+            if isinstance(q, dict) and str(q.get("prompt") or "").strip()
+        ][:12]
+        if not raw_questions:
+            return {"recommended_action": "teach_concept", "last_updated": now_iso()}
+        items: list[dict[str, Any]] = []
+        for index, question in enumerate(raw_questions):
+            row = LessonAssessment(
+                lesson_id=lesson.id,
+                concept=concept_title[:240],
+                question=str(question.get("prompt"))[:4000],
+                expected_answer=(
+                    str(question["expected_answer"])[:4000]
+                    if question.get("expected_answer") else None
+                ),
+                correct=None,
+            )
+            db.add(row)
+            await db.flush()
+            items.append(
+                {
+                    "id": f"cw{index + 1}",
+                    "prompt": str(question.get("prompt"))[:1000],
+                    "kind": str(question.get("kind") or "short_answer")[:40],
+                    "expected_answer": row.expected_answer,
+                    "question_id": row.id,
+                    "status": "pending",
+                    "student_answer": None,
+                    "verdict": None,
+                    "correct": None,
+                    "feedback": None,
+                }
+            )
+        classwork = {
+            "id": f"classwork_{lesson.id[:8]}",
+            "title": str(payload.get("title") or "Classwork")[:240],
+            "instructions": str(payload.get("instructions") or "")[:1000],
+            "concept": concept_title or None,
+            "items": items,
+            "current_index": 0,
+            "status": "active",
+        }
+        return {
+            "classwork": classwork,
+            "recommended_action": "await_classwork_submission",
+            "last_updated": now_iso(),
+        }
+
+    classwork = copy.deepcopy(dict(state.get("classwork") or {}))
+    items = list(classwork.get("items") or [])
+    if not items:
+        return {"recommended_action": "teach_concept", "last_updated": now_iso()}
+    index = int(classwork.get("current_index") or 0)
+    index = max(0, min(index, len(items) - 1))
+    item = items[index]
+
+    if action == ACTION_SUBMIT_CLASSWORK:
+        student_answer = str(payload.get("student_answer") or "").strip()
+        if not student_answer:
+            return {"classwork": classwork, "last_updated": now_iso()}
+        feedback = str(payload.get("feedback") or "").strip() or None
+        raw_correct = payload.get("correct")
+        verdict, resolved_correct, _checked = resolve_verdict(
+            expected_answer=item.get("expected_answer"),
+            student_answer=student_answer,
+            verdict=payload.get("verdict"),
+            correct=raw_correct if isinstance(raw_correct, bool) else None,
+        )
+        row = None
+        if item.get("question_id"):
+            row = await db.get(LessonAssessment, str(item["question_id"]))
+        if row is not None:
+            row.student_answer = student_answer[:4000]
+            row.feedback = feedback
+            row.correct = None if verdict in NON_FINAL_VERDICTS else resolved_correct
+            if concept_title:
+                row.concept = concept_title[:240]
+        item["student_answer"] = student_answer[:2000]
+        item["feedback"] = feedback
+        if verdict in NON_FINAL_VERDICTS:
+            item["status"] = "in_progress"
+            if verdict == VERDICT_INCOMPLETE:
+                item["verdict"] = verdict
+            classwork["items"] = items
+            return {
+                "classwork": classwork,
+                "recommended_action": "await_classwork_submission",
+                "last_updated": now_iso(),
+            }
+        item["status"] = "evaluated"
+        item["verdict"] = verdict
+        item["correct"] = resolved_correct
+        if row is not None and not any(
+            str(r.get("question_id") or "") == str(row.id)
+            and str(r.get("student_answer") or "") == student_answer
+            for r in results[-5:]
+        ):
+            results.append(
+                AssessmentResult(
+                    question_id=row.id,
+                    concept=concept_title,
+                    question=str(row.question or item.get("prompt") or "")[:4000],
+                    expected_answer=row.expected_answer,
+                    student_answer=student_answer[:2000],
+                    correct=resolved_correct,
+                    verdict=verdict,
+                    feedback=feedback,
+                    mastery_delta=2 if resolved_correct else (1 if verdict == VERDICT_PARTIAL else -2),
+                    at=now_iso(),
+                )
+            )
+            results = results[-MAX_ANSWER_EVIDENCE:]
+        weak_key = concept_title or str(current_id or "")
+        if verdict in (VERDICT_PARTIAL, "incorrect") and weak_key and weak_key not in weak_areas:
+            weak_areas.append(weak_key)
+            weak_areas = weak_areas[-20:]
+        elif resolved_correct and weak_key in weak_areas:
+            weak_areas = [w for w in weak_areas if w != weak_key]
+        classwork["items"] = items
+        return {
+            "classwork": classwork,
+            "assessment_results": results,
+            "understanding_score": weighted_understanding(results),
+            "weak_areas": weak_areas,
+            "recommended_action": "teach_concept",
+            "last_updated": now_iso(),
+        }
+
+    if action == ACTION_ADVANCE_CLASSWORK:
+        if item.get("status") != "evaluated":
+            return {
+                "classwork": classwork,
+                "recommended_action": "await_classwork_submission",
+                "last_updated": now_iso(),
+            }
+        index += 1
+        classwork["current_index"] = index
+        if index >= len(items):
+            classwork["status"] = "completed"
+        classwork["items"] = items
+        return {
+            "classwork": classwork,
+            "recommended_action": "teach_concept",
+            "last_updated": now_iso(),
+        }
+
+    return {"last_updated": now_iso()}
 
 
 async def evaluate_and_advance_node(state: LessonState, config: Any) -> dict[str, Any]:
@@ -679,7 +927,12 @@ async def evaluate_and_advance_node(state: LessonState, config: Any) -> dict[str
 
     if action == ACTION_ADVANCE:
         target = concept_by_title_or_id(plan, payload.get("target_concept_id")) or concept_by_id(plan, current)
-        if target is not None:
+        blocked = _advance_blocked_action(state, target) if target is not None else None
+        if blocked is not None:
+            # Understanding gate: latest verdict for this concept was
+            # incorrect — do not complete it; reteach/revisit first.
+            recommended = blocked
+        elif target is not None:
             target_id = str(target["id"])
             _set_concept_status(plan, target_id, ConceptStatus.COMPLETED)
             if target_id not in completed_set:
@@ -872,6 +1125,8 @@ def _route_after_teach(state: LessonState, config: Any) -> str:
     action = _action(config)
     if action == ACTION_ANSWER:
         return "record"
+    if action in {ACTION_START_CLASSWORK, ACTION_SUBMIT_CLASSWORK, ACTION_ADVANCE_CLASSWORK}:
+        return "classwork"
     if action in {ACTION_ADVANCE, ACTION_REVISIT}:
         return "advance"
     if action == ACTION_FINISH:
@@ -892,6 +1147,7 @@ def build_lesson_graph(checkpointer: Any = None, store: Any = None) -> Any:
     builder.add_node("load_plan", load_plan_node)
     builder.add_node("teach_step", teach_step_node)
     builder.add_node("record_answer", record_answer_node)
+    builder.add_node("classwork_step", classwork_node)
     builder.add_node("evaluate_and_advance", evaluate_and_advance_node)
     builder.add_node("persist_observations", persist_observations_node)
     builder.add_node("finalize_lesson", finalize_lesson_node)
@@ -907,11 +1163,13 @@ def build_lesson_graph(checkpointer: Any = None, store: Any = None) -> Any:
         _route_after_teach,
         {
             "record": "record_answer",
+            "classwork": "classwork_step",
             "advance": "evaluate_and_advance",
             "finish": "finalize_lesson",
             "persist": "persist_observations",
         },
     )
+    builder.add_edge("classwork_step", "persist_observations")
     builder.add_edge("record_answer", "evaluate_and_advance")
     builder.add_edge("evaluate_and_advance", "persist_observations")
     builder.add_edge("persist_observations", END)
@@ -947,8 +1205,11 @@ def teaching_state_of(state: LessonState) -> dict[str, Any]:
 
 __all__ = [
     "ACTION_ADVANCE",
+    "ACTION_ADVANCE_CLASSWORK",
     "ACTION_ANSWER",
     "ACTION_ASK_QUESTION",
+    "ACTION_START_CLASSWORK",
+    "ACTION_SUBMIT_CLASSWORK",
     "ACTION_FINISH",
     "ACTION_LOAD",
     "ACTION_REVISIT",
@@ -957,6 +1218,7 @@ __all__ = [
     "ACTION_UPDATE_PROGRESS",
     "VALID_ACTIONS",
     "build_lesson_graph",
+    "classwork_node",
     "evaluate_and_advance_node",
     "finalize_lesson_node",
     "graph_config",

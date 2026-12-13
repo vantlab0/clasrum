@@ -145,8 +145,9 @@ def test_realtime_instructions_require_title_then_text():
     lowered = instructions.lower()
     # The title is written at connect; teaching starts immediately.
     assert "already written on the board" in lowered
-    # The illustration tool is advertised, but only as an optional visual aid.
-    assert "illustrate_on_board" in lowered
+    # Text-only classroom: no diagram tool is advertised.
+    assert "illustrate_on_board" not in lowered
+    assert "text only" in lowered
     assert "start teaching immediately" in lowered
     assert "natural turns" in lowered
     assert "highlight=true" in lowered

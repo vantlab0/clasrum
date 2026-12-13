@@ -467,6 +467,9 @@ def test_lesson_state_machine_actions_unchanged() -> None:
         "update_progress",
         "finish",
         "teach",
+        "start_classwork",
+        "submit_classwork",
+        "advance_classwork",
     }
     graph = graph_module.build_lesson_graph()
     assert graph is not None
@@ -499,6 +502,8 @@ def test_teaching_state_dto_fields_unchanged() -> None:
         "progress",
         "understanding_score",
         "assessment_results",
+        "weak_areas",
+        "classwork",
         "recommended_action",
         "is_finished",
         "remaining_seconds",

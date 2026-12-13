@@ -170,6 +170,16 @@ IDLE_TEACHING_POLL_SECONDS = 1.0
 # on. A real companion does not sit in silence forever when a question is
 # met with nothing.
 ANSWER_WAIT_SECONDS = 4.5
+CLARIFICATION_WAIT_SECONDS = 6.0
+THINKING_WAIT_SECONDS = 10.0
+CLASSWORK_WAIT_SECONDS = 180.0
+CLASSWORK_REMINDER_INSTRUCTION = (
+    "System instruction: The student is still working on the classwork and "
+    "has not submitted an answer yet. Warmly remind them you are here, "
+    "briefly restate the current question, and WAIT again for their "
+    "submission. Do not advance to the next question, do not complete the "
+    "classwork, and do not reveal the answer."
+)
 # Poll cadence for the student-wait timeout (see _run_answer_wait_timeout).
 STUDENT_WAIT_POLL_SECONDS = 0.5
 # Hard cap on one student-wait timeout's polling (speech keeps deferring it
@@ -456,6 +466,10 @@ class LessonSocket:
     # speech_started / energetic forwarded frames / student ASR). The
     # student-wait timeout resumes teaching only after this much quiet.
     last_student_speech_at: float = 0.0
+    # Current wait flavour from wait_for_student (answer|classwork|thinking|
+    # clarification) + optional explicit timeout override in seconds.
+    wait_kind: str = "answer"
+    wait_timeout_seconds: float | None = None
     # Manual-turn microphone gate. The client microphone stays locked until a
     # wait_for_student tool call unlocks it for one answer turn.
     mic_unlocked: bool = False
@@ -1727,6 +1741,8 @@ class LessonRealtimeHub:
         # vad_response_for_turn_id deliberately survive: a late audio.stop or
         # commit ack for a provider-VAD-consumed turn must still recognise it.
         socket.student_turn_origin = ""
+        socket.wait_kind = "answer"
+        socket.wait_timeout_seconds = None
         if not socket.mic_unlocked and not socket.audio_turn_active:
             return
         request_id = socket.mic_request_id
@@ -1745,6 +1761,17 @@ class LessonRealtimeHub:
             )
         except Exception:  # pragma: no cover - transport teardown
             logger.debug("mic.lock send failed lesson=%s", socket.lesson_id, exc_info=True)
+
+    @staticmethod
+    def _wait_timeout_seconds(socket: LessonSocket) -> float:
+        """Effective wait timeout: explicit override, else per-kind default."""
+        if socket.wait_timeout_seconds:
+            return max(5.0, min(600.0, float(socket.wait_timeout_seconds)))
+        return {
+            "classwork": CLASSWORK_WAIT_SECONDS,
+            "thinking": THINKING_WAIT_SECONDS,
+            "clarification": CLARIFICATION_WAIT_SECONDS,
+        }.get(socket.wait_kind, ANSWER_WAIT_SECONDS)
 
     def _arm_student_wait_timeout(self, socket: LessonSocket) -> None:
         """(Re)arm the bounded student-wait timeout for the current wait.
@@ -1778,8 +1805,13 @@ class LessonRealtimeHub:
         detected student speech.
         """
         armed_at = time.monotonic()
+        effective_timeout = self._wait_timeout_seconds(socket)
+        max_polls = max(
+            STUDENT_WAIT_MAX_POLLS,
+            int(effective_timeout / STUDENT_WAIT_POLL_SECONDS) + 4,
+        )
         try:
-            for _ in range(STUDENT_WAIT_MAX_POLLS):
+            for _ in range(max_polls):
                 await asyncio.sleep(STUDENT_WAIT_POLL_SECONDS)
                 if socket.closed.is_set() or socket.lesson_finished:
                     return
@@ -1801,14 +1833,29 @@ class LessonRealtimeHub:
                 ):
                     return  # provider turn in progress; its flow clears the wait
                 now = time.monotonic()
-                if now - armed_at < ANSWER_WAIT_SECONDS:
+                if now - armed_at < effective_timeout:
                     continue
                 if socket.last_student_speech_at and \
-                        now - socket.last_student_speech_at < ANSWER_WAIT_SECONDS:
+                        now - socket.last_student_speech_at < effective_timeout:
                     continue  # student audibly speaking recently; keep waiting
+                if socket.wait_kind == "classwork":
+                    # Silence never completes classwork: remind + wait again.
+                    logger.info(
+                        "classwork wait reminder lesson=%s request=%s after=%.1fs",
+                        socket.lesson_id, request_id, effective_timeout,
+                    )
+                    socket.waiting_for_student = False
+                    await self._prompt_text(
+                        socket,
+                        CLASSWORK_REMINDER_INSTRUCTION,
+                        reason="classwork_wait_reminder",
+                    )
+                    socket.waiting_for_student = True
+                    self._arm_student_wait_timeout(socket)
+                    return
                 logger.info(
                     "answer wait expired lesson=%s request=%s after=%.1fs",
-                    socket.lesson_id, request_id, ANSWER_WAIT_SECONDS,
+                    socket.lesson_id, request_id, effective_timeout,
                 )
                 socket.waiting_for_student = False
                 await self._lock_answer_mic(socket, reason="answer_wait_timeout")
@@ -4840,6 +4887,19 @@ class LessonRealtimeHub:
             reason = str(parsed_args.get("reason") or "").strip()
             if not reason:
                 reason = "The tutor asked a question that needs your answer."
+            _wait_kind = str(parsed_args.get("wait_kind") or "answer").strip().lower()
+            socket.wait_kind = (
+                _wait_kind
+                if _wait_kind in {"answer", "classwork", "thinking", "clarification"}
+                else "answer"
+            )
+            try:
+                _timeout = parsed_args.get("timeout_seconds")
+                socket.wait_timeout_seconds = (
+                    max(5.0, min(600.0, float(_timeout))) if _timeout is not None else None
+                )
+            except (TypeError, ValueError):
+                socket.wait_timeout_seconds = None
             socket.waiting_for_student = True
             socket.auto_continue_count = 0
             socket.idle_recovery_count = 0
@@ -4853,6 +4913,7 @@ class LessonRealtimeHub:
                 "waiting_for_student": True,
                 "mic_unlocked": True,
                 "request_id": call_id,
+                "wait_kind": socket.wait_kind,
             }
             logger.info("wait_for_student accepted lesson=%s response_id=%s", lesson_id, response_id)
             # Report the actually-negotiated turn detection (semantic_vad_ec /
@@ -4865,6 +4926,7 @@ class LessonRealtimeHub:
                 "request_id": call_id,
                 "reason": reason,
                 "requires_answer": True,
+                "wait_kind": socket.wait_kind,
                 "turn_detection": _td_value,
             }
             gate = self._response_gate(socket, response_id, create=False) if response_id else None
@@ -7411,6 +7473,22 @@ _TUTOR_PACE_AND_FORMAT = (
     "Keep "
     "clear text hierarchy; structure output with short lines/bullets; never "
     "cram everything into one compact paragraph.\n\n"
+    "GUIDED PRACTICE & CLASSWORK: check understanding with ONE question at a "
+    "time (calculations, short answers, multiple choice, or explain-your-"
+    "reasoning) and genuinely wait — call lesson_ask_question to record it, "
+    "present it on the board, then wait_for_student and STOP talking. Do not "
+    "reveal the answer before the student tries. Judge their reasoning, not "
+    "just the final line: use lesson_check_answer with verdict "
+    "correct/partially_correct/incorrect/incomplete/unclear, explain exactly "
+    "where they went wrong, and give a follow-up or smaller step when they "
+    "are close. For a classwork set use lesson_start_classwork, present one "
+    "question at a time with wait_for_student(wait_kind='classwork'), hear "
+    "the spoken submission, record it with lesson_submit_classwork, give "
+    "feedback, then lesson_advance_classwork. Silence never completes "
+    "classwork — only evaluated submissions advance it. Difficulty rises "
+    "gradually as the student succeeds; when they struggle, simplify, use a "
+    "new simpler example, and revisit (lesson_revisit_concept) instead of "
+    "repeating yourself. "
     "Call the board tool FIRST, then speak. NEVER say you are going to write on "
     "the board without actually calling the tool in the SAME response: "
     "do NOT say 'let me write on the board', 'I will add this', or 'let me note "

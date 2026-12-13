@@ -433,6 +433,19 @@ def build_pedagogy_section(
             "explanation or example (use lesson_revisit_concept if going back more "
             "than one concept) before moving on."
         )
+    classwork = teaching_state.get("classwork") if isinstance(teaching_state, dict) else None
+    if isinstance(classwork, dict) and classwork.get("status") == "active":
+        items = classwork.get("items") or []
+        total = len(items)
+        idx = int(classwork.get("current_index") or 0)
+        current = items[idx] if 0 <= idx < total else {}
+        lines.append(
+            f"- Classwork in progress ({idx + 1}/{total}): {current.get('prompt') or ''} "
+            "Present ONE question at a time, wait with "
+            "wait_for_student(wait_kind='classwork'), record spoken submissions "
+            "with lesson_submit_classwork, feedback on reasoning, then "
+            "lesson_advance_classwork. Silence never completes classwork."
+        )
     return "\n".join(lines)
 
 

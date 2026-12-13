@@ -43,12 +43,15 @@ from app.graph.checkpointing import (
 )
 from app.graph.graph import (
     ACTION_ADVANCE,
+    ACTION_ADVANCE_CLASSWORK,
     ACTION_ANSWER,
     ACTION_ASK_QUESTION,
     ACTION_FINISH,
     ACTION_LOAD,
     ACTION_REVISIT,
     ACTION_START,
+    ACTION_START_CLASSWORK,
+    ACTION_SUBMIT_CLASSWORK,
     ACTION_UPDATE_PROGRESS,
     build_lesson_graph,
     graph_config,
@@ -76,6 +79,9 @@ LESSON_TOOL_ACTIONS: dict[str, str] = {
     "lesson_check_answer": ACTION_ANSWER,
     "lesson_revisit_concept": ACTION_REVISIT,
     "lesson_finish": ACTION_FINISH,
+    "lesson_start_classwork": ACTION_START_CLASSWORK,
+    "lesson_submit_classwork": ACTION_SUBMIT_CLASSWORK,
+    "lesson_advance_classwork": ACTION_ADVANCE_CLASSWORK,
 }
 
 
@@ -310,7 +316,8 @@ async def record_answer(
     lesson_id: str,
     *,
     student_answer: str,
-    correct: bool,
+    correct: bool | None = None,
+    verdict: str | None = None,
     question_id: str | None = None,
     concept: str | None = None,
     feedback: str | None = None,
@@ -324,7 +331,8 @@ async def record_answer(
         ACTION_ANSWER,
         {
             "student_answer": student_answer,
-            "correct": bool(correct),
+            "correct": correct,
+            "verdict": verdict,
             "question_id": question_id,
             "concept": concept,
             "feedback": feedback,
@@ -332,6 +340,60 @@ async def record_answer(
             "expected_answer": expected_answer,
         },
     )
+    return _state_payload(state)
+
+
+async def start_classwork(
+    db: Any,
+    lesson_id: str,
+    *,
+    title: str,
+    instructions: str | None = None,
+    questions: list[dict[str, Any]],
+    concept: str | None = None,
+) -> dict[str, Any]:
+    """Create a tracked classwork set (one item presented at a time)."""
+    state = await _run_action_and_commit(
+        db,
+        lesson_id,
+        ACTION_START_CLASSWORK,
+        {
+            "title": title,
+            "instructions": instructions,
+            "questions": questions,
+            "concept": concept,
+        },
+    )
+    return _state_payload(state)
+
+
+async def submit_classwork_answer(
+    db: Any,
+    lesson_id: str,
+    *,
+    student_answer: str,
+    verdict: str | None = None,
+    correct: bool | None = None,
+    feedback: str | None = None,
+) -> dict[str, Any]:
+    """Record+evaluate the current classwork item's submitted answer."""
+    state = await _run_action_and_commit(
+        db,
+        lesson_id,
+        ACTION_SUBMIT_CLASSWORK,
+        {
+            "student_answer": student_answer,
+            "verdict": verdict,
+            "correct": correct,
+            "feedback": feedback,
+        },
+    )
+    return _state_payload(state)
+
+
+async def advance_classwork(db: Any, lesson_id: str) -> dict[str, Any]:
+    """Move to the next classwork item (blocked until current is evaluated)."""
+    state = await _run_action_and_commit(db, lesson_id, ACTION_ADVANCE_CLASSWORK, {})
     return _state_payload(state)
 
 
@@ -486,11 +548,32 @@ async def run_lesson_tool(
             db,
             lesson_id,
             student_answer=args.get("student_answer") or "",
-            correct=bool(args.get("correct")),
+            correct=args.get("correct") if isinstance(args.get("correct"), bool) else None,
+            verdict=args.get("verdict"),
             question_id=args.get("question_id"),
             concept=args.get("concept"),
             feedback=args.get("feedback"),
         )
+    elif tool_name == "lesson_start_classwork":
+        state = await start_classwork(
+            db,
+            lesson_id,
+            title=args.get("title") or "Classwork",
+            instructions=args.get("instructions"),
+            questions=list(args.get("questions") or []),
+            concept=args.get("concept"),
+        )
+    elif tool_name == "lesson_submit_classwork":
+        state = await submit_classwork_answer(
+            db,
+            lesson_id,
+            student_answer=args.get("student_answer") or "",
+            verdict=args.get("verdict"),
+            correct=args.get("correct") if isinstance(args.get("correct"), bool) else None,
+            feedback=args.get("feedback"),
+        )
+    elif tool_name == "lesson_advance_classwork":
+        state = await advance_classwork(db, lesson_id)
     elif tool_name == "lesson_revisit_concept":
         state = await revisit_concept(
             db,

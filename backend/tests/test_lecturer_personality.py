@@ -431,10 +431,13 @@ def test_tool_surface_unchanged() -> None:
         "lesson_check_answer",
         "lesson_revisit_concept",
         "lesson_finish",
+        "lesson_start_classwork",
+        "lesson_submit_classwork",
+        "lesson_advance_classwork",
     }
     # Public realtime surface: write_on_board (text only, no diagrams)
-    # + wait_for_student + 6 lesson tools.
-    assert len(names) == 8
+    # + wait_for_student + 9 lesson tools.
+    assert len(names) == 11
     # OpenAI-style closed schemas.
     for schema in public_openai_tool_schemas():
         assert schema["type"] == "function"

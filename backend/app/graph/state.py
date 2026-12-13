@@ -120,9 +120,42 @@ class AssessmentResult(TypedDict, total=False):
     expected_answer: str | None
     student_answer: str
     correct: bool
+    verdict: str  # correct | partially_correct | incorrect (final verdicts only)
     feedback: str | None
     mastery_delta: int
     at: str
+
+
+class ClassworkItem(TypedDict, total=False):
+    """One tracked classwork question (voice-submitted in realtime lessons)."""
+
+    id: str
+    prompt: str
+    kind: str  # calculation | multiple_choice | short_answer | working_steps | explanation
+    expected_answer: str | None
+    question_id: str | None  # LessonAssessment row id
+    status: str  # pending | in_progress | evaluated
+    student_answer: str | None
+    verdict: str | None  # correct | partially_correct | incorrect
+    correct: bool | None
+    feedback: str | None
+
+
+class ClassworkSet(TypedDict, total=False):
+    """Active classwork assignment kept in checkpoint state.
+
+    Survives reconnects (checkpoint-authoritative). Completion requires an
+    explicit advance past the last evaluated item — silence alone never
+    completes classwork.
+    """
+
+    id: str
+    title: str
+    instructions: str
+    concept: str | None
+    items: list[ClassworkItem]
+    current_index: int
+    status: str  # active | completed
 
 
 class StudentMemory(TypedDict, total=False):
@@ -154,6 +187,8 @@ class LessonState(TypedDict, total=False):
     pending_concepts: list[str]
     understanding_score: float
     assessment_results: list[AssessmentResult]
+    weak_areas: list[str]
+    classwork: ClassworkSet | None
     student_memory: StudentMemory
     board_revision: int
     board_snapshot_ref: str | None
@@ -214,6 +249,8 @@ def new_lesson_state(
         pending_concepts=[],
         understanding_score=0.0,
         assessment_results=[],
+        weak_areas=[],
+        classwork=None,
         student_memory=StudentMemory(),
         board_revision=0,
         board_snapshot_ref=None,
@@ -258,6 +295,51 @@ def normalize_conversation_mode(value: Any) -> str:
     """Coerce a persisted conversation_mode to a known value (never trust input)."""
     mode = str(value or "").strip().lower()
     return mode if mode in CONVERSATION_MODES else DEFAULT_CONVERSATION_MODE
+
+
+def _normalize_classwork(raw: Any) -> ClassworkSet | None:
+    data = _as_dict(raw)
+    if not data:
+        return None
+    items: list[ClassworkItem] = []
+    for index, item in enumerate(_as_list(data.get("items"))[:20]):
+        if not isinstance(item, dict):
+            continue
+        status = str(item.get("status") or "pending")
+        if status not in {"pending", "in_progress", "evaluated"}:
+            status = "pending"
+        items.append(
+            ClassworkItem(
+                id=str(item.get("id") or f"cw{index + 1}"),
+                prompt=str(item.get("prompt") or "")[:1000],
+                kind=str(item.get("kind") or "short_answer")[:40],
+                expected_answer=(str(item["expected_answer"])[:1000] if item.get("expected_answer") else None),
+                question_id=(str(item["question_id"]) if item.get("question_id") else None),
+                status=status,
+                student_answer=(str(item["student_answer"])[:2000] if item.get("student_answer") else None),
+                verdict=(str(item["verdict"]) if item.get("verdict") else None),
+                correct=(bool(item["correct"]) if isinstance(item.get("correct"), bool) else None),
+                feedback=(str(item["feedback"])[:1000] if item.get("feedback") else None),
+            )
+        )
+    if not items:
+        return None
+    status = str(data.get("status") or "active")
+    if status not in {"active", "completed"}:
+        status = "active"
+    try:
+        current_index = max(0, min(int(data.get("current_index") or 0), len(items) - 1))
+    except (TypeError, ValueError):
+        current_index = 0
+    return ClassworkSet(
+        id=str(data.get("id") or "classwork"),
+        title=str(data.get("title") or "Classwork")[:240],
+        instructions=str(data.get("instructions") or "")[:1000],
+        concept=(str(data["concept"])[:240] if data.get("concept") else None),
+        items=items,
+        current_index=current_index,
+        status=status,
+    )
 
 
 def normalize_state(raw: Any) -> LessonState:
@@ -319,6 +401,8 @@ def normalize_state(raw: Any) -> LessonState:
         pending_concepts=pending,
         understanding_score=clamp(data.get("understanding_score") or 0.0),
         assessment_results=assessment_results,
+        weak_areas=list(dict.fromkeys(_known_strings(data.get("weak_areas"))))[:20],
+        classwork=_normalize_classwork(data.get("classwork")),
         student_memory=StudentMemory(**_as_dict(data.get("student_memory"))),
         board_revision=board_revision,
         board_snapshot_ref=str(snapshot_ref) if snapshot_ref else None,
@@ -462,6 +546,8 @@ def teaching_state(state: LessonState) -> dict[str, Any]:
         "progress": compute_progress(state),
         "understanding_score": round(clamp(state.get("understanding_score") or 0.0), 4),
         "assessment_results": list(state.get("assessment_results") or []),
+        "weak_areas": list(state.get("weak_areas") or []),
+        "classwork": state.get("classwork"),
         "recommended_action": state.get("recommended_action")
         or derive_recommended_action(state),
         "is_finished": state.get("status") == LessonStatus.COMPLETED

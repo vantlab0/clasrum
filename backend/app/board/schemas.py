@@ -1231,7 +1231,21 @@ class LessonCheckAnswerArgs(StrictModel):
     student_answer: Annotated[str, Field(min_length=1, max_length=MAX_TEXT)] = Field(
         description="What the student answered."
     )
-    correct: bool = Field(description="Whether the answer is correct.")
+    verdict: Literal[
+        "correct", "partially_correct", "incorrect", "incomplete", "unclear"
+    ] | None = Field(
+        default=None,
+        description=(
+            "Your evaluation of the reasoning: correct | partially_correct "
+            "(right method, minor slip) | incorrect | incomplete (student is "
+            "still solving — do NOT treat as a final wrong answer) | unclear "
+            "(could not be understood — clarify instead of penalizing)."
+        ),
+    )
+    correct: bool | None = Field(
+        default=None,
+        description="Legacy boolean (used only when verdict is omitted).",
+    )
     question_id: Annotated[str, Field(min_length=1, max_length=MAX_ID)] | None = Field(
         default=None, description="Id returned by lesson_ask_question when known."
     )
@@ -1250,6 +1264,75 @@ class WaitForStudentArgs(StrictModel):
         default="I need the student's answer before continuing.",
         description="Why the lesson must pause here.",
     )
+    wait_kind: Literal["answer", "classwork", "thinking", "clarification"] = Field(
+        default="answer",
+        description=(
+            "answer = one direct question; classwork = student is working "
+            "through a set task (long wait, never auto-completed by silence); "
+            "thinking = give thinking time before they speak; clarification = "
+            "they may ask you to repeat/explain differently."
+        ),
+    )
+    timeout_seconds: Annotated[int, Field(ge=5, le=600)] | None = Field(
+        default=None,
+        description="Optional explicit wait timeout override in seconds.",
+    )
+
+
+class ClassworkQuestionArgs(StrictModel):
+    """One classwork question (voice-submitted in realtime lessons)."""
+
+    prompt: Annotated[str, Field(min_length=1, max_length=1000)] = Field(
+        description="The question/task to present (also write it on the board)."
+    )
+    kind: Literal[
+        "calculation", "multiple_choice", "short_answer", "working_steps", "explanation"
+    ] = Field(default="short_answer")
+    expected_answer: Annotated[str, Field(min_length=1, max_length=1000)] | None = Field(
+        default=None,
+        description="Model answer for backend verification (numbers verified server-side).",
+    )
+
+
+class LessonStartClassworkArgs(StrictModel):
+    """``lesson_start_classwork`` — begin a tracked classwork set."""
+
+    title: Annotated[str, Field(min_length=1, max_length=240)] = Field(
+        description="Short classwork title."
+    )
+    instructions: Annotated[str, Field(min_length=1, max_length=1000)] | None = Field(
+        default=None, description="What the student should do and how to submit (by voice)."
+    )
+    questions: list[ClassworkQuestionArgs] = Field(
+        min_length=1,
+        max_length=12,
+        description="Questions in order; presented one at a time.",
+    )
+    concept: Annotated[str, Field(min_length=1, max_length=240)] | None = Field(
+        default=None, description="Concept id or title this classwork practises."
+    )
+
+
+class LessonSubmitClassworkArgs(StrictModel):
+    """``lesson_submit_classwork`` — record+evaluate the current item answer."""
+
+    student_answer: Annotated[str, Field(min_length=1, max_length=MAX_TEXT)] = Field(
+        description="Exactly what the student answered/submitted (voice transcript)."
+    )
+    verdict: Literal[
+        "correct", "partially_correct", "incorrect", "incomplete", "unclear"
+    ] | None = Field(
+        default=None,
+        description="Your evaluation (backend verifies numeric answers independently).",
+    )
+    correct: bool | None = Field(default=None, description="Legacy boolean when verdict omitted.")
+    feedback: Annotated[str, Field(min_length=1, max_length=1000)] | None = Field(
+        default=None, description="Specific feedback on their reasoning."
+    )
+
+
+class LessonAdvanceClassworkArgs(StrictModel):
+    """``lesson_advance_classwork`` — move to the next classwork item (or finish)."""
 
 
 class LessonRevisitConceptArgs(StrictModel):
@@ -1570,6 +1653,32 @@ _LESSON_SPECS: tuple[tuple[str, type[BaseModel], str], ...] = (
         "Go back to an earlier concept and re-teach it with a different approach. "
         "Explain it differently - a simpler analogy, a concrete example, a smaller "
         "step - rather than repeating the same words louder.",
+    ),
+    (
+        "lesson_start_classwork",
+        LessonStartClassworkArgs,
+        "Start a tracked classwork set (multiple questions presented one at a "
+        "time). Explain instructions, write the first question on the board, "
+        "then call wait_for_student(wait_kind='classwork') and truly wait for "
+        "the student's spoken submission. Never mark classwork complete just "
+        "because the student went silent.",
+    ),
+    (
+        "lesson_submit_classwork",
+        LessonSubmitClassworkArgs,
+        "Record and evaluate the student's spoken answer for the CURRENT "
+        "classwork question. Numeric answers are verified independently by "
+        "the backend. Use verdict=incomplete while the student is still "
+        "solving (not a final answer). Then give spoken feedback on their "
+        "reasoning and call lesson_advance_classwork.",
+    ),
+    (
+        "lesson_advance_classwork",
+        LessonAdvanceClassworkArgs,
+        "Move to the next classwork question (or finish the set when all are "
+        "evaluated). Blocked until the current question has been evaluated "
+        "via lesson_submit_classwork. After advancing, present the next "
+        "question on the board and wait again with wait_kind='classwork'.",
     ),
     (
         "lesson_finish",
