@@ -121,7 +121,10 @@ MAX_AUTO_CONTINUES_PER_TURN = 8
 # bounds the *recovery* paths (empty-response and idle watchdog resumes) so
 # a silent/empty model cannot spin forever re-billing history.
 MAX_PLAIN_AUTO_CONTINUES_PER_TURN = 10_000
-AUTO_CONTINUE_COOLDOWN_SECONDS = 3.5
+# Near-zero: chained teaching responses should feel like one continuous
+# explanation (generation latency is the only gap). The deferred-retry path
+# still guards cooldown bursts/duplicates.
+AUTO_CONTINUE_COOLDOWN_SECONDS = 0.3
 # Qwen server-side context rollover: at a safe response boundary (no active
 # response/tool/wait/pending student turn), replace the Qwen session with a
 # fresh one seeded only from the compact checkpoint projection. This is the
@@ -152,6 +155,10 @@ AUTO_CONTINUE_INSTRUCTION = (
 # so only response.done (plus its authoritative output manifest) can prove that
 # speech is safe to play.
 AUDIO_TOOL_GRACE_SECONDS = 0.15
+# Live-streaming threshold for long continuous speech: once this many
+# seconds of audio are buffered with no outstanding tool/flow-control calls,
+# deltas are forwarded live instead of held until response.done.
+EARLY_STREAM_AFTER_SECONDS = 6.0
 # Qwen does not expose audio replay. Bound sequence bookkeeping so a malformed
 # numbering scheme cannot grow memory or delay a gap decision indefinitely.
 AUDIO_GAP_MAX_SEQUENCES = 256
@@ -418,6 +425,15 @@ class ResponseGate:
     # while _send_lock keeps the flush pump and streamed deltas from
     # overtaking each other on the client socket.
     streaming: bool = False
+    # Early live streaming for long continuous speech: once enough audio is
+    # buffered with no unsettled/flow-control calls outstanding, deltas are
+    # forwarded live instead of waiting for response.done (which for a
+    # multi-minute explanation would mean minutes of silence first). The
+    # manifest/release path at done is unchanged (`released` stays False
+    # until the manifest gate opens; early audio already played cannot be
+    # recalled if a later tool in the same response fails — the client
+    # truncates on audio.truncated exactly as for released audio).
+    early_released: bool = False
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     def has_pending_calls(self) -> bool:
@@ -6614,6 +6630,32 @@ class LessonRealtimeHub:
             socket, response_id=gate.response_id, reason="audio_sequence_missing"
         )
 
+    def _should_stream_early(self, gate: ResponseGate) -> bool:
+        """True when a long response's buffered audio should start playing live.
+
+        Only when the manifest has not arrived yet (the normal gate handles
+        that), no confirmed audio gap is pending, no tool call is unsettled,
+        and no flow-control call (wait/finish) is in flight — those keep the
+        strict hold-until-done semantics. Buffer size is estimated from the
+        base64 payload lengths (~3 bytes per 4 chars, 2 bytes per sample).
+        """
+        if gate.discarded or gate.finalized or gate.manifest_received:
+            return False
+        if gate.audio_gap_confirmed or gate.has_pending_calls():
+            return False
+        if any(
+            call.name in {"wait_for_student", "lesson_finish"}
+            for call in gate.calls.values()
+        ):
+            return False
+        rate = max(1, int(get_settings().qwen_output_sample_rate or 24000))
+        threshold_samples = EARLY_STREAM_AFTER_SECONDS * rate
+        buffered_samples = sum(
+            (len(str(payload.get("data") or "")) * 3) // 8
+            for _, _, payload in gate.buffer
+        )
+        return buffered_samples >= threshold_samples
+
     async def _handle_audio_delta(
         self,
         socket: LessonSocket,
@@ -6717,7 +6759,22 @@ class LessonRealtimeHub:
                 lesson_id, response_id, raw_sequence,
             )
             return
+        if gate.early_released:
+            # Long-form live streaming already open: drain behind the pump
+            # exactly like post-release streaming above.
+            gate.buffer.append((order_sequence, len(gate.buffer), payload))
+            if not gate.streaming:
+                await self._drain_gate_buffer(socket, gate)
+            return
         gate.buffer.append((order_sequence, len(gate.buffer), payload))
+        if self._should_stream_early(gate):
+            gate.early_released = True
+            logger.warning(
+                "audio gate early live streaming lesson=%s response_id=%s buffered_deltas=%s calls=%s",
+                lesson_id, response_id, len(gate.buffer), sorted(gate.calls.keys()),
+            )
+            await self._drain_gate_buffer(socket, gate)
+            return
         self._schedule_audio_grace(socket, gate)
 
     @staticmethod

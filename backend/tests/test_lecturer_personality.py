@@ -87,7 +87,7 @@ def test_lecturer_uses_conversational_language(instructions: str) -> None:
     text = instructions.lower()
     # Naturally conversational, spoken style.
     assert "conversational" in text
-    assert "natural" in text
+    assert "long continuous" in text
     assert "spoken" in text or "speech" in text
     # Contractions are explicitly requested (examples trimmed for token budget).
     assert "contraction" in text
@@ -104,8 +104,8 @@ def test_lecturer_not_reading_textbook(instructions: str) -> None:
     text = instructions.lower()
     # Compact instructions carry no textbook-reading material at all; teaching
     # is bounded by complete portions in natural turns (no essay dumps).
-    assert "complete portions" in text
-    assert "natural turns" in text
+    assert "several minutes" in text
+    assert "long continuous" in text
 
 
 # ---------------------------------------------------------------------------
@@ -289,7 +289,7 @@ def test_interruption_preserves_conversation_mechanics() -> None:
     assert "microphone" in hub
     assert "wait_for_student" in hub
     # Natural-turn and board-tool-first mechanics are still described.
-    assert "natural turns" in hub
+    assert "long continuous" in hub or "natural turns" in hub
     assert "batch writes" in hub
     prompts = _prompts_instructions().lower()
     assert "barge-in" in prompts
@@ -353,12 +353,12 @@ def test_hub_retains_existing_tool_calling_instructions() -> None:
     assert "never moan" in lowered or "never speak with a moaning" in lowered
     # wait_for_student rules (strict duty when asking the student).
     assert "wait_for_student" in text
-    assert "must call wait_for_student" in lowered
+    assert "call wait_for_student" in lowered
     assert "genuinely need" in lowered or "actual answer" in lowered or "genuinely want to hear" in lowered
     assert "rhetorical" in lowered
     assert "microphone" in lowered
     # Natural turns (auto-continue monologue removed).
-    assert "natural turns" in lowered
+    assert "long continuous" in lowered
     assert "batch writes" in lowered
     # lesson tools (unchanged).
     assert "lesson_finish" in text
@@ -387,11 +387,11 @@ def test_prompts_retains_existing_tool_calling_instructions() -> None:
     assert "never claim you wrote" in lowered
     # No LaTeX in plain board text.
     assert "latex" in lowered
-    # Sequencing / pacing retained via complete-portions / natural-turns rules.
-    assert "natural turns" in lowered
+    # Sequencing / pacing retained via long continuous stretches.
+    assert "long continuous" in lowered
     # Teaching toolkit (intuition first) lives in build_pedagogy_section, not
     # repeated into the compact classroom instructions.
-    assert "natural turns" in lowered
+    assert "long continuous" in lowered
 
 
 def test_tool_surface_unchanged() -> None:

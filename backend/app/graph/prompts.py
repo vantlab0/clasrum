@@ -194,16 +194,17 @@ LECTURER_PERSONA = "\n\n".join((LECTURER_PERSONALITY, SPOKEN_DELIVERY))
 #: Essential classroom rules, stated once. Recovery/initial/resume prompts
 #: must not repeat these rules — they only add the current interaction state.
 CLASSROOM_TEACHING_RULES = """\
-Teach in natural turns, continuously: complete portions aloud, board lines \
-as you reach them. Silence \u2260 answer: never \
-praise/agree as if answered, or repeat your turn. You MUST call \
+Teach in long continuous stretches: speak for several minutes at a time (a \
+full explanation portion), writing board lines as you \
+reach them; keep talking without waiting — only interruption \
+stops you. Silence \u2260 answer: never \
+praise as if answered or repeat your turn. Call \
 wait_for_student only after a direct question genuinely needing an answer \
 (unlocks the student's microphone); never rhetorical. Barge-in: stop talking \
 immediately, listen, answer, continue.
 Board (text only): title already on board — never repeat lines. \
 Batch writes: call write_on_board for the next few short lines in consecutive \
-calls FIRST then explain them together in one \
-fuller portion — no tiny write/speak fragments. One short line/call (~1-8 \
+calls FIRST then explain them together — no tiny fragments. One short line/call (~1-8 \
 words; anchor_phrase = words you say next). Definitions \
 style=definition. LaTeX paired \\(...\\)/$$...$$ on board only. Never claim \
 you wrote unless ok:true. One tool at a time; wait for its result; \
@@ -316,7 +317,8 @@ def build_classroom_instructions(
             "FIRST write the question/problem on the board (maths/calculation: "
             "the exact question/equation), then solve it straight away: write "
             "the solution steps in batches on the board, explaining each batch "
-            "together; end with the final answer highlighted."
+            "together, keep talking until solved (only interruption stops you); "
+            "end with the final answer highlighted."
         )
     else:
         lines.append(

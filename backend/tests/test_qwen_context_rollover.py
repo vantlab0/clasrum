@@ -9,8 +9,10 @@ import pytest
 import app.realtime.hub as hub_module
 from app.graph.state import compact_tool_result
 from app.realtime.hub import (
+    MSG_AUDIO_DELTA,
     LessonRealtimeHub,
     LessonSocket,
+    ToolCallState,
     _usage_details_from_response_done,
 )
 
@@ -281,3 +283,85 @@ async def test_rollover_abort_flushes_buffered_audio_back_to_old_session(monkeyp
     assert old.audio_frames == ["CC"]
     assert socket.pending_audio_frames == []
     assert socket.qwen_rollover_in_progress is False
+
+
+def _audio_deltas_sent(socket) -> list[dict]:
+    return [m for m in socket.websocket.sent if m.get("type") == MSG_AUDIO_DELTA]
+
+
+@pytest.mark.asyncio
+async def test_long_response_streams_early_after_buffer_threshold() -> None:
+    """Continuous long speech must start playing live, not wait for done."""
+    import base64 as _b64
+
+    hub = LessonRealtimeHub()
+    socket = _socket(FakeQwen())
+    gate = hub._response_gate(socket, "r1")
+    assert gate is not None
+    delta = _b64.b64encode(b"\x01\x00" * 4800).decode()  # 4800 samples
+    for seq in range(21):
+        await hub._handle_audio_delta(
+            socket, "lesson-1",
+            {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
+            "r1",
+        )
+    assert _audio_deltas_sent(socket) == []  # below threshold: still gated
+    assert gate.early_released is False
+    for seq in range(21, 35):
+        await hub._handle_audio_delta(
+            socket, "lesson-1",
+            {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
+            "r1",
+        )
+    assert gate.early_released is True
+    assert len(_audio_deltas_sent(socket)) >= 30  # playing live, no done event yet
+
+
+@pytest.mark.asyncio
+async def test_early_stream_blocked_by_pending_tool_call() -> None:
+    import base64 as _b64
+
+    hub = LessonRealtimeHub()
+    socket = _socket(FakeQwen())
+    gate = hub._response_gate(socket, "r1")
+    assert gate is not None
+    call = ToolCallState(call_id="c1", name="write_on_board")
+    gate.calls["c1"] = call  # submitted, not settled
+    delta = _b64.b64encode(b"\x01\x00" * 4800).decode()
+    for seq in range(35):
+        await hub._handle_audio_delta(
+            socket, "lesson-1",
+            {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
+            "r1",
+        )
+    assert gate.early_released is False
+    assert _audio_deltas_sent(socket) == []
+    call.settled = True
+    call.ok = True
+    await hub._handle_audio_delta(
+        socket, "lesson-1",
+        {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": 35},
+        "r1",
+    )
+    assert gate.early_released is True
+    assert len(_audio_deltas_sent(socket)) >= 30
+
+
+@pytest.mark.asyncio
+async def test_early_stream_blocked_by_wait_for_student() -> None:
+    import base64 as _b64
+
+    hub = LessonRealtimeHub()
+    socket = _socket(FakeQwen())
+    gate = hub._response_gate(socket, "r1")
+    assert gate is not None
+    gate.calls["c1"] = ToolCallState(call_id="c1", name="wait_for_student", settled=True, ok=True)
+    delta = _b64.b64encode(b"\x01\x00" * 4800).decode()
+    for seq in range(35):
+        await hub._handle_audio_delta(
+            socket, "lesson-1",
+            {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
+            "r1",
+        )
+    assert gate.early_released is False
+    assert _audio_deltas_sent(socket) == []

@@ -589,8 +589,8 @@ def test_instructions_advertise_natural_teaching_turns() -> None:
     instructions = _teacher_instructions(
         {"topic": "Fractions", "subject": "Math", "learning_level": "beginner", "plan": {}}
     )
-    assert "natural turns" in instructions
-    assert "Call the board tool FIRST" in instructions
+    assert "long continuous" in instructions
+    assert "Batch writes" in instructions and "FIRST" in instructions
     assert "wait_for_student" in instructions
     assert "unlocks the student's microphone" in instructions
 
