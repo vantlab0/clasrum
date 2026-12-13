@@ -32,9 +32,9 @@ async def test_describe_images_endpoint_returns_text_equivalent(monkeypatch, cli
 
     async def fake_describe(images, settings):
         assert images == [_TINY_JPEG]
-        return "Problem: solve $x^2 = 4$"
+        return "Solving quadratics", "Problem: solve $x^2 = 4$"
 
-    monkeypatch.setattr(ai_module, "describe_images", fake_describe)
+    monkeypatch.setattr(ai_module, "describe_images_detailed", fake_describe)
     response = await client.post(
         "/api/v1/ai/describe-images",
         json={"images": [_TINY_JPEG]},
@@ -42,15 +42,16 @@ async def test_describe_images_endpoint_returns_text_equivalent(monkeypatch, cli
     )
     assert response.status_code == 200, response.text
     assert response.json()["description"] == "Problem: solve $x^2 = 4$"
+    assert response.json()["title"] == "Solving quadratics"
 
 
 async def test_describe_images_endpoint_503_when_unavailable(monkeypatch, client, seeded_student, auth_headers):
     import app.api.ai as ai_module
 
     async def fake_describe(images, settings):
-        return None
+        return None, None
 
-    monkeypatch.setattr(ai_module, "describe_images", fake_describe)
+    monkeypatch.setattr(ai_module, "describe_images_detailed", fake_describe)
     response = await client.post(
         "/api/v1/ai/describe-images",
         json={"images": [_TINY_JPEG]},
@@ -100,6 +101,33 @@ async def test_describe_images_service_sends_image_url_parts(monkeypatch):
     parts = messages[1]["content"]
     assert parts[0]["type"] == "text"
     assert parts[1] == {"type": "image_url", "image_url": {"url": _TINY_JPEG}}
+
+
+def test_image_data_url_canonicalization_accepts_jpg_png_variants():
+    """jpeg/jpg/png (and picker naming variants, URL-safe base64) all pass
+    validation and are rewritten with the canonical mime type."""
+    from app.contracts.dtos import _validate_image_data_urls
+
+    out = _validate_image_data_urls([
+        "data:image/jpg;base64,/9j/4AAQ",
+        "data:image/x-png;base64,iVBORw0KGgo=",
+        "data:image/PNG;base64,iVBORw0KGgo",
+    ])
+    assert out == [
+        "data:image/jpeg;base64,/9j/4AAQ",
+        "data:image/png;base64,iVBORw0KGgo=",
+        "data:image/png;base64,iVBORw0KGgo",
+    ]
+
+    from app.learning_context.service import _normalize_image_for_model, _split_image_title
+
+    # Undecodable bytes pass through unchanged instead of failing the upload.
+    assert _normalize_image_for_model(_TINY_JPEG) == _TINY_JPEG
+    title, description = _split_image_title("TITLE: Algebra basics\n\nProblem: solve $x=1$")
+    assert title == "Algebra basics"
+    assert description == "Problem: solve $x=1$"
+    title, description = _split_image_title("Problem: no title line here")
+    assert title is None and description == "Problem: no title line here"
 
 
 async def test_create_lesson_describes_images_and_drops_raw(monkeypatch, client, seeded_student, auth_headers):

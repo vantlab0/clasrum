@@ -121,6 +121,35 @@ void main() {
     service.close();
   });
 
+  test('describeImagesDetailed returns the generated title alongside text',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'auth.token': 'test-token',
+    });
+    final storage = AppStorage(await SharedPreferences.getInstance());
+    final client = MockClient((_) async {
+      return http.Response(
+        jsonEncode(<String, dynamic>{
+          'description': r'Problem: solve $x^2 = 4$',
+          'title': 'Solving quadratics',
+        }),
+        200,
+        headers: <String, String>{'content-type': 'application/json'},
+      );
+    });
+    final service = LearningContextService(
+      config: config,
+      storage: storage,
+      httpClient: client,
+    );
+    final result = await service.describeImagesDetailed(
+      <String>['data:image/png;base64,iVBORw0KGgo='],
+    );
+    expect(result.title, 'Solving quadratics');
+    expect(result.description, r'Problem: solve $x^2 = 4$');
+    service.close();
+  });
+
   test('learning context service surfaces API failures as friendly errors',
       () async {
     SharedPreferences.setMockInitialValues(<String, Object>{

@@ -72,6 +72,14 @@ class LearningContextService {
   /// not sent to the realtime model. Throws ApiException when unavailable
   /// so callers can fall back to raw image attachment.
   Future<String> describeImages(List<String> images) async {
+    final result = await describeImagesDetailed(images);
+    return result.description;
+  }
+
+  /// Like [describeImages] but also returns the short lesson title the
+  /// backend generated from the image(s) (null when unavailable).
+  Future<({String description, String? title})> describeImagesDetailed(
+      List<String> images) async {
     final response = await _http.post(
       config.apiUri('/ai/describe-images'),
       headers: _headers,
@@ -97,7 +105,10 @@ class LearningContextService {
         message: 'The classroom did not return an image description.',
       );
     }
-    return description.trim();
+    final rawTitle = body['title'];
+    final title =
+        (rawTitle is String && rawTitle.trim().isNotEmpty) ? rawTitle.trim() : null;
+    return (description: description.trim(), title: title);
   }
 
   void close() => _http.close();

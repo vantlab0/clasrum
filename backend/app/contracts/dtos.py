@@ -17,13 +17,35 @@ from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_valida
 #: dependency of this project so we validate locally.
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 _IMAGE_DATA_URL_RE = re.compile(
-    r"^data:image/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=\s]+)$", re.IGNORECASE
+    r"^data:image/([a-z0-9.+-]+);base64,([A-Za-z0-9+/=_-]+)$", re.IGNORECASE
 )
-_MAX_IMAGE_DATA_URL_CHARS = 8 * 1024 * 1024
+_MAX_IMAGE_DATA_URL_CHARS = 16 * 1024 * 1024
+
+#: Accepted upload types -> canonical mime sent onward. Browsers/pickers
+#: variously report jpg/jpeg/x-jpeg and png/x-png for the same bytes;
+#: canonicalizing here stops a valid JPEG/PNG upload being rejected (or
+#: mislabelled data URLs reaching the vision model) over naming variants.
+_IMAGE_MIME_CANONICAL: dict[str, str] = {
+    "jpeg": "jpeg",
+    "jpg": "jpeg",
+    "x-jpeg": "jpeg",
+    "png": "png",
+    "x-png": "png",
+    "webp": "webp",
+    "gif": "gif",
+    "bmp": "bmp",
+    "x-bmp": "bmp",
+    "avif": "avif",
+}
 
 
 def _validate_image_data_urls(value: list[str] | None) -> list[str] | None:
-    """Bound optional images before they reach a paid model endpoint."""
+    """Bound optional images before they reach a paid model endpoint.
+
+    Accepts any common raster type (jpeg/jpg/png/webp/gif/bmp/avif and
+    picker naming variants), standard or URL-safe base64, and rewrites each
+    data URL with its canonical mime type.
+    """
     if value is None:
         return None
     cleaned: list[str] = []
@@ -33,9 +55,13 @@ def _validate_image_data_urls(value: list[str] | None) -> list[str] | None:
         match = _IMAGE_DATA_URL_RE.fullmatch(item.strip())
         if match is None:
             raise ValueError("images must be data:image/<type>;base64,... URLs")
-        if len(match.group(2)) > _MAX_IMAGE_DATA_URL_CHARS:
+        mime = _IMAGE_MIME_CANONICAL.get(match.group(1).lower())
+        if mime is None:
+            raise ValueError("unsupported image type")
+        data = re.sub(r"\s+", "", match.group(2)).replace("-", "+").replace("_", "/")
+        if len(data) > _MAX_IMAGE_DATA_URL_CHARS:
             raise ValueError("image is too large")
-        cleaned.append(item.strip())
+        cleaned.append(f"data:image/{mime};base64,{data}")
     return cleaned
 
 
@@ -268,6 +294,9 @@ class LearningContextRequest(WireModel):
 
 class LearningContextResponse(WireModel):
     description: str
+    #: Short lesson title generated from attached image(s) (describe-images
+    #: only); the client fills the Home title input with it when empty.
+    title: str | None = None
 
 
 class DescribeImagesRequest(WireModel):

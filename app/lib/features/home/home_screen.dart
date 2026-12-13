@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:http/http.dart' as http;
 import 'package:image_picker/image_picker.dart';
 
@@ -301,13 +302,22 @@ class _HomeScreenState extends State<HomeScreen> {
       storage: widget.storage,
     );
     try {
-      final description = await service.describeImages(urls);
+      final result = await service.describeImagesDetailed(urls);
+      final description = result.description;
       if (!mounted || description.isEmpty) return false;
       if (generation != _imageDescribeGeneration) return false;
       setState(() {
         _descriptionController.text = description;
         _imagesDescribed = true;
         _imageDescriptionText = description;
+        // Fill the title input with the vision-generated title when the
+        // student has not typed one themselves.
+        final title = result.title;
+        if (title != null &&
+            title.isNotEmpty &&
+            _topicController.text.trim().isEmpty) {
+          _topicController.text = title;
+        }
       });
       return true;
     } catch (_) {
@@ -439,14 +449,16 @@ class _HomeScreenState extends State<HomeScreen> {
       );
       if (file == null || !mounted) return;
       final bytes = await file.readAsBytes();
-      final mime = file.mimeType?.isNotEmpty == true
+      final declaredMime = file.mimeType?.isNotEmpty == true
           ? file.mimeType!
           : (file.path.toLowerCase().endsWith('.png')
               ? 'image/png'
               : 'image/jpeg');
+      final mime = _sniffImageMime(bytes, declaredMime);
       setState(() {
         if (_attachedImages.length >= 4) _attachedImages.removeAt(0);
-        _attachedImages.add(_AttachedImage(bytes: bytes, mime: mime));
+        _attachedImages.add(
+            _AttachedImage(bytes: bytes, mime: mime, name: file.name));
         // The image set changed: any previous image description is stale.
         _imagesDescribed = false;
         _imageDescriptionText = null;
@@ -468,18 +480,37 @@ class _HomeScreenState extends State<HomeScreen> {
         }
         if (mounted) setState(() => _describingImages = false);
       }
-      if (!described &&
-          mounted &&
-          _topicController.text.trim().length >= 2) {
-        final description =
-            await _generateDescription(_topicController.text.trim());
-        if (mounted && description.isNotEmpty) {
-          setState(() => _descriptionController.text = description);
+      if (!described && mounted) {
+        // Fill an empty title from the file name as a last resort. Never
+        // surface an error here: the image IS attached and usable; only
+        // the optional auto-description failed.
+        if (_topicController.text.trim().isEmpty) {
+          final fileTitle = _titleFromFileName(
+              _attachedImages.isEmpty ? null : _attachedImages.last.name);
+          if (fileTitle != null) {
+            setState(() => _topicController.text = fileTitle);
+          }
+        }
+        if (_topicController.text.trim().length >= 2) {
+          try {
+            final description =
+                await _generateDescription(_topicController.text.trim());
+            if (mounted && description.isNotEmpty) {
+              setState(() => _descriptionController.text = description);
+            }
+          } catch (_) {
+            // Optional brief generation failed; the attached image and any
+            // typed title/description remain valid on their own.
+          }
         }
       }
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = friendlyErrorMessage(e));
+      setState(() {
+        _error = e is PlatformException
+            ? 'Could not load that image. Please try a JPG, PNG or WebP photo.'
+            : friendlyErrorMessage(e);
+      });
     }
   }
 
@@ -1956,10 +1987,63 @@ class _ImageSourceOption extends StatelessWidget {
 
 /// In-memory attached image (works on mobile, desktop and web).
 class _AttachedImage {
-  const _AttachedImage({required this.bytes, required this.mime});
+  const _AttachedImage({required this.bytes, required this.mime, this.name});
 
   final Uint8List bytes;
   final String mime;
+
+  /// Original file name when the picker provides one (title fallback).
+  final String? name;
+}
+
+/// Image mime type sniffed from the file's magic bytes. Pickers/browsers
+/// variously report null, blob, or mismatched mime types for the same
+/// bytes (a PNG labelled image/jpeg breaks downstream validation and
+/// model calls), so the bytes themselves are the authority.
+String _sniffImageMime(Uint8List bytes, String fallback) {
+  bool startsWith(List<int> magic, [int offset = 0]) {
+    if (bytes.length < offset + magic.length) return false;
+    for (var i = 0; i < magic.length; i++) {
+      if (bytes[offset + i] != magic[i]) return false;
+    }
+    return true;
+  }
+
+  if (startsWith(const <int>[0xFF, 0xD8, 0xFF])) return 'image/jpeg';
+  if (startsWith(const <int>[0x89, 0x50, 0x4E, 0x47])) return 'image/png';
+  if (startsWith(const <int>[0x47, 0x49, 0x46, 0x38])) return 'image/gif';
+  if (startsWith(const <int>[0x52, 0x49, 0x46, 0x46]) &&
+      startsWith(const <int>[0x57, 0x45, 0x42, 0x50], 8)) {
+    return 'image/webp';
+  }
+  if (startsWith(const <int>[0x42, 0x4D])) return 'image/bmp';
+  return fallback;
+}
+
+/// Human-readable lesson title derived from an image file name, used only
+/// when the vision model could not title/describe the upload. Camera-style
+/// names (IMG_20260101, UUIDs) are rejected so the title never looks worse
+/// than leaving the field for the student to fill.
+String? _titleFromFileName(String? name) {
+  if (name == null) return null;
+  var base = name.trim();
+  final slash = base.lastIndexOf('/');
+  if (slash >= 0) base = base.substring(slash + 1);
+  final dot = base.lastIndexOf('.');
+  if (dot > 0) base = base.substring(0, dot);
+  base = base.replaceAll(RegExp(r'[-_]+'), ' ').trim();
+  base = base.replaceAll(RegExp(r'\s+'), ' ');
+  if (base.length < 3 || base.length > 60) return null;
+  if (!base.contains(RegExp(r'[A-Za-z]{3,}'))) return null;
+  if (RegExp(r'^(IMG|DSC|PXL|VID|Screenshot|Screenshot\s)', caseSensitive: false)
+      .hasMatch(base)) {
+    return null;
+  }
+  if (RegExp(r'^[0-9a-f]{8,}([-\s][0-9a-f]+)*$', caseSensitive: false)
+      .hasMatch(base.replaceAll(' ', '-'))) {
+    return null;
+  }
+  return base;
 }
 
 /// Small translucent menu shown above the card's three-dot button.
