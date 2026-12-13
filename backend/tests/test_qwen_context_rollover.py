@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 
@@ -234,7 +235,7 @@ async def test_rollover_proceeds_during_passive_vad_listening() -> None:
     socket.audio_turn_active = True
     socket.student_turn_origin = "barge_in"
     socket.audio_appended_chunks = 5
-    socket.last_student_speech_at = 0.0
+    socket.last_student_speech_at = time.monotonic()  # recent bleed must not block passive rollover
     socket.pending_audio_frames = ["AA"]
     socket.qwen_task = asyncio.create_task(hub._qwen_loop(socket, "lesson-1"))
     try:

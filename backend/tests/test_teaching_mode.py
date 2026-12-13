@@ -70,6 +70,7 @@ def test_detailed_instructions_greet_named_student_first() -> None:
     assert "Greet first, once: 'Hello, Ada.'" in text
     assert "teach in detail" in text.lower()
     assert "SOLUTION ONLY" not in text
+    assert "Never restate a written line" in text
 
 
 def test_solution_only_instructions_question_first_no_intuition() -> None:

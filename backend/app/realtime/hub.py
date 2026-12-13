@@ -1229,7 +1229,7 @@ class LessonRealtimeHub:
                 len(board_events) <= 1
                 and not _connect_proj.get("completed_checkpoint_ids")
             )
-            _connect_cursor = [] if _connect_greet else _board_cursor_lines(board_events)
+            _connect_cursor = [] if _connect_greet else _board_cursor_lines(board_events, limit=4 if socket.teaching_mode == "solution_only" else 2, include_first=socket.teaching_mode == "solution_only")
             try:
                 await asyncio.wait_for(
                     qwen.connect(
@@ -5851,13 +5851,14 @@ class LessonRealtimeHub:
         # (pending/vad ids above). A passive-listening VAD turn (barge_in/
         # listen origin) with appended chunks but NO provider segment yet is
         # safe to roll over: those frames are unsegmented room audio, live
-        # frames during the handoff are buffered to the new session, and the
-        # recency check below defers while the student is audibly speaking
-        # right now. (The old blanket chunks rule blocked rollover forever
-        # in passive VAD lessons, letting Qwen history grow unbounded.)
+        # frames during the handoff are buffered to the new session, and a
+        # real student start-of-speech is caught by the preflight recheck
+        # (provider speech_started raises the waiting barrier) before the
+        # old session is closed. (The previous blanket chunks/recency rules
+        # blocked rollover for whole passive lessons — tutor speaker bleed
+        # keeps "recent speech" perpetually fresh — letting Qwen history
+        # grow unbounded.)
         if socket.audio_turn_active and socket.student_turn_origin == "answer":
-            return False
-        if socket.last_student_speech_at and (time.monotonic() - socket.last_student_speech_at) < 2.0:
             return False
         return True
 
@@ -6045,7 +6046,7 @@ class LessonRealtimeHub:
                 projection=projection,
                 teaching_mode=socket.teaching_mode,
                 greet=False,
-                board_cursor=await _recent_board_cursor(lesson_id) or None,
+                board_cursor=await _recent_board_cursor(lesson_id, include_first=socket.teaching_mode == "solution_only") or None,
             )
             tools = _openai_tools(_desired_tool_names(projection))
             settings = get_settings()
@@ -8627,7 +8628,7 @@ async def _classroom_projection_for_lesson(lesson_id: str) -> dict[str, Any]:
     return classroom_checkpoint_state({}, pending_question=pending)
 
 
-def _board_cursor_lines(events: Any, *, limit: int = 2) -> list[str]:
+def _board_cursor_lines(events: Any, *, limit: int = 2, include_first: bool = False) -> list[str]:
     """Last written board lines, stripped to short plain text (rollover cursor).
 
     A fresh Qwen session has no memory of the board; without this cursor it
@@ -8654,17 +8655,21 @@ def _board_cursor_lines(events: Any, *, limit: int = 2) -> list[str]:
         text = " ".join(raw.split())[:45].strip()
         if text and text not in lines:
             lines.append(text)
-        if len(lines) >= limit:
+        if len(lines) >= 12:
             break
     lines.reverse()
-    return lines
+    if include_first and len(lines) > limit:
+        return [lines[0]] + lines[-(limit - 1):]
+    return lines[-limit:]
 
 
-async def _recent_board_cursor(lesson_id: str) -> list[str]:
+async def _recent_board_cursor(lesson_id: str, *, include_first: bool = False) -> list[str]:
     try:
         async with session_scope() as db:
             events = await BoardService().get_events(db, lesson_id)
-        return _board_cursor_lines(events)
+        return _board_cursor_lines(
+            events, limit=4 if include_first else 2, include_first=include_first
+        )
     except Exception:  # pragma: no cover - cursor is best-effort
         logger.debug("board cursor fetch failed lesson=%s", lesson_id, exc_info=True)
         return []

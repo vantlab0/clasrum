@@ -267,13 +267,9 @@ def test_never_assumes_student_knowledge_level() -> None:
 @pytest.mark.parametrize("instructions", _both(), ids=["hub", "prompts"])
 def test_human_conversational_flow(instructions: str) -> None:
     text = instructions.lower()
-    # Acknowledge relevant student statements.
-    assert "acknowledge" in text
     # Natural response to interruptions / barge-in.
     assert "interrupt" in text
     assert "barge-in" in text or "stop" in text
-    # Show interest in reasoning.
-    assert "reasoning" in text or "how they got" in text or "think out loud" in text
     # Recognise uncertainty (confusion wording retained).
     assert "not sure" in text or "i don't know" in text or "confused" in text
     # Explain-differently phrasing trimmed; confused/stressed adaptation remains.
