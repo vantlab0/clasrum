@@ -15,7 +15,7 @@ void main() {
     required String eventId,
     required String responseId,
     String? anchor,
-    String type = 'write_text',
+    String type = 'draw_line',
     Map<String, dynamic> payload = const <String, dynamic>{
       'text': 'Photosynthesis',
       'position': <String, dynamic>{'x': 0.1, 'y': 0.1},
@@ -548,6 +548,42 @@ void main() {
         reason: 'per-response state must not grow forever');
   });
 
+  test('write-before-speak: write_text reveals immediately on arrival, before speech', () {
+    coordinator.enqueue(syncEvent(
+      sequence: 1,
+      eventId: 'w1',
+      responseId: 'r1',
+      anchor: 'photosynthesis is the process',
+      type: 'write_text',
+    ));
+    expect(sequences(), [1],
+        reason: 'the write tool executed first: student sees it before hearing about it');
+    // Manifest/playback arriving later must not re-release it.
+    manifest('r1', totalSamples: 48000, revealByEventId: {'w1': 24000});
+    coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
+  });
+
+  test('write-before-speak: equation and definition writes also reveal immediately', () {
+    coordinator.enqueue(syncEvent(
+      sequence: 1,
+      eventId: 'w1',
+      responseId: 'r1',
+      anchor: 'x squared',
+      type: 'write_equation',
+      payload: const <String, dynamic>{'latex': 'x^2'},
+    ));
+    coordinator.enqueue(syncEvent(
+      sequence: 2,
+      eventId: 'w2',
+      responseId: 'r1',
+      anchor: 'now the definition',
+      type: 'write_definition',
+      payload: const <String, dynamic>{'term': 'Fractions', 'text': 'A fraction shows a part of a whole.'},
+    ));
+    expect(sequences(), [1, 2], reason: 'all write kinds appear on arrival, in order');
+  });
+
   test('integration: cancelled sequence is skipped in a real controller', () {
     final controller = BlackboardController(animationsEnabled: false);
     addTearDown(controller.dispose);
@@ -582,6 +618,9 @@ void main() {
     coord.enqueue(textEvent(1, 'a', 'Alpha'));
     coord.enqueue(textEvent(2, 'b', 'Beta'));
     coord.enqueue(textEvent(3, 'c', 'Gamma'));
+    // Write-before-speak: write_text events appear on arrival, before speech.
+    expect(controller.document.elements.values.map((e) => e.payload['text']),
+        ['Alpha', 'Beta', 'Gamma']);
     coord.onManifest(<String, dynamic>{
       'response_id': 'r1',
       'total_samples': 48000,
@@ -593,10 +632,11 @@ void main() {
       ],
     });
     coord.onPlaybackProgress(progress('r1', played: 5000, fed: 48000, total: 48000));
-    expect(controller.document.elements.values.map((e) => e.payload['text']), ['Alpha']);
+    // Already-released writes stay visible even if speech is interrupted.
+    expect(controller.document.elements.values.map((e) => e.payload['text']),
+        ['Alpha', 'Beta', 'Gamma']);
 
-    // Barge-in before Beta/Gamma are spoken: both dropped. The next
-    // response's event (seq 4) still lands afterwards without a gap.
+    // Barge-in cancels the speech; already-written lines remain on the board.
     coord.cancelResponse('r1');
     final delta = BoardEvent.fromJson(<String, dynamic>{
       'event_id': 'd',
@@ -630,8 +670,8 @@ void main() {
     coord.onPlaybackProgress(progress('r2', played: 10, fed: 48000, total: 48000));
     expect(
       controller.document.elements.values.map((e) => e.payload['text']),
-      ['Alpha', 'Delta'],
-      reason: 'cancelled Beta/Gamma skipped; stream stays live',
+      ['Alpha', 'Beta', 'Gamma', 'Delta'],
+      reason: 'written lines stay visible after interruption; stream stays live',
     );
   });
 }

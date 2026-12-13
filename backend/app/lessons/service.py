@@ -160,6 +160,13 @@ async def create_lesson(
             "lesson duration estimated topic=%s minutes=%s",
             request.topic, effective_duration,
         )
+    session_metadata: dict[str, Any] = {
+        "teaching_mode": request.teaching_mode or "detailed",
+    }
+    if images_as_text:
+        session_metadata["image_described"] = True
+    elif request.images:
+        session_metadata["attached_images"] = list(request.images)
     lesson = await create_lesson_row(
         db,
         student_id=student.id,
@@ -172,11 +179,7 @@ async def create_lesson(
         # general chats (the old general_chat default hid them from the
         # Home Recent Sessions list).
         mode="topic_learning",
-        session_metadata=(
-            {"image_described": True}
-            if images_as_text
-            else ({"attached_images": list(request.images)} if request.images else None)
-        ),
+        session_metadata=session_metadata,
     )
     # Persist the optional teaching context supplied by the Home setup sheet
     # (or the vision-generated image description replacing it).

@@ -233,6 +233,10 @@ class CreateLessonRequest(WireModel):
     # (generated via /ai/describe-images and shown in the description area):
     # the server then skips its own describe call and drops the raw images.
     images_described: bool = False
+    # Setup-drawer pill choice: "detailed" (greeting, then full explanation)
+    # or "solution_only" (greeting, question on the board first, then straight
+    # to the solution with no intuition/warm-up teaching).
+    teaching_mode: Literal["solution_only", "detailed"] = "detailed"
 
     @field_validator("images", mode="before")
     @classmethod

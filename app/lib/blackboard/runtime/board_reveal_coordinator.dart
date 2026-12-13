@@ -144,6 +144,14 @@ class _ResponseState {
 /// is strict board-sequence order; the existing chalk animation scheduler
 /// then paces the visual reveal inside each released event.
 ///
+/// Write-before-speak (product policy): `write_on_board` events (text,
+/// headings, definitions, lists, equations, highlights) are ALSO released
+/// immediately on arrival — the tutor executes the write tool first, the
+/// student sees the line appear, and only then does the tutor speak about
+/// it. Speech-sync holding now applies only to non-write synced events
+/// (drawings/graphs). Adopted/low-confidence early-release logic below
+/// remains for those held types.
+///
 /// Accuracy is segment-level, not word-level: Qwen exposes transcript
 /// deltas/done and sequenced audio but no word timestamps, and native
 /// players expose remaining-frames rather than an exact playhead. The
@@ -227,7 +235,8 @@ class BoardRevealCoordinator {
     final passthrough = !enabled ||
         responseId == null ||
         responseId.isEmpty ||
-        _isManagementEvent(event);
+        _isManagementEvent(event) ||
+        _isWriteEvent(event);
     var ordinal = 0;
     _ResponseState? state;
     if (!passthrough) {
@@ -276,6 +285,7 @@ class BoardRevealCoordinator {
           responseId == null ||
           responseId.isEmpty ||
           _isManagementEvent(event) ||
+          _isWriteEvent(event) ||
           state == null ||
           state.playbackCompleted;
       final item = _PendingEvent(
@@ -511,6 +521,21 @@ class BoardRevealCoordinator {
       event.kind == BoardEventType.eraseElement ||
       event.kind == BoardEventType.viewportFocus ||
       event.kind == BoardEventType.svgIllustration;
+
+  /// Write-tool events reveal immediately on arrival (write-before-speak):
+  /// the tutor calls `write_on_board` first, the student sees the line, and
+  /// only then does the tutor speak about it. Speech-sync (manifest anchors)
+  /// no longer gates these event kinds.
+  bool _isWriteEvent(BoardEvent event) =>
+      event.kind == BoardEventType.writeText ||
+      event.kind == BoardEventType.writeHeading ||
+      event.kind == BoardEventType.writeDefinition ||
+      event.kind == BoardEventType.writeBulletList ||
+      event.kind == BoardEventType.updateText ||
+      event.kind == BoardEventType.writeEquation ||
+      event.kind == BoardEventType.updateEquation ||
+      event.kind == BoardEventType.highlight ||
+      event.kind == BoardEventType.highlightEquation;
 
   void _insertPending(_PendingEvent item) {
     final sequence = item.event.sequence;

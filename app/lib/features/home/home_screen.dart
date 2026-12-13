@@ -47,6 +47,8 @@ class _HomeScreenState extends State<HomeScreen> {
   final _descriptionController = TextEditingController();
   final _topicFocus = FocusNode();
   late String _level;
+  /// Setup-drawer pill choice: 'detailed' (default) or 'solution_only'.
+  String _teachingMode = 'detailed';
   bool _creating = false;
   bool _configSheetOpen = false;
   String? _error;
@@ -181,7 +183,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Future<String?> _createLesson({
     String? topic,
     String? description,
+    String teachingMode = 'detailed',
   }) async {
+    _teachingMode = teachingMode == 'solution_only' ? 'solution_only' : 'detailed';
     final resolvedTopic = (topic ?? _topicController.text).trim();
     // Hold lesson creation until any in-flight image description lands so
     // the textarea text (and the tutor's context) includes it.
@@ -220,6 +224,7 @@ class _HomeScreenState extends State<HomeScreen> {
         body: convert.jsonEncode(<String, dynamic>{
           'topic': resolvedTopic,
           'learning_level': _level,
+          'teaching_mode': _teachingMode,
           // No duration_minutes: the server estimates lesson length with
           // the text model from topic/level/description.
           if (resolvedDescription.isNotEmpty)
@@ -707,6 +712,7 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       title: 'Lesson setup',
       builder: (_) => _LessonConfigSheet(
+        initialTeachingMode: _teachingMode,
         initialTopic: _topicController.text,
         initialDescription: _descriptionController.text,
         attachedImages:
@@ -738,10 +744,12 @@ class _HomeScreenState extends State<HomeScreen> {
         onStart: ({
           required topic,
           required description,
+          required teachingMode,
         }) =>
             _createLesson(
           topic: topic,
           description: description,
+          teachingMode: teachingMode,
         ),
       ),
     );
@@ -1233,6 +1241,7 @@ class __StartButtonState extends State<_StartButton>
 /// existing lesson creation method in [HomeScreen].
 class _LessonConfigSheet extends StatefulWidget {
   const _LessonConfigSheet({
+    this.initialTeachingMode = 'detailed',
     required this.initialTopic,
     required this.initialDescription,
     required this.attachedImages,
@@ -1244,6 +1253,7 @@ class _LessonConfigSheet extends StatefulWidget {
     required this.onStart,
   });
 
+  final String initialTeachingMode;
   final String initialTopic;
   final String initialDescription;
 
@@ -1261,6 +1271,7 @@ class _LessonConfigSheet extends StatefulWidget {
   final Future<String?> Function({
     required String topic,
     required String description,
+    required String teachingMode,
   }) onStart;
 
   @override
@@ -1273,11 +1284,14 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   late final List<Uint8List> _images;
   bool _generating = false;
   bool _starting = false;
+  late String _teachingMode;
   String? _error;
 
   @override
   void initState() {
     super.initState();
+    _teachingMode =
+        widget.initialTeachingMode == 'solution_only' ? 'solution_only' : 'detailed';
     _topicController = TextEditingController(text: widget.initialTopic);
     _descriptionController =
         TextEditingController(text: widget.initialDescription);
@@ -1338,6 +1352,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
       final error = await widget.onStart(
         topic: _topicController.text,
         description: _descriptionController.text,
+        teachingMode: _teachingMode,
       );
       if (!mounted || error == null) return;
       // The parent mirrors this error too; keep the sheet open so it is visible.
@@ -1345,6 +1360,44 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     } finally {
       if (mounted) setState(() => _starting = false);
     }
+  }
+
+  Widget _modePill(String label, String mode) {
+    final selected = _teachingMode == mode;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: ValueKey<String>(mode == 'solution_only'
+              ? 'teaching-mode-solution-only'
+              : 'teaching-mode-detailed'),
+          onTap: () => setState(() => _teachingMode = mode),
+          borderRadius: BorderRadius.circular(AppRadius.capsule),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.primary : AppColors.softWhite,
+              borderRadius: BorderRadius.circular(AppRadius.capsule),
+              border: Border.all(
+                color: selected ? AppColors.primary : AppColors.silver,
+              ),
+            ),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: selected ? AppColors.pureWhite : AppColors.primary,
+                fontSize: 13.5,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   static Widget _label(String text) => Text(
@@ -1460,6 +1513,23 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
             ),
           ],
+          const SizedBox(height: 22),
+          _label('TEACHING MODE'),
+          const SizedBox(height: 10),
+          Row(
+            children: <Widget>[
+              Expanded(child: _modePill('Solution only', 'solution_only')),
+              const SizedBox(width: 10),
+              Expanded(child: _modePill('Detailed explanation', 'detailed')),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Text(
+            _teachingMode == 'solution_only'
+                ? 'Straight to the solution \u2014 the question goes on the board first.'
+                : 'A greeting by name first, then a full explanation.',
+            style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
+          ),
           const SizedBox(height: 22),
           Row(
             children: <Widget>[

@@ -69,9 +69,8 @@ continue without repeating. Invite reasoning; recognise uncertainty \
 sequence/sections."""
 
 SPOKEN_DELIVERY = """\
-Speech: lively, never moan/shaky. Contractions; vary sentence length. No \
-rigid sentence-count restriction. No canned phrases; no robotic repetition; praise \
-sparingly. Not a textbook lecture. Say math in words. No markdown, no \
+Speech: lively, never moan/shaky. Contractions. No rigid sentence-count restriction. No canned phrases/fixed openers; no robotic repetition; praise \
+sparingly. Say math in words. No markdown, no \
 emoji, no code fences, no URLs/raw LaTeX in speech."""
 
 
@@ -245,6 +244,7 @@ def build_classroom_instructions(
     classwork: dict[str, Any] | None = None,
     student_display_name: str | None = None,
     learning_context: str | None = None,
+    teaching_mode: str = "detailed",
 ) -> str:
     """Compact classroom instructions: persona + rules + checkpoint cursor.
 
@@ -291,6 +291,24 @@ def build_classroom_instructions(
             f"Active classwork {int(classwork.get('current_index') or 0) + 1}/"
             f"{int(classwork.get('total_items') or 1)}: {item.get('prompt') or ''} "
             "Present one question at a time; silence never completes classwork."
+        )
+    # Lesson mode (setup-drawer pill): every lesson starts with a greeting by
+    # name; solution-only then goes straight to the problem on the board.
+    greeting_name = safe_display_name(student_display_name)
+    greeting = f"Hello, {greeting_name}." if greeting_name else "Hello."
+    if str(teaching_mode or "detailed") == "solution_only":
+        lines.append(
+            f"Greet first, once: '{greeting}' "
+            "MODE SOLUTION ONLY: no intuition, warm-up or background teaching. "
+            "FIRST write the question/problem on the board (maths/calculation: "
+            "the exact question/equation), then solve it straight away step by "
+            "step on the board, speaking each step as its line appears; end "
+            "with the final answer highlighted."
+        )
+    else:
+        lines.append(
+            f"Greet first, once: '{greeting}' "
+            "Then teach in detail (intuition \u2192 concept \u2192 example)."
         )
     context = " ".join(str(learning_context or "").split())
     if context:
@@ -394,6 +412,7 @@ def build_teacher_system_prompt(
     student_display_name: str | None = None,
     pending_question: dict[str, Any] | None = None,
     learning_context: str | None = None,
+    teaching_mode: str = "detailed",
 ) -> str:
     """Compact classroom system prompt (<~3.5k chars for a normal plan).
 
@@ -424,6 +443,7 @@ def build_teacher_system_prompt(
         remaining_checkpoint_ids=projection["remaining_checkpoint_ids"],
         pending_question=projection.get("pending_question"),
         classwork=projection.get("classwork"),
+        teaching_mode=teaching_mode,
         student_display_name=student_display_name,
         learning_context=learning_context,
     )

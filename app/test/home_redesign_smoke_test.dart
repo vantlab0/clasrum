@@ -91,6 +91,37 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('setup sheet teaching-mode pills switch solution/detailed',
+      (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final storage = AppStorage(await SharedPreferences.getInstance());
+    await tester.pumpWidget(_app(storage));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Start'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('TEACHING MODE'), findsOneWidget);
+    expect(find.text('Solution only'), findsOneWidget);
+    expect(find.text('Detailed explanation'), findsOneWidget);
+    // Default is detailed: greeting + full explanation hint.
+    expect(find.textContaining('A greeting by name first'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const ValueKey('teaching-mode-solution-only')));
+    await tester.tap(find.byKey(const ValueKey('teaching-mode-solution-only')));
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Straight to the solution'),
+      findsOneWidget,
+    );
+
+    await tester.ensureVisible(find.byKey(const ValueKey('teaching-mode-detailed')));
+    await tester.tap(find.byKey(const ValueKey('teaching-mode-detailed')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('A greeting by name first'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('home fits a narrow viewport without overflow', (tester) async {
     tester.view.physicalSize = const Size(320, 640);
     tester.view.devicePixelRatio = 1;

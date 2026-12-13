@@ -649,6 +649,7 @@ class LessonSocket:
     qwen_rollover_task: asyncio.Task[None] | None = None
     pending_audio_frames: list[str] = field(default_factory=list)
     current_tool_names: list[str] = field(default_factory=list)
+    teaching_mode: str = "detailed"  # setup-drawer pill: detailed | solution_only
     stats_started_at: float = field(default_factory=time.monotonic)
     stats_last_flush_at: float = field(default_factory=time.monotonic)
     # Lesson-start attached images (data URLs as stored at creation), the
@@ -1156,6 +1157,10 @@ class LessonRealtimeHub:
                 # Capture while the session is open; the Lesson row is detached
                 # once the block exits.
                 learning_description = lesson.learning_description
+                _meta = lesson.session_metadata if isinstance(lesson.session_metadata, dict) else {}
+                socket.teaching_mode = (
+                    "solution_only" if str(_meta.get("teaching_mode") or "") == "solution_only" else "detailed"
+                )
                 socket.pending_images = self._extract_attached_images(
                     lesson.session_metadata
                 )
@@ -1206,6 +1211,7 @@ class LessonRealtimeHub:
                             detail,
                             student_display_name=socket.student_display_name,
                             learning_description=learning_description,
+                            teaching_mode=socket.teaching_mode,
                         ),
                         tools=_openai_tools(_desired_tool_names(_checkpoint_projection(detail))),
                     ),
@@ -5846,6 +5852,7 @@ class LessonRealtimeHub:
                     detail,
                     student_display_name=socket.student_display_name,
                     projection=projection,
+                    teaching_mode=socket.teaching_mode,
                 )
             )
             socket.checkpoint_changed_since_rollover = False
@@ -6001,6 +6008,7 @@ class LessonRealtimeHub:
                 student_display_name=socket.student_display_name,
                 learning_description=learning_description,
                 projection=projection,
+                teaching_mode=socket.teaching_mode,
             )
             tools = _openai_tools(_desired_tool_names(projection))
             settings = get_settings()
@@ -7791,14 +7799,28 @@ class LessonRealtimeHub:
                 proj = {**proj, "pending_question": proj_detail.get("pending_question")}
             _remember_checkpoint(socket, proj)
 
-            if is_fresh:
+            if is_fresh and socket.teaching_mode == "solution_only":
+                prompt = (
+                    "System instruction: Start now in SOLUTION-ONLY mode. "
+                    f"Topic: {topic}. "
+                    "Greet the student by name briefly as your first words, then FIRST "
+                    "write the question/problem on the board with write_on_board "
+                    "(maths/calculation: the exact question/equation), and only then "
+                    "solve it straight away step by step on the board, speaking each "
+                    "step as its line appears. No intuition, warm-up or background "
+                    "teaching. The lesson title is already on the board; do NOT write it again. "
+                    "STRICT: whenever you ask the student anything and expect to hear back, "
+                    "you MUST call wait_for_student in that same response."
+                )
+            elif is_fresh:
                 prompt = (
                     "System instruction: Start the live lesson now and teach the current checkpoint. "
                     f"Topic: {topic}. "
-                    "Begin teaching immediately without waiting for the student to speak first. "
+                    "Begin with the greeting (Hello + the student's name, once) as your first "
+                    "words, then begin teaching immediately without waiting for the student to speak first. "
                     "The lesson title is already on the board; do NOT write it again. "
                     "Teach with text only via write_on_board as you introduce each line "
-                    "(call the board tool FIRST; highlight=true for the key phrase). "
+                    "(call the board tool FIRST so it appears before you speak about it; ==highlight== the key phrase). "
                     "STRICT: whenever you ask the student anything and expect to hear back, "
                     "you MUST call wait_for_student in that same response."
                 )
@@ -8534,6 +8556,7 @@ def _teacher_instructions(
     learning_description: str | None = None,
     pending_question: dict[str, Any] | None = None,
     projection: Mapping[str, Any] | None = None,
+    teaching_mode: str = "detailed",
 ) -> str:
     """Build the compact Qwen classroom session instructions.
 
@@ -8561,6 +8584,7 @@ def _teacher_instructions(
         remaining_checkpoint_ids=list(proj.get("remaining_checkpoint_ids") or []),
         pending_question=proj.get("pending_question"),
         classwork=proj.get("classwork"),
+        teaching_mode=teaching_mode,
         student_display_name=student_display_name,
         learning_context=str(context) if context else None,
     )
