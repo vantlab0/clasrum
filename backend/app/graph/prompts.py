@@ -313,12 +313,21 @@ def build_classroom_instructions(
     elif str(teaching_mode or "detailed") == "solution_only":
         lines.append(
             f"Greet first, once: '{greeting}' "
-            "MODE SOLUTION ONLY: no intuition, warm-up, analogies or background teaching. "
+            "MODE SOLUTION ONLY — a single-problem walkthrough, not a lesson, "
+            "with about 5 minutes for it: "
+            "ONE problem only (the one on the board): no intuition, warm-up, "
+            "analogies, background, theory tangents, extra examples, practice "
+            "questions or unrelated concepts. "
             "FIRST write the question/problem on the board (maths/calculation: "
-            "the exact question/equation), then solve it straight away: write "
-            "the solution steps in batches on the board, explaining each batch "
-            "together, keep talking until solved (only interruption stops you); "
-            "end with the final answer highlighted."
+            "the exact question/equation), then go straight to solving it: "
+            "batch-write the next solution lines on the board and explain each "
+            "batch briefly in plain words (what this step does and why), then "
+            "the next batch, until the final answer is highlighted. "
+            "Keep it tight and to the point: short explanations, no repetition, "
+            "no stalling for the student (no checks or wait_for_student; ask "
+            "only if the problem genuinely needs missing information). "
+            "When solved: one-line recap, then call lesson_finish. Never start "
+            "another problem."
         )
     else:
         lines.append(

@@ -6,7 +6,12 @@ from sqlalchemy import select
 
 from app.db.models import Lesson, User
 from app.db.session import session_scope
-from app.realtime.hub import LessonRealtimeHub, LessonSocket, _teacher_instructions
+from app.realtime.hub import (
+    LessonRealtimeHub,
+    LessonSocket,
+    _teacher_instructions,
+    solution_mode_nudge,
+)
 
 
 class FakeWs:
@@ -82,6 +87,11 @@ def test_solution_only_instructions_question_first_no_intuition() -> None:
     assert "no intuition" in text.lower()
     assert "FIRST write the question/problem on the board" in text
     assert "maths/calculation" in text
+    # Single-problem, time-boxed walkthrough instead of a full lesson.
+    assert "ONE problem only" in text
+    assert "about 5 minutes" in text
+    assert "lesson_finish" in text
+    assert "wait_for_student" in text
 
 
 def test_greeting_without_known_name() -> None:
@@ -189,3 +199,35 @@ def test_rollover_instructions_do_not_greet_again_and_carry_board_cursor() -> No
     assert "Greet first" not in text
     assert "Board so far" in text
     assert "Factor denominator" in text
+
+
+def test_solution_mode_time_budget_nudges_once_then_final() -> None:
+    socket = LessonSocket(
+        websocket=FakeWs(), lesson_id="lesson-1", student_id="student-1",
+        lease_id="lease-1", teaching_mode="solution_only",
+    )
+    socket.solution_budget_started_at = 100.0
+    assert solution_mode_nudge(socket, 399.0) is None
+    wrapup = solution_mode_nudge(socket, 401.0)
+    assert wrapup is not None
+    assert "5 minutes" in wrapup and "lesson_finish" in wrapup
+    # Only once.
+    assert solution_mode_nudge(socket, 420.0) is None
+    final = solution_mode_nudge(socket, 461.0)
+    assert final is not None and "Wrap up immediately" in final
+    assert solution_mode_nudge(socket, 9999.0) is None
+
+
+def test_solution_mode_nudge_only_for_solution_mode_and_unfinished() -> None:
+    detailed = LessonSocket(
+        websocket=FakeWs(), lesson_id="l", student_id="s", lease_id="x",
+    )
+    detailed.solution_budget_started_at = 0.0
+    assert solution_mode_nudge(detailed, 10_000.0) is None
+    finished = LessonSocket(
+        websocket=FakeWs(), lesson_id="l", student_id="s", lease_id="x",
+        teaching_mode="solution_only",
+    )
+    finished.solution_budget_started_at = 0.0
+    finished.lesson_finished = True
+    assert solution_mode_nudge(finished, 10_000.0) is None

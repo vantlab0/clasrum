@@ -193,6 +193,45 @@ PENDING_COMMIT_WATCHDOG_SECONDS = 10.0
 # model cannot spin forever.
 IDLE_TEACHING_TIMEOUT_SECONDS = 5.0
 IDLE_TEACHING_POLL_SECONDS = 1.0
+
+# Solution-only mode is a single-problem walkthrough with a ~5 minute budget:
+# a wrap-up nudge at the budget, then one final nudge if still running.
+SOLUTION_BUDGET_SECONDS = 300.0
+SOLUTION_WRAPUP_GRACE_SECONDS = 60.0
+SOLUTION_WRAPUP_INSTRUCTION = (
+    "Time check: about 5 minutes have passed. Finish this problem now: "
+    "complete the remaining steps, state the final answer, give one short "
+    "recap, then call lesson_finish. Do not start anything new."
+)
+SOLUTION_FINAL_INSTRUCTION = (
+    "Wrap up immediately: put the final answer on the board in one line, "
+    "then call lesson_finish. No new explanation and no new problem."
+)
+
+
+def solution_mode_nudge(socket: "LessonSocket", now: float) -> str | None:
+    """Return the due time-budget instruction for a solution-only lesson.
+
+    Pure state machine on the socket (started at connect, at most one wrap-up
+    and one final nudge per lesson), so the watchdog stays simple and this is
+    unit-testable without a live provider.
+    """
+    if socket.teaching_mode != "solution_only" or socket.lesson_finished:
+        return None
+    started = socket.solution_budget_started_at
+    if started <= 0:
+        return None
+    elapsed = now - started
+    if socket.solution_wrapup_count == 0 and elapsed >= SOLUTION_BUDGET_SECONDS:
+        socket.solution_wrapup_count = 1
+        return SOLUTION_WRAPUP_INSTRUCTION
+    if (
+        socket.solution_wrapup_count == 1
+        and elapsed >= SOLUTION_BUDGET_SECONDS + SOLUTION_WRAPUP_GRACE_SECONDS
+    ):
+        socket.solution_wrapup_count = 2
+        return SOLUTION_FINAL_INSTRUCTION
+    return None
 # How long the tutor waits for a direct student answer before gently moving
 # on. A real companion does not sit in silence forever when a question is
 # met with nothing.
@@ -669,6 +708,9 @@ class LessonSocket:
     pending_audio_frames: list[str] = field(default_factory=list)
     current_tool_names: list[str] = field(default_factory=list)
     teaching_mode: str = "detailed"  # setup-drawer pill: detailed | solution_only
+    # Solution-only time budget: monotonic start + nudges already sent.
+    solution_budget_started_at: float = 0.0
+    solution_wrapup_count: int = 0
     stats_started_at: float = field(default_factory=time.monotonic)
     stats_last_flush_at: float = field(default_factory=time.monotonic)
     # Lesson-start attached images (data URLs as stored at creation), the
@@ -3102,6 +3144,8 @@ class LessonRealtimeHub:
         intervening audio are capped; real audio resets the counter.
         """
         try:
+            if socket.teaching_mode == "solution_only":
+                socket.solution_budget_started_at = time.monotonic()
             while not socket.closed.is_set():
                 await asyncio.sleep(IDLE_TEACHING_POLL_SECONDS)
                 if socket.closed.is_set() or socket.qwen is None:
@@ -3128,6 +3172,16 @@ class LessonRealtimeHub:
                 ):
                     continue
                 if not self._startup_board_ready(socket):
+                    continue
+                nudge = solution_mode_nudge(socket, time.monotonic())
+                if nudge is not None:
+                    sent = await self._prompt_text(
+                        socket, nudge, reason="solution_mode_time_budget"
+                    )
+                    if not sent:
+                        socket.solution_wrapup_count = max(
+                            0, socket.solution_wrapup_count - 1
+                        )
                     continue
                 if socket.idle_recovery_count >= MAX_AUTO_CONTINUES_PER_TURN:
                     continue
