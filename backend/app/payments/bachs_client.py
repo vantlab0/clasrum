@@ -143,6 +143,11 @@ class BachsClient:
                 **({"name": customer_name} if customer_name else {}),
             },
             "billing_currency": "USD",
+            # A subscription checkout must save a card for renewals, so it
+            # has to offer the card corridor explicitly (Bachs docs: only
+            # cards can back a recurring charge; USD_CARD for USD).
+            # Omitting this fails with CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD.
+            "payment_method_types": ["USD_CARD"],
             "reference": reference,
             "metadata": {"source": "clasrum_subscription", "student_id": student_id},
         }
