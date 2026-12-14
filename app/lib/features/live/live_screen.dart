@@ -24,7 +24,7 @@ import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
-import '../wallet/wallet_screen.dart';
+import '../subscription/subscription_screen.dart';
 import 'ai_audio_playback.dart';
 import 'widgets/tutor_avatar_overlay.dart';
 import 'mic_capture_gate.dart';
@@ -116,13 +116,10 @@ class _LiveScreenState extends State<LiveScreen>
   bool _showMicEnableModal = false;
   bool _endingSession = false;
   Completer<void>? _sessionEndCompleter;
-  // Per-minute wallet billing: latest tick values + one-shot alert guard.
+  // Subscription billing: latest tick values + one-shot alert guard.
   bool _billingAlertShowing = false;
-  String? _billingBalanceNgn;
-  String? _billingPricePerMinuteNgn;
-  String? _billingCurrency;
-  String? _billingBalanceUsd;
-  String? _billingPricePerMinuteUsd;
+  String? _billingReason;
+  int? _billingDailyLimitMinutes;
   bool _micFirstFrameReported = false;
   DateTime? _lastMicDiagAt;
   Timer? _autoMicRestartTimer;
@@ -404,12 +401,12 @@ class _LiveScreenState extends State<LiveScreen>
     await widget.client.connect(lessonId: lessonId);
   }
 
-  /// Wallet ran out mid-lesson (or could not cover minute one): stop
-  /// audio/mic locally, disconnect intentionally so the client never
-  /// auto-reconnects against the billing gate, then show the alert. The
-  /// alert's Top up button opens the wallet bottom sheet; either way the
-  /// live screen exits afterwards because the server ended the lesson.
-  Future<void> _showInsufficientBalanceModal() async {
+  /// Subscription gate ended the lesson (no entitlement, or today's
+  /// minutes spent): stop audio/mic locally, disconnect intentionally so
+  /// the client never auto-reconnects against the gate, then show the
+  /// alert. Its Subscribe button opens the subscription sheet; either
+  /// way the live screen exits afterwards because the server ended it.
+  Future<void> _showSubscriptionModal() async {
     if (_billingAlertShowing || !mounted) return;
     _billingAlertShowing = true;
     _micContinuous = false;
@@ -421,16 +418,14 @@ class _LiveScreenState extends State<LiveScreen>
       // Socket may already be closed by the server after billing.exhausted.
     }
     if (!mounted) return;
-    final topUp = await showInsufficientBalanceDialog(
+    final subscribe = await showSubscriptionRequiredDialog(
       context,
-      balanceNgn: _billingBalanceNgn,
-      pricePerMinuteNgn: _billingPricePerMinuteNgn,
-      balanceUsd: _billingBalanceUsd,
-      pricePerMinuteUsd: _billingPricePerMinuteUsd,
+      reason: _billingReason ?? '',
+      dailyLimitMinutes: _billingDailyLimitMinutes ?? 30,
     );
     if (!mounted) return;
-    if (topUp) {
-      await showWalletBottomSheet(
+    if (subscribe) {
+      await showSubscriptionBottomSheet(
         context,
         config: widget.client.config,
         storage: widget.client.storage,
@@ -931,28 +926,20 @@ class _LiveScreenState extends State<LiveScreen>
         break;
       case RealtimeMessageType.billingTick:
         setState(() {
-          _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
-          _billingPricePerMinuteNgn =
-              message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
-          _billingCurrency = message.billingCurrency ?? _billingCurrency;
-          _billingBalanceUsd = message.billingBalanceUsd ?? _billingBalanceUsd;
-          _billingPricePerMinuteUsd =
-              message.billingPricePerMinuteUsd ?? _billingPricePerMinuteUsd;
+          _billingReason = message.billingReason ?? _billingReason;
+          _billingDailyLimitMinutes =
+              message.billingDailyLimitMinutes ?? _billingDailyLimitMinutes;
         });
         break;
       case RealtimeMessageType.billingExhausted:
-        // Balance cannot cover the next minute: the server has ended the
-        // lesson and is closing the socket (4021, no auto-reconnect).
+        // No entitlement / today's minutes spent: the server has ended
+        // the lesson and is closing the socket (4021, no auto-reconnect).
         setState(() {
-          _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
-          _billingPricePerMinuteNgn =
-              message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
-          _billingCurrency = message.billingCurrency ?? _billingCurrency;
-          _billingBalanceUsd = message.billingBalanceUsd ?? _billingBalanceUsd;
-          _billingPricePerMinuteUsd =
-              message.billingPricePerMinuteUsd ?? _billingPricePerMinuteUsd;
+          _billingReason = message.billingReason ?? _billingReason;
+          _billingDailyLimitMinutes =
+              message.billingDailyLimitMinutes ?? _billingDailyLimitMinutes;
         });
-        unawaited(_showInsufficientBalanceModal());
+        unawaited(_showSubscriptionModal());
         break;
       case RealtimeMessageType.sessionEnded:
         if (_sessionEndCompleter != null &&

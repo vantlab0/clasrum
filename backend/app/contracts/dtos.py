@@ -760,96 +760,32 @@ class ResumeResponse(WireModel):
 
 
 # ---------------------------------------------------------------------------
-# wallet / Bachs top-ups
+# Bachs subscription (Clasrum Unlimited)
 # ---------------------------------------------------------------------------
 
 
-class WalletOverview(WireModel):
-    balance_ngn: str
-    balance_kobo: int
-    currency: str = "NGN"
-    # Per-minute live-tutorial price (the billing unit since per-minute
-    # deduction replaced the flat per-lesson charge).
-    price_per_minute_ngn: str
-    # Deprecated alias of price_per_minute_ngn, kept for older app builds.
-    lesson_price_ngn: str
+class SubscriptionOverview(WireModel):
+    # none | trialing | active | past_due | unpaid | canceled | paused
+    status: str = "none"
+    entitled: bool = False
+    price_usd: str = "29.00"
+    price_usd_cents: int = 2900
+    daily_minutes_limit: int = 30
+    daily_seconds_limit: int = 1800
+    daily_seconds_used: int = 0
+    daily_minutes_remaining: int = 0
+    current_period_start: OptUTCDateTime = None
+    current_period_end: OptUTCDateTime = None
+    next_billed_at: OptUTCDateTime = None
+    cancel_at_period_end: bool = False
     payments_enabled: bool
     configured: bool
-    # Parallel USD pool (US-market top-ups via Bachs USD_CARD checkout).
-    balance_usd: str = "0.00"
-    balance_usd_cents: int = 0
-    price_per_minute_usd: str = "0.00"
-    price_per_minute_usd_cents: int = 0
 
 
-class CreateTopupRequest(WireModel):
-    model_config = ConfigDict(populate_by_name=True, extra="forbid")
-
-    # Exactly one amount field, matching `currency` (NGN default for older
-    # app builds, which only ever send amount_ngn).
-    currency: Literal["NGN", "USD"] = "NGN"
-    amount_ngn: str | None = Field(default=None, min_length=1, max_length=32)
-    amount_usd: str | None = Field(default=None, min_length=1, max_length=32)
-
-    @field_validator("amount_ngn", "amount_usd")
-    @classmethod
-    def _valid_amount(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        text = value.strip()
-        try:
-            amount = Decimal(text)
-        except InvalidOperation as exc:
-            raise ValueError("amount must be a decimal string") from exc
-        if not amount.is_finite() or amount <= 0:
-            raise ValueError("amount must be a positive decimal string")
-        if amount != amount.quantize(Decimal("0.01")):
-            raise ValueError("amount must have at most 2 decimal places")
-        # Canonical Bachs-style formatting, e.g. "500" -> "500.00".
-        return format(amount.quantize(Decimal("0.01")), "f")
-
-    @model_validator(mode="after")
-    def _amount_matches_currency(self) -> "CreateTopupRequest":
-        if self.currency == "USD" and not self.amount_usd:
-            raise ValueError("amount_usd is required for USD top-ups")
-        if self.currency == "NGN" and not self.amount_ngn:
-            raise ValueError("amount_ngn is required for NGN top-ups")
-        return self
-
-
-class WalletTopupResponse(WireModel):
-    id: str
-    reference: str
-    amount_ngn: str
-    credited_amount_ngn: str | None = None
-    amount_usd: str | None = None
-    credited_amount_usd: str | None = None
-    currency: str = "NGN"
-    status: str
+class SubscriptionCheckoutResponse(WireModel):
     checkout_id: str | None = None
-    checkout_url: str | None = None
-    expires_at: OptUTCDateTime = None
-    created_at: UTCDateTime
-
-
-class WalletTransactionResponse(WireModel):
-    id: str
-    type: str
-    amount_ngn: str
-    balance_after_ngn: str
-    amount_usd: str | None = None
-    balance_after_usd: str | None = None
-    currency: str = "NGN"
+    checkout_url: str
     reference: str
-    lesson_id: str | None = None
-    created_at: UTCDateTime
-
-
-class WalletTransactionsResponse(WireModel):
-    items: list[WalletTransactionResponse] = Field(default_factory=list)
-    total: int = 0
-    limit: int = 50
-    offset: int = 0
 
 
 

@@ -530,3 +530,76 @@ class BachsWebhookEvent(IdMixin, TimestampMixin, Base):
     processed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Raw event envelope as delivered (already signature-verified).
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Bachs subscriptions (Clasrum Unlimited) — replaces the wallet top-up model.
+# One current subscription row per student, upserted whole from Bachs
+# `customer.subscription.*` webhooks. The legacy wallet tables above stay
+# in the database untouched as historical ledger records; no new wallet
+# rows are written anymore.
+# ---------------------------------------------------------------------------
+
+
+class Subscription(IdMixin, TimestampMixin, Base):
+    """A student's Bachs subscription, mirrored from webhook state."""
+
+    __tablename__ = "subscriptions"
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), unique=True, nullable=False
+    )
+    bachs_subscription_id: Mapped[str] = mapped_column(
+        String(64), unique=True, nullable=False, index=True
+    )
+    bachs_customer_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bachs_product_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # trialing | active | past_due | unpaid | canceled | paused
+    status: Mapped[str] = mapped_column(String(24), default="none", nullable=False)
+    amount_usd_cents: Mapped[int] = mapped_column(BigInteger, default=2900, nullable=False)
+    currency: Mapped[str] = mapped_column(String(3), default="USD", nullable=False)
+    current_period_start: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    current_period_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    next_billed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    trial_end: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    cancel_at_period_end: Mapped[bool] = mapped_column(
+        Boolean, default=False, nullable=False
+    )
+    canceled_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    # Last webhook summary (status-change diagnostics; not money-critical).
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class SubscriptionDailyUsage(IdMixin, TimestampMixin, Base):
+    """Seconds of live tutoring consumed per student per UTC day."""
+
+    __tablename__ = "subscription_daily_usage"
+    __table_args__ = (
+        UniqueConstraint("student_id", "usage_date", name="uq_sub_usage_student_date"),
+    )
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    usage_date: Mapped[date] = mapped_column(Date, nullable=False)
+    seconds_used: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+
+
+class KvConfig(IdMixin, TimestampMixin, Base):
+    """Tiny key/value store for deploy-time configuration (e.g. the Bachs
+    subscription product id, lazily created once and persisted here)."""
+
+    __tablename__ = "kv_configs"
+
+    key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    value: Mapped[str] = mapped_column(String(255), default="", nullable=False)

@@ -14,7 +14,7 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../features/profile/profile_screen.dart';
 import '../../features/settings/settings_screen.dart';
-import '../../features/wallet/wallet_screen.dart';
+import '../../features/subscription/subscription_screen.dart';
 import '../../main.dart';
 import '../../services/conversation_voice_client.dart';
 import '../../services/conversation_service.dart';
@@ -807,7 +807,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
         return;
       case 'upgrade':
         if (!mounted) return;
-        await showWalletBottomSheet(context,
+        await showSubscriptionBottomSheet(context,
             config: widget.config, storage: st);
         return;
       case 'logout':

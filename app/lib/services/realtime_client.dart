@@ -98,14 +98,21 @@ class RealtimeMessage {
       micTurnDetection!.isNotEmpty &&
       micTurnDetection != 'manual';
 
-  /// Per-minute wallet billing fields (`billing.tick` / `billing.exhausted`).
-  String? get billingBalanceNgn => payload['balance_ngn']?.toString();
-  String? get billingPricePerMinuteNgn =>
-      payload['price_per_minute_ngn']?.toString();
-  String? get billingCurrency => payload['currency']?.toString();
-  String? get billingBalanceUsd => payload['balance_usd']?.toString();
-  String? get billingPricePerMinuteUsd =>
-      payload['price_per_minute_usd']?.toString();
+  /// Subscription billing fields (`billing.tick` / `billing.exhausted`).
+  String? get billingReason => payload['reason']?.toString();
+  String? get billingSubscriptionStatus =>
+      payload['subscription_status']?.toString();
+  int? get billingDailyLimitMinutes {
+    final raw = payload['daily_limit_minutes'];
+    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  }
+
+  int? get billingDailyMinutesRemaining {
+    final raw = payload['daily_minutes_remaining'];
+    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  }
+
+  String? get billingPeriodEnd => payload['period_end']?.toString();
   int? get billingMinuteIndex {
     final raw = payload['minute_index'];
     return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
@@ -691,9 +698,9 @@ class RealtimeClient extends ChangeNotifier {
     _subscription = null;
     _leaseId = null;
     if (closeCode == 4021) {
-      // Wallet cannot cover the next live minute. The billing.exhausted
-      // message already triggered the top-up alert; never auto-reconnect
-      // (that would loop against the billing gate).
+      // No subscription entitlement / today's minutes are spent. The
+      // billing.exhausted message already triggered the subscription
+      // alert; never auto-reconnect (that would loop against the gate).
       _setState(ConnectionState.disconnected);
       return;
     }

@@ -110,10 +110,10 @@ async def create_lesson(
     db: AsyncSession, student: User, request: dtos.CreateLessonRequest
 ) -> Lesson:
     """Create the DB lesson and initialise its LangGraph state + plan."""
-    # Lesson creation itself is free. Wallet billing is per minute of live
-    # session time and starts in the realtime hub when the live socket
-    # opens (see app.payments.live_billing); a student who cannot cover
-    # the first minute is stopped there with the top-up alert.
+    # Lesson creation itself is free. Subscription gating (entitlement +
+    # today's remaining minutes) starts in the realtime hub when the live
+    # socket opens (see app.payments.live_billing); a student without an
+    # entitled subscription is stopped there with the subscription sheet.
     # Attached images are converted to a text equivalent (vision model,
     # LaTeX for math/physics) that REPLACES the description area; the
     # realtime tutor then receives text only — raw image delivery is the

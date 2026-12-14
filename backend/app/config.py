@@ -39,22 +39,24 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["*"]
 
-    # --- Bachs wallet top-ups (Option C: bank-transfer checkout) ----------
-    # Payments stay off until both flags/keys are set on the server; with
-    # wallet_payments_enabled=False lessons remain free exactly as before.
-    wallet_payments_enabled: bool = False
-    # Per-minute price charged to the wallet while a live tutorial session
-    # runs (steady-lesson cost ~NGN 12.82/min at the Dec 2026 CBN rate;
-    # NGN 35/min holds ~60% gross margin). Decimal string in NGN (Bachs
-    # money convention), configurable per deployment. Lesson creation
-    # itself is free; billing starts when the live session starts.
-    live_tutorial_price_per_minute_ngn: str = "35.00"
-    # US-market parallel price: USD cents per live minute, billed from the
-    # wallet's USD pool (Bachs USD_CARD top-ups). $0.25/min default.
-    live_tutorial_price_per_minute_usd_cents: int = 25
-    # Deprecated alias kept for older deployments' env files; superseded by
-    # live_tutorial_price_per_minute_ngn above.
-    live_lesson_price_ngn: str = ""
+    # --- Bachs subscriptions (Clasrum Unlimited) --------------------------
+    # The only paid plan: $29.00/month USD card subscription granting
+    # `subscription_daily_minutes` of live tutoring per day (30 = 900/month).
+    # Pay-as-you-go wallet top-ups/debits were removed; live sessions are
+    # gated by subscription entitlement + today's remaining minutes (see
+    # payments.live_billing). Subscriptions stay off until both the flag
+    # and Bachs keys are set; with subscriptions_enabled=False lessons
+    # remain free exactly as in development.
+    subscriptions_enabled: bool = False
+    subscription_price_usd_cents: int = 2900
+    subscription_daily_minutes: int = 30
+    # Days of access kept after a failed renewal while Bachs retries
+    # (retries at +1d/+3d/+5d, so ~9 days covers the recovery window).
+    subscription_past_due_grace_days: int = 9
+    # Existing Bachs recurring product id for the plan. Empty = lazily
+    # create the $29/month USD product once via the API and persist its id
+    # in the kv_configs table (idempotency-keyed, so no duplicates).
+    bachs_subscription_product_id: str = ""
     # sk_sandbox_... / sk_live_... from the Bachs Developer Portal. The key
     # prefix selects the environment (sandbox-api vs api.bachs.io).
     bachs_api_key: str = ""
@@ -167,8 +169,8 @@ class Settings(BaseSettings):
 
     @property
     def payments_ready(self) -> bool:
-        """Wallet charging is live only when explicitly enabled AND configured."""
-        return bool(self.wallet_payments_enabled and self.bachs_configured)
+        """Subscriptions are live only when explicitly enabled AND configured."""
+        return bool(self.subscriptions_enabled and self.bachs_configured)
 
     @property
     def effective_bachs_base_url(self) -> str:

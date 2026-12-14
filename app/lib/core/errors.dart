@@ -96,10 +96,10 @@ class ApiException implements Exception {
         return 'The live tutor is temporarily unavailable. '
             'Please try again in a few seconds.';
       case 'insufficient_funds':
-        return 'Not enough wallet balance for a live tutorial. '
-            'Top up your wallet from the profile menu, then try again.';
+        return 'A subscription is needed for live tutorials. '
+            'Open Subscription from the profile menu.';
       case 'payments_unavailable':
-        return 'Wallet top-ups are not available right now. '
+        return 'Subscriptions are not available right now. '
             'Please try again later.';
       case 'internal_error':
         return 'Something went wrong on our side. '

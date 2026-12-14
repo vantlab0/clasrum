@@ -76,7 +76,6 @@ from app.graph.state import (
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.payments import live_billing
-from app.payments.money import format_kobo
 from app.lessons.transcripts import append_transcript_entry
 from app.realtime.board_sync import (
     MODE_PHRASE_ANCHOR,
@@ -101,7 +100,7 @@ CLOSE_SUPERSEDED = 4001  # newer socket took the lease
 CLOSE_FORBIDDEN = 4003  # not the lesson owner
 CLOSE_LESSON_ENDED = 4004
 CLOSE_QWEN_UNAVAILABLE = 4010
-CLOSE_BILLING_EXHAUSTED = 4021  # wallet cannot cover the next live minute
+CLOSE_BILLING_EXHAUSTED = 4021  # no subscription entitlement / daily minutes spent
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
@@ -264,8 +263,8 @@ MSG_USER_SPEECH_STARTED = "user.speech_started"  # provider VAD barge-in signal 
 MSG_MIC_UNLOCK = "mic.unlock"  # tutor asked a direct question needing an answer
 MSG_MIC_LOCK = "mic.lock"  # answer turn finished/cancelled
 MSG_SESSION_ENDED = "session.ended"
-MSG_BILLING_TICK = "billing.tick"  # a live minute was prepaid (wallet display)
-MSG_BILLING_EXHAUSTED = "billing.exhausted"  # balance cannot cover next minute; session ends
+MSG_BILLING_TICK = "billing.tick"  # a live minute was consumed from today's allowance
+MSG_BILLING_EXHAUSTED = "billing.exhausted"  # no entitlement or daily minutes spent; session ends
 MSG_ERROR = "error"
 MSG_PONG = "pong"
 
@@ -623,13 +622,16 @@ class LessonSocket:
     # consecutive-recovery counter (reset whenever tutor audio arrives).
     idle_watchdog_task: asyncio.Task[None] | None = None
     idle_recovery_count: int = 0
-    # Per-minute wallet billing (live lessons only, when payments are on):
-    # the current prepaid minute's monotonic deadline and its ticker task.
+    # Subscription daily-allowance billing (live lessons only, when
+    # subscriptions are on): the current prepaid minute's monotonic
+    # deadline and its ticker task. ``billing_prepaid`` marks whether the
+    # current minute was prepaid from today's allowance in this stint
+    # (vs funded by banked credit), so disconnect can return unused
+    # seconds to today's allowance exactly once.
     billing_task: asyncio.Task[None] | None = None
     billing_enabled: bool = False
     billing_deadline: float = 0.0
-    billing_price_kobo: int = 0
-    billing_currency: str = "NGN"  # pool actually billed (NGN | USD)
+    billing_prepaid: bool = False
     # Actual Qwen token usage + live time for this socket, accumulated from
     # real ``response.done`` usage blocks and flushed incrementally to the
     # lesson row (see ``_flush_session_stats``). Pending counters hold only
@@ -1126,31 +1128,23 @@ class LessonRealtimeHub:
                 }
             )
 
-            # Wallet gate: prepaid per-minute billing starts with the live
-            # session. No Qwen session (and no model spend) for a student
-            # who cannot cover the next minute; banked credit seconds from
-            # a disconnected prepaid minute are consumed first.
+            # Subscription gate: prepaid daily minutes start with the live
+            # session. No Qwen session (and no model spend) without an
+            # entitled subscription or with today's minutes spent; banked
+            # credit seconds from a disconnected minute are consumed first.
             async with session_scope() as _billing_db:
                 _decision = await live_billing.begin_live_billing(
                     _billing_db, socket.student_id, lesson_id, get_settings()
                 )
             socket.billing_enabled = _decision.enabled
-            socket.billing_price_kobo = _decision.price_kobo
-            socket.billing_currency = _decision.currency
+            socket.billing_prepaid = _decision.credit_seconds == 0
             if _decision.enabled and not _decision.allowed:
                 await websocket.send_json(
-                    {
-                        MSG_TYPE: MSG_BILLING_EXHAUSTED,
-                        "lesson_id": lesson_id,
-                        "balance_ngn": format_kobo(_decision.balance_kobo),
-                        "price_per_minute_ngn": format_kobo(_decision.price_kobo),
-                        "currency": _decision.currency,
-                        **({"balance_usd": format_kobo(_decision.balance_minor), "price_per_minute_usd": format_kobo(_decision.price_minor)} if _decision.currency == "USD" else {}),
-                        "billed_minutes": _decision.billed_minutes,
-                    }
+                    self._billing_payload_dict(MSG_BILLING_EXHAUSTED, lesson_id, _decision)
                 )
                 await websocket.close(
-                    code=CLOSE_BILLING_EXHAUSTED, reason="wallet_exhausted"
+                    code=CLOSE_BILLING_EXHAUSTED,
+                    reason=_decision.reason or "subscription_exhausted",
                 )
                 return
             if _decision.enabled:
@@ -1158,16 +1152,7 @@ class LessonRealtimeHub:
                     _decision.credit_seconds or live_billing.MINUTE_SECONDS
                 )
                 await websocket.send_json(
-                    {
-                        MSG_TYPE: MSG_BILLING_TICK,
-                        "lesson_id": lesson_id,
-                        "minute_index": _decision.minute_index,
-                        "balance_ngn": format_kobo(_decision.balance_kobo),
-                        "price_per_minute_ngn": format_kobo(_decision.price_kobo),
-                        "currency": _decision.currency,
-                        **({"balance_usd": format_kobo(_decision.balance_minor), "price_per_minute_usd": format_kobo(_decision.price_minor)} if _decision.currency == "USD" else {}),
-                        "billed_minutes": _decision.billed_minutes,
-                    }
+                    self._billing_payload_dict(MSG_BILLING_TICK, lesson_id, _decision)
                 )
 
             # Load lesson detail + board snapshot + transcript cursor for session.ready.
@@ -1402,12 +1387,18 @@ class LessonRealtimeHub:
             return
         remaining = socket.billing_deadline - time.monotonic()
         socket.billing_deadline = 0.0
+        release = int(remaining) if socket.billing_prepaid else 0
+        socket.billing_prepaid = False
         if remaining <= 1 or remaining >= live_billing.MINUTE_SECONDS:
             return
         try:
             async with session_scope() as db:
                 await live_billing.store_billing_credit(
-                    db, socket.lesson_id, remaining
+                    db,
+                    socket.lesson_id,
+                    remaining,
+                    student_id=socket.student_id,
+                    release_seconds=release,
                 )
         except Exception:  # pragma: no cover - credit is best-effort
             logger.warning(
@@ -1541,14 +1532,36 @@ class LessonRealtimeHub:
                 exc_info=True,
             )
 
+    @staticmethod
+    def _billing_payload_dict(
+        msg_type: str, lesson_id: str, decision: live_billing.BillingDecision
+    ) -> dict[str, Any]:
+        return {
+            MSG_TYPE: msg_type,
+            "lesson_id": lesson_id,
+            "minute_index": decision.minute_index,
+            "billed_minutes": decision.billed_minutes,
+            "reason": decision.reason,
+            "subscription_status": decision.subscription_status,
+            "daily_limit_minutes": decision.daily_limit_minutes,
+            "daily_seconds_used": decision.daily_seconds_used,
+            "daily_seconds_remaining": decision.daily_seconds_remaining,
+            "daily_minutes_remaining": decision.daily_seconds_remaining // 60,
+            "period_end": (
+                decision.period_end.isoformat() if decision.period_end else None
+            ),
+            "cancel_at_period_end": decision.cancel_at_period_end,
+        }
+
     async def _billing_loop(self, socket: LessonSocket) -> None:
         """Prepaid-minute ticker for one live lesson socket.
 
-        Sleeps until the current prepaid minute elapses, debits the next
-        minute, and repeats. When the wallet cannot cover the next minute
-        the lesson is ended server-side, ``billing.exhausted`` is sent,
-        and the socket closes with ``CLOSE_BILLING_EXHAUSTED`` — the
-        client shows the top-up alert instead of reconnecting.
+        Sleeps until the current prepaid minute elapses, consumes the
+        next minute from today's allowance, and repeats. When there is
+        no entitlement or today's minutes are spent, the lesson is ended
+        server-side, ``billing.exhausted`` is sent, and the socket closes
+        with ``CLOSE_BILLING_EXHAUSTED`` — the client shows the
+        subscription sheet instead of reconnecting.
         """
         try:
             while not socket.closed.is_set():
@@ -1564,6 +1577,7 @@ class LessonRealtimeHub:
                 if not decision.enabled:
                     return
                 if decision.allowed:
+                    socket.billing_prepaid = True
                     # Advance from the previous deadline (not from now) so
                     # charge latency does not stretch billed minutes; if
                     # the DB charge itself stalled past the boundary,
@@ -1578,28 +1592,15 @@ class LessonRealtimeHub:
                         else now + live_billing.MINUTE_SECONDS
                     )
                     await socket.websocket.send_json(
-                        {
-                            MSG_TYPE: MSG_BILLING_TICK,
-                            "lesson_id": socket.lesson_id,
-                            "minute_index": decision.minute_index,
-                            "balance_ngn": format_kobo(decision.balance_kobo),
-                            "price_per_minute_ngn": format_kobo(decision.price_kobo),
-                            "currency": decision.currency,
-                            **({"balance_usd": format_kobo(decision.balance_minor), "price_per_minute_usd": format_kobo(decision.price_minor)} if decision.currency == "USD" else {}),
-                            "billed_minutes": decision.billed_minutes,
-                        }
+                        self._billing_payload_dict(
+                            MSG_BILLING_TICK, socket.lesson_id, decision
+                        )
                     )
                     continue
                 await socket.websocket.send_json(
-                    {
-                        MSG_TYPE: MSG_BILLING_EXHAUSTED,
-                        "lesson_id": socket.lesson_id,
-                        "balance_ngn": format_kobo(decision.balance_kobo),
-                        "price_per_minute_ngn": format_kobo(decision.price_kobo),
-                        "currency": decision.currency,
-                        **({"balance_usd": format_kobo(decision.balance_minor), "price_per_minute_usd": format_kobo(decision.price_minor)} if decision.currency == "USD" else {}),
-                        "billed_minutes": decision.billed_minutes,
-                    }
+                    self._billing_payload_dict(
+                        MSG_BILLING_EXHAUSTED, socket.lesson_id, decision
+                    )
                 )
                 socket.lesson_finished = True
                 try:
@@ -1607,7 +1608,7 @@ class LessonRealtimeHub:
                         lesson = await db.get(Lesson, socket.lesson_id)
                         if lesson is not None:
                             await lessons_service.end_lesson(
-                                db, lesson, reason="wallet_exhausted"
+                                db, lesson, reason="subscription_exhausted"
                             )
                 except Exception:  # pragma: no cover - lesson end is best-effort here
                     logger.warning(
@@ -1617,7 +1618,8 @@ class LessonRealtimeHub:
                     )
                 try:
                     await socket.websocket.close(
-                        code=CLOSE_BILLING_EXHAUSTED, reason="wallet_exhausted"
+                        code=CLOSE_BILLING_EXHAUSTED,
+                        reason=decision.reason or "subscription_exhausted",
                     )
                 except Exception:  # pragma: no cover - best effort
                     pass

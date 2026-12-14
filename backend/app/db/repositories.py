@@ -32,6 +32,8 @@ from app.db.models import (
     User,
     VideoSearchCache,
     VideoWatchHistory,
+    Subscription,
+    SubscriptionDailyUsage,
     Wallet,
     WalletTopup,
     WalletTransaction,
@@ -554,8 +556,8 @@ async def delete_student_data(db: AsyncSession, student_id: str) -> None:
     """
     lesson_ids = select(Lesson.id).where(Lesson.student_id == student_id)
 
-    # Wallet rows (and the Bachs webhook deliveries that funded them)
-    # belong to the student just like lessons do.
+    # Wallet rows (historical ledger) and the current subscription belong
+    # to the student just like lessons do.
     topup_references = (
         await db.execute(
             select(WalletTopup.reference).where(WalletTopup.student_id == student_id)
@@ -566,6 +568,14 @@ async def delete_student_data(db: AsyncSession, student_id: str) -> None:
     )
     await db.execute(delete(WalletTopup).where(WalletTopup.student_id == student_id))
     await db.execute(delete(Wallet).where(Wallet.student_id == student_id))
+    await db.execute(
+        delete(SubscriptionDailyUsage).where(
+            SubscriptionDailyUsage.student_id == student_id
+        )
+    )
+    await db.execute(
+        delete(Subscription).where(Subscription.student_id == student_id)
+    )
     if topup_references:
         await db.execute(
             delete(BachsWebhookEvent).where(

@@ -45,7 +45,6 @@ logging.getLogger("app.realtime").setLevel(logging.INFO)
 _STATUS_TO_CODE: dict[int, str] = {
     400: ErrorCode.INVALID_ARGUMENTS,
     401: ErrorCode.UNAUTHORIZED,
-    402: ErrorCode.INSUFFICIENT_FUNDS,
     403: ErrorCode.FORBIDDEN,
     404: ErrorCode.NOT_FOUND,
     405: ErrorCode.INVALID_ARGUMENTS,
