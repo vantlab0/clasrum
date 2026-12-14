@@ -41,7 +41,10 @@ class Settings(BaseSettings):
 
     # --- Bachs subscriptions (Clasrum Unlimited) --------------------------
     # The only paid plan: $29.00/month USD card subscription granting
-    # `subscription_daily_minutes` of live tutoring per day (30 = 900/month).
+    # `subscription_period_minutes` of live tutoring per billing period
+    # (900 min/month, flexible across days; displayed to users simply as
+    # "Unlimited" — the monthly pool is enforced server-side and resets
+    # on renewal).
     # Pay-as-you-go wallet top-ups/debits were removed; live sessions are
     # gated by subscription entitlement + today's remaining minutes (see
     # payments.live_billing). Subscriptions stay off until both the flag
@@ -49,7 +52,7 @@ class Settings(BaseSettings):
     # remain free exactly as in development.
     subscriptions_enabled: bool = False
     subscription_price_usd_cents: int = 2900
-    subscription_daily_minutes: int = 30
+    subscription_period_minutes: int = 900
     # Days of access kept after a failed renewal while Bachs retries
     # (retries at +1d/+3d/+5d, so ~9 days covers the recovery window).
     subscription_past_due_grace_days: int = 9

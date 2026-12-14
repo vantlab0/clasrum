@@ -100,7 +100,7 @@ CLOSE_SUPERSEDED = 4001  # newer socket took the lease
 CLOSE_FORBIDDEN = 4003  # not the lesson owner
 CLOSE_LESSON_ENDED = 4004
 CLOSE_QWEN_UNAVAILABLE = 4010
-CLOSE_BILLING_EXHAUSTED = 4021  # no subscription entitlement / daily minutes spent
+CLOSE_BILLING_EXHAUSTED = 4021  # no subscription entitlement / monthly usage spent
 
 # Guard rails for automatic teaching continuation. Student speech resets the
 # counter; a silent/empty model turn cannot spin forever.
@@ -263,8 +263,8 @@ MSG_USER_SPEECH_STARTED = "user.speech_started"  # provider VAD barge-in signal 
 MSG_MIC_UNLOCK = "mic.unlock"  # tutor asked a direct question needing an answer
 MSG_MIC_LOCK = "mic.lock"  # answer turn finished/cancelled
 MSG_SESSION_ENDED = "session.ended"
-MSG_BILLING_TICK = "billing.tick"  # a live minute was consumed from today's allowance
-MSG_BILLING_EXHAUSTED = "billing.exhausted"  # no entitlement or daily minutes spent; session ends
+MSG_BILLING_TICK = "billing.tick"  # a live minute was consumed from the monthly pool
+MSG_BILLING_EXHAUSTED = "billing.exhausted"  # no entitlement or monthly usage spent; session ends
 MSG_ERROR = "error"
 MSG_PONG = "pong"
 
@@ -622,12 +622,12 @@ class LessonSocket:
     # consecutive-recovery counter (reset whenever tutor audio arrives).
     idle_watchdog_task: asyncio.Task[None] | None = None
     idle_recovery_count: int = 0
-    # Subscription daily-allowance billing (live lessons only, when
+    # Subscription monthly-allowance billing (live lessons only, when
     # subscriptions are on): the current prepaid minute's monotonic
     # deadline and its ticker task. ``billing_prepaid`` marks whether the
-    # current minute was prepaid from today's allowance in this stint
+    # current minute was prepaid from the monthly pool in this stint
     # (vs funded by banked credit), so disconnect can return unused
-    # seconds to today's allowance exactly once.
+    # seconds to the pool exactly once.
     billing_task: asyncio.Task[None] | None = None
     billing_enabled: bool = False
     billing_deadline: float = 0.0
@@ -1128,9 +1128,9 @@ class LessonRealtimeHub:
                 }
             )
 
-            # Subscription gate: prepaid daily minutes start with the live
+            # Subscription gate: prepaid monthly minutes start with the live
             # session. No Qwen session (and no model spend) without an
-            # entitled subscription or with today's minutes spent; banked
+            # entitled subscription or with the monthly minutes spent; banked
             # credit seconds from a disconnected minute are consumed first.
             async with session_scope() as _billing_db:
                 _decision = await live_billing.begin_live_billing(
@@ -1543,10 +1543,10 @@ class LessonRealtimeHub:
             "billed_minutes": decision.billed_minutes,
             "reason": decision.reason,
             "subscription_status": decision.subscription_status,
-            "daily_limit_minutes": decision.daily_limit_minutes,
-            "daily_seconds_used": decision.daily_seconds_used,
-            "daily_seconds_remaining": decision.daily_seconds_remaining,
-            "daily_minutes_remaining": decision.daily_seconds_remaining // 60,
+            "period_limit_minutes": decision.period_limit_minutes,
+            "period_seconds_used": decision.period_seconds_used,
+            "period_seconds_remaining": decision.period_seconds_remaining,
+            "period_minutes_remaining": decision.period_seconds_remaining // 60,
             "period_end": (
                 decision.period_end.isoformat() if decision.period_end else None
             ),
@@ -1557,8 +1557,8 @@ class LessonRealtimeHub:
         """Prepaid-minute ticker for one live lesson socket.
 
         Sleeps until the current prepaid minute elapses, consumes the
-        next minute from today's allowance, and repeats. When there is
-        no entitlement or today's minutes are spent, the lesson is ended
+        next minute from the monthly pool, and repeats. When there is
+        no entitlement or the monthly minutes are spent, the lesson is ended
         server-side, ``billing.exhausted`` is sent, and the socket closes
         with ``CLOSE_BILLING_EXHAUSTED`` — the client shows the
         subscription sheet instead of reconnecting.

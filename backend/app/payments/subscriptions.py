@@ -1,7 +1,9 @@
 """Subscription service (Clasrum Unlimited) — replaces the wallet service.
 
 One plan: a $29/month Bachs USD-card subscription granting
-``settings.subscription_daily_minutes`` of live tutoring per UTC day.
+``settings.subscription_period_minutes`` (900) of live tutoring per
+billing period, flexible across days. Users see simply "Unlimited";
+the monthly pool is enforced server-side and resets on renewal.
 Access is granted/revoked exclusively from Bachs
 ``customer.subscription.*`` / ``invoice.paid`` webhooks (the subscription
 object is saved whole on every event); the checkout redirect is never
@@ -112,13 +114,18 @@ def check_entitlement(
 
 
 # ---------------------------------------------------------------------------
-# daily allowance accounting (whole prepaid minutes)
+# period allowance accounting (whole prepaid minutes)
+#
+# Usage is stored as per-day counters (subscription_daily_usage rows) and
+# summed over the current billing period: minutes spent on any day draw
+# from the same monthly pool, which resets when Bachs starts a new
+# period (rows before the new current_period_start stop counting).
 # ---------------------------------------------------------------------------
 
 
-def daily_limit_seconds(settings: Settings) -> int:
+def period_limit_seconds(settings: Settings) -> int:
     try:
-        minutes = int(settings.subscription_daily_minutes or 0)
+        minutes = int(settings.subscription_period_minutes or 0)
     except (TypeError, ValueError):
         return 0
     return max(0, minutes) * 60
@@ -144,42 +151,67 @@ async def _usage_row(
     return row
 
 
-async def seconds_used_today(
-    db: AsyncSession, student_id: str, *, on: date | None = None
+async def seconds_used_in_period(
+    db: AsyncSession,
+    student_id: str,
+    period_start: datetime | None,
+    *,
+    period_end: datetime | None = None,
 ) -> int:
-    row = await _usage_row(db, student_id, on or utcnow().date(), create=False)
-    return int(row.seconds_used or 0) if row is not None else 0
+    """Seconds consumed since the current period started (all days)."""
+    from sqlalchemy import func
+
+    start_date = _as_aware(period_start).date() if period_start else date.min
+    stmt = (
+        select(func.coalesce(func.sum(SubscriptionDailyUsage.seconds_used), 0))
+        .where(
+            SubscriptionDailyUsage.student_id == student_id,
+            SubscriptionDailyUsage.usage_date >= start_date,
+        )
+    )
+    total = (await db.execute(stmt)).scalar_one()
+    return int(total or 0)
 
 
 async def try_consume_minute(
-    db: AsyncSession, student_id: str, limit_seconds: int, *, on: date | None = None
+    db: AsyncSession,
+    student_id: str,
+    limit_seconds: int,
+    *,
+    period_start: datetime | None = None,
 ) -> int | None:
-    """Atomically consume one prepaid minute. Returns the new seconds-used
-    total, or None when today's allowance cannot cover another minute."""
+    """Consume one prepaid minute from the current period's pool.
+
+    Returns the new period-used total (seconds), or None when the monthly
+    pool cannot cover another minute. The minute is booked on today's
+    per-day counter row; the pool check sums every day since the period
+    started, so usage carries across days until renewal.
+    """
     if limit_seconds < 60:
         return None
-    await _usage_row(db, student_id, on or utcnow().date(), create=True)
-    result = await db.execute(
+    await _usage_row(db, student_id, utcnow().date(), create=True)
+    used = await seconds_used_in_period(db, student_id, period_start)
+    if used + 60 > limit_seconds:
+        return None
+    await db.execute(
         update(SubscriptionDailyUsage)
         .where(
             SubscriptionDailyUsage.student_id == student_id,
-            SubscriptionDailyUsage.usage_date == (on or utcnow().date()),
-            SubscriptionDailyUsage.seconds_used <= limit_seconds - 60,
+            SubscriptionDailyUsage.usage_date == utcnow().date(),
         )
         .values(
             seconds_used=SubscriptionDailyUsage.seconds_used + 60,
             updated_at=utcnow(),
         )
     )
-    if result.rowcount != 1:
-        return None
-    return await seconds_used_today(db, student_id, on=on)
+    await db.flush()
+    return used + 60
 
 
 async def release_seconds(
     db: AsyncSession, student_id: str, seconds: int, *, on: date | None = None
 ) -> None:
-    """Return unused prepaid seconds to today's allowance (floored at 0)."""
+    """Return unused prepaid seconds to the current period pool (floored at 0)."""
     if seconds <= 0:
         return
     row = await _usage_row(db, student_id, on or utcnow().date(), create=False)
@@ -488,18 +520,20 @@ async def overview_dto(
 ) -> dtos.SubscriptionOverview:
     sub = await get_subscription(db, student.id)
     entitlement = check_entitlement(sub, settings)
-    limit_seconds = daily_limit_seconds(settings)
-    used = await seconds_used_today(db, student.id)
+    limit_seconds = period_limit_seconds(settings)
+    used = await seconds_used_in_period(
+        db, student.id, sub.current_period_start if sub else None
+    )
     price_cents = subscription_price_cents(settings)
     return dtos.SubscriptionOverview(
         status=(sub.status.lower() if sub and sub.status else "none"),
         entitled=entitlement.entitled,
         price_usd=format_usd_cents(price_cents),
         price_usd_cents=price_cents,
-        daily_minutes_limit=max(0, int(settings.subscription_daily_minutes or 0)),
-        daily_seconds_limit=limit_seconds,
-        daily_seconds_used=used,
-        daily_minutes_remaining=max(0, (limit_seconds - used) // 60),
+        period_minutes_limit=max(0, int(settings.subscription_period_minutes or 0)),
+        period_seconds_limit=limit_seconds,
+        period_seconds_used=used,
+        period_minutes_remaining=max(0, (limit_seconds - used) // 60),
         current_period_start=_as_aware(sub.current_period_start) if sub else None,
         current_period_end=_as_aware(sub.current_period_end) if sub else None,
         next_billed_at=_as_aware(sub.next_billed_at) if sub else None,

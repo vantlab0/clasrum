@@ -31,8 +31,6 @@ class SubscriptionOverview {
     required this.entitled,
     required this.paymentsEnabled,
     this.priceUsd = '29.00',
-    this.dailyMinutesLimit = 30,
-    this.dailyMinutesRemaining = 0,
     this.currentPeriodEnd,
     this.cancelAtPeriodEnd = false,
   });
@@ -42,8 +40,6 @@ class SubscriptionOverview {
   final bool entitled;
   final bool paymentsEnabled;
   final String priceUsd;
-  final int dailyMinutesLimit;
-  final int dailyMinutesRemaining;
   final String? currentPeriodEnd;
   final bool cancelAtPeriodEnd;
 
@@ -55,9 +51,6 @@ class SubscriptionOverview {
       entitled: json['entitled'] == true,
       paymentsEnabled: json['payments_enabled'] == true,
       priceUsd: json['price_usd'] as String? ?? '29.00',
-      dailyMinutesLimit: (json['daily_minutes_limit'] as num?)?.toInt() ?? 30,
-      dailyMinutesRemaining:
-          (json['daily_minutes_remaining'] as num?)?.toInt() ?? 0,
       currentPeriodEnd: json['current_period_end'] as String?,
       cancelAtPeriodEnd: json['cancel_at_period_end'] == true,
     );

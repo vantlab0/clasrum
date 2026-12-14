@@ -52,17 +52,16 @@ void main() {
         type: RealtimeMessageType.billingExhausted,
         payload: <String, dynamic>{
           'type': 'billing.exhausted',
-          'reason': 'daily_limit',
+          'reason': 'period_limit',
           'subscription_status': 'active',
-          'daily_limit_minutes': 30,
-          'daily_minutes_remaining': 0,
+          'period_limit_minutes': 900,
+          'period_seconds_remaining': 0,
           'period_end': '2027-01-15T12:00:00.000Z',
         },
       );
-      expect(exhausted.billingReason, 'daily_limit');
+      expect(exhausted.billingReason, 'period_limit');
       expect(exhausted.billingSubscriptionStatus, 'active');
-      expect(exhausted.billingDailyLimitMinutes, 30);
-      expect(exhausted.billingDailyMinutesRemaining, 0);
+      expect(exhausted.billingPeriodLimitMinutes, 900);
       expect(exhausted.billingPeriodEnd, '2027-01-15T12:00:00.000Z');
 
       final tick = RealtimeMessage(
@@ -70,12 +69,11 @@ void main() {
         payload: <String, dynamic>{
           'type': 'billing.tick',
           'minute_index': 3,
-          'daily_limit_minutes': 30,
-          'daily_minutes_remaining': 27,
+          'period_limit_minutes': 900,
         },
       );
       expect(tick.billingMinuteIndex, 3);
-      expect(tick.billingDailyMinutesRemaining, 27);
+      expect(tick.billingPeriodLimitMinutes, 900);
     });
 
     test('recognizes session.error as error', () {

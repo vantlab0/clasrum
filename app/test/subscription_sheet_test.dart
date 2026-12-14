@@ -37,10 +37,10 @@ void main() {
             'entitled': entitled,
             'price_usd': '29.00',
             'price_usd_cents': 2900,
-            'daily_minutes_limit': 30,
-            'daily_seconds_limit': 1800,
-            'daily_seconds_used': (30 - minutesRemaining) * 60,
-            'daily_minutes_remaining': minutesRemaining,
+            'period_minutes_limit': 900,
+            'period_seconds_limit': 54000,
+            'period_seconds_used': 0,
+            'period_minutes_remaining': 900,
             'current_period_start': '2026-12-15T12:00:00.000Z',
             'current_period_end': '2027-01-15T12:00:00.000Z',
             'next_billed_at': '2027-01-15T12:00:00.000Z',
@@ -75,11 +75,11 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Clasrum Unlimited'), findsOneWidget);
-    expect(find.text('\$29/month'), findsOneWidget);
-    expect(find.text('30 minutes every day'), findsOneWidget);
+    expect(find.text('Unlimited'), findsOneWidget);
+    expect(find.text('\$29/month · Cancel anytime'), findsOneWidget);
+    expect(find.textContaining('minutes every'), findsNothing);
     expect(find.byKey(const ValueKey<String>('subscription-subscribe-button')),
         findsOneWidget);
-    expect(find.text('Cancel anytime'), findsOneWidget);
     // No wallet/top-up remnants.
     expect(find.textContaining('Wallet'), findsNothing);
     expect(find.textContaining('Top up'), findsNothing);
@@ -94,7 +94,8 @@ void main() {
         .pumpWidget(harness(fakeClient(entitled: true, minutesRemaining: 17)));
     await tester.pumpAndSettle();
 
-    expect(find.text('17 min left today'), findsOneWidget);
+    expect(find.text('Unlimited'), findsOneWidget);
+    expect(find.textContaining('min left'), findsNothing);
     expect(find.text('Renews Jan 15, 2027'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('subscription-cancel-button')),
         findsOneWidget);
@@ -163,7 +164,7 @@ void main() {
     expect(tapped, 'subscribe');
   });
 
-  testWidgets('daily limit dialog only offers done', (tester) async {
+  testWidgets('monthly limit dialog only offers done', (tester) async {
     tester.view.physicalSize = const Size(420, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -173,8 +174,8 @@ void main() {
       MaterialApp(
         home: Scaffold(
           body: SubscriptionRequiredDialog(
-            reason: 'daily_limit',
-            dailyLimitMinutes: 30,
+            reason: 'period_limit',
+            periodEnd: '2027-01-15T12:00:00.000Z',
             onSubscribe: () => tapped = 'subscribe',
             onDone: () => tapped = 'done',
           ),
@@ -183,7 +184,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Daily minutes used'), findsOneWidget);
+    expect(find.text('Monthly limit reached'), findsOneWidget);
+    expect(find.textContaining('resets Jan 15, 2027'), findsOneWidget);
     expect(find.text('Subscribe'), findsNothing);
     await tester.tap(find.text('Done'));
     await tester.pump();

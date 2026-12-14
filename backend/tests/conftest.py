@@ -40,6 +40,10 @@ os.environ["JWT_EXPIRES_MINUTES"] = "60"
 os.environ["QWEN_API_KEY"] = ""
 os.environ["NOTES_API_KEY"] = ""
 os.environ["CORS_ORIGINS"] = '["*"]'
+# Subscription gating off by default in tests (env vars beat backend/.env,
+# which enables subscriptions in production); billing tests opt in via
+# their own fixture.
+os.environ["SUBSCRIPTIONS_ENABLED"] = "false"
 
 
 def _module_exists(name: str) -> bool:

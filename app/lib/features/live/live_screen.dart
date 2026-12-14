@@ -119,7 +119,7 @@ class _LiveScreenState extends State<LiveScreen>
   // Subscription billing: latest tick values + one-shot alert guard.
   bool _billingAlertShowing = false;
   String? _billingReason;
-  int? _billingDailyLimitMinutes;
+  String? _billingPeriodEnd;
   bool _micFirstFrameReported = false;
   DateTime? _lastMicDiagAt;
   Timer? _autoMicRestartTimer;
@@ -401,8 +401,8 @@ class _LiveScreenState extends State<LiveScreen>
     await widget.client.connect(lessonId: lessonId);
   }
 
-  /// Subscription gate ended the lesson (no entitlement, or today's
-  /// minutes spent): stop audio/mic locally, disconnect intentionally so
+  /// Subscription gate ended the lesson (no entitlement, or the monthly
+  /// usage spent): stop audio/mic locally, disconnect intentionally so
   /// the client never auto-reconnects against the gate, then show the
   /// alert. Its Subscribe button opens the subscription sheet; either
   /// way the live screen exits afterwards because the server ended it.
@@ -421,7 +421,7 @@ class _LiveScreenState extends State<LiveScreen>
     final subscribe = await showSubscriptionRequiredDialog(
       context,
       reason: _billingReason ?? '',
-      dailyLimitMinutes: _billingDailyLimitMinutes ?? 30,
+      periodEnd: _billingPeriodEnd,
     );
     if (!mounted) return;
     if (subscribe) {
@@ -927,8 +927,7 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.billingTick:
         setState(() {
           _billingReason = message.billingReason ?? _billingReason;
-          _billingDailyLimitMinutes =
-              message.billingDailyLimitMinutes ?? _billingDailyLimitMinutes;
+          _billingPeriodEnd = message.billingPeriodEnd ?? _billingPeriodEnd;
         });
         break;
       case RealtimeMessageType.billingExhausted:
@@ -936,8 +935,7 @@ class _LiveScreenState extends State<LiveScreen>
         // the lesson and is closing the socket (4021, no auto-reconnect).
         setState(() {
           _billingReason = message.billingReason ?? _billingReason;
-          _billingDailyLimitMinutes =
-              message.billingDailyLimitMinutes ?? _billingDailyLimitMinutes;
+          _billingPeriodEnd = message.billingPeriodEnd ?? _billingPeriodEnd;
         });
         unawaited(_showSubscriptionModal());
         break;

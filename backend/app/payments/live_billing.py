@@ -1,16 +1,18 @@
 """Subscription live-tutorial gating (server-authoritative).
 
-Model: Clasrum Unlimited subscribers get ``subscription_daily_minutes``
-(30) of live tutoring per UTC day. Minutes are **prepaid**: starting (or
+Model: Clasrum Unlimited subscribers get ``subscription_period_minutes``
+(900) of live tutoring per billing period, usable on any days (shown to
+users simply as "Unlimited"). When the monthly pool is spent the student
+waits for the next renewal. Minutes are **prepaid**: starting (or
 resuming) a live session consumes the next minute up front; the realtime
 hub ticks every 60s and consumes the following minute. When there is no
-entitled subscription, or today's allowance is spent, the hub ends the
+entitled subscription, or the monthly pool is spent, the hub ends the
 lesson and the client shows the subscription sheet — the student never
 consumes unentitled time.
 
 Disconnecting mid-minute banks the unused seconds as
 ``billing_credit_seconds`` in the lesson metadata (and returns them to
-today's allowance when that minute was prepaid today); the next session
+the period pool when that minute was prepaid in this stint); the next session
 first consumes that credit before consuming a new minute.
 
 When subscriptions are not configured/enabled (``payments_ready`` False,
@@ -44,12 +46,12 @@ class BillingDecision:
     credit_seconds: int = 0
     minute_index: int | None = None
     billed_minutes: int = 0
-    # ok | no_subscription | subscription_expired | daily_limit
+    # ok | no_subscription | subscription_expired | period_limit
     reason: str = ""
     subscription_status: str = "none"
-    daily_limit_minutes: int = 0
-    daily_seconds_used: int = 0
-    daily_seconds_remaining: int = 0
+    period_limit_minutes: int = 0
+    period_seconds_used: int = 0
+    period_seconds_remaining: int = 0
     period_end: datetime | None = None
     cancel_at_period_end: bool = False
 
@@ -73,12 +75,12 @@ def _credit_seconds(lesson: Lesson) -> int:
     return min(MINUTE_SECONDS - 1, max(0, seconds))
 
 
-def _daily_fields(settings: Settings, used: int) -> dict:
-    limit = subscriptions.daily_limit_seconds(settings)
+def _period_fields(settings: Settings, used: int) -> dict:
+    limit = subscriptions.period_limit_seconds(settings)
     return {
-        "daily_limit_minutes": max(0, int(settings.subscription_daily_minutes or 0)),
-        "daily_seconds_used": int(used),
-        "daily_seconds_remaining": max(0, limit - int(used)),
+        "period_limit_minutes": max(0, int(settings.subscription_period_minutes or 0)),
+        "period_seconds_used": int(used),
+        "period_seconds_remaining": max(0, limit - int(used)),
     }
 
 
@@ -94,8 +96,10 @@ async def _decision(
     credit_seconds: int = 0,
     minute_index: int | None = None,
 ) -> BillingDecision:
-    used = await subscriptions.seconds_used_today(db, student_id)
     sub = entitlement.subscription
+    used = await subscriptions.seconds_used_in_period(
+        db, student_id, sub.current_period_start if sub else None
+    )
     return BillingDecision(
         enabled=True,
         allowed=allowed,
@@ -106,7 +110,7 @@ async def _decision(
         subscription_status=(sub.status.lower() if sub and sub.status else "none"),
         period_end=subscriptions._as_aware(sub.current_period_end) if sub else None,
         cancel_at_period_end=bool(sub.cancel_at_period_end) if sub else False,
-        **_daily_fields(settings, used),
+        **_period_fields(settings, used),
     )
 
 
@@ -189,16 +193,25 @@ async def _consume_next_minute(
     *,
     entitlement: subscriptions.Entitlement,
 ) -> BillingDecision:
-    limit = subscriptions.daily_limit_seconds(settings)
-    used_after = await subscriptions.try_consume_minute(db, student_id, limit)
+    limit = subscriptions.period_limit_seconds(settings)
+    used_after = await subscriptions.try_consume_minute(
+        db,
+        student_id,
+        limit,
+        period_start=(
+            entitlement.subscription.current_period_start
+            if entitlement.subscription
+            else None
+        ),
+    )
     if used_after is None:
         logger.info(
-            "live billing daily limit reached lesson=%s student=%s",
+            "live billing period limit reached lesson=%s student=%s",
             lesson.id, student_id,
         )
         return await _decision(
             db, student_id, lesson, settings,
-            allowed=False, reason="daily_limit", entitlement=entitlement,
+            allowed=False, reason="period_limit", entitlement=entitlement,
         )
     billed = _billed_minutes(lesson) + 1
     meta = _metadata(lesson)
@@ -224,8 +237,8 @@ async def store_billing_credit(
 ) -> None:
     """Bank the unused remainder of a prepaid minute for the next session.
 
-    ``release_seconds`` returns those seconds to today's subscription
-    allowance — only for minutes prepaid from today's allowance in this
+    ``release_seconds`` returns those seconds to the period pool
+    — only for minutes prepaid from the pool in this
     stint (the hub passes 0 for credit-funded stints to avoid releasing
     the same seconds twice).
     """

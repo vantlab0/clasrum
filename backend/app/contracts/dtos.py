@@ -770,10 +770,10 @@ class SubscriptionOverview(WireModel):
     entitled: bool = False
     price_usd: str = "29.00"
     price_usd_cents: int = 2900
-    daily_minutes_limit: int = 30
-    daily_seconds_limit: int = 1800
-    daily_seconds_used: int = 0
-    daily_minutes_remaining: int = 0
+    period_minutes_limit: int = 900
+    period_seconds_limit: int = 54000
+    period_seconds_used: int = 0
+    period_minutes_remaining: int = 0
     current_period_start: OptUTCDateTime = None
     current_period_end: OptUTCDateTime = None
     next_billed_at: OptUTCDateTime = None

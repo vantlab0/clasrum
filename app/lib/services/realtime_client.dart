@@ -102,13 +102,8 @@ class RealtimeMessage {
   String? get billingReason => payload['reason']?.toString();
   String? get billingSubscriptionStatus =>
       payload['subscription_status']?.toString();
-  int? get billingDailyLimitMinutes {
-    final raw = payload['daily_limit_minutes'];
-    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
-  }
-
-  int? get billingDailyMinutesRemaining {
-    final raw = payload['daily_minutes_remaining'];
+  int? get billingPeriodLimitMinutes {
+    final raw = payload['period_limit_minutes'];
     return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
   }
 

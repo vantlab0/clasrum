@@ -29,7 +29,7 @@ def payments_on(monkeypatch):
     monkeypatch.setattr(settings, "bachs_api_key", "sk_sandbox_testkey")
     monkeypatch.setattr(settings, "bachs_webhook_secret", SECRET)
     monkeypatch.setattr(settings, "subscription_price_usd_cents", 2900)
-    monkeypatch.setattr(settings, "subscription_daily_minutes", 30)
+    monkeypatch.setattr(settings, "subscription_period_minutes", 900)
     monkeypatch.setattr(settings, "bachs_subscription_product_id", "")
     monkeypatch.setattr(settings, "bachs_checkout_success_url", "")
     monkeypatch.setattr(settings, "bachs_checkout_cancel_url", "")
@@ -157,9 +157,9 @@ async def test_webhook_created_grants_access_and_overview(
     assert body["entitled"] is True
     assert body["price_usd"] == "29.00"
     assert body["price_usd_cents"] == 2900
-    assert body["daily_minutes_limit"] == 30
-    assert body["daily_seconds_limit"] == 1800
-    assert body["daily_minutes_remaining"] == 30
+    assert body["period_minutes_limit"] == 900
+    assert body["period_seconds_limit"] == 54000
+    assert body["period_minutes_remaining"] == 900
     assert body["current_period_end"] is not None
 
     # Replay is safe (dedupe by event id).
@@ -263,4 +263,4 @@ async def test_overview_without_subscription(
     assert body["status"] == "none"
     assert body["entitled"] is False
     assert body["price_usd"] == "29.00"
-    assert body["daily_minutes_remaining"] == 30
+    assert body["period_minutes_remaining"] == 900

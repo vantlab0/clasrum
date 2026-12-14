@@ -11,7 +11,7 @@ import '../../core/widgets/pwony_icons.dart';
 import 'subscription_service.dart';
 
 /// Subscription bottom sheet (white, minimal): one central Subscribe
-/// button for Clasrum Unlimited — $29/month, 30 minutes every day.
+/// button for Clasrum Unlimited — unlimited, $29/month.
 /// Access is granted by the backend only after Bachs'
 /// `customer.subscription.created` webhook confirms the subscription;
 /// this sheet polls the overview after checkout instead of trusting the
@@ -378,7 +378,6 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
 
   List<Widget> _subscribeBody(SubscriptionOverview? overview) {
     final paymentsEnabled = overview?.paymentsEnabled ?? false;
-    final dailyMinutes = overview?.dailyMinutesLimit ?? 30;
     return <Widget>[
       const Text(
         'Clasrum Unlimited',
@@ -391,10 +390,10 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
         ),
       ),
       const SizedBox(height: 10),
-      Text(
-        _priceLabel(overview?.priceUsd ?? '29.00'),
+      const Text(
+        'Unlimited',
         textAlign: TextAlign.center,
-        style: const TextStyle(
+        style: TextStyle(
           color: AppColors.primary,
           fontSize: 34,
           fontWeight: FontWeight.w700,
@@ -403,7 +402,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
       ),
       const SizedBox(height: 6),
       Text(
-        '$dailyMinutes minutes every day',
+        '${_priceLabel(overview?.priceUsd ?? '29.00')} · Cancel anytime',
         textAlign: TextAlign.center,
         style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 15),
       ),
@@ -432,12 +431,6 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
               ),
       ),
-      const SizedBox(height: 12),
-      const Text(
-        'Cancel anytime',
-        textAlign: TextAlign.center,
-        style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5),
-      ),
     ];
   }
 
@@ -446,9 +439,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
         ? _formatDate(overview.currentPeriodEnd!)
         : '';
     return <Widget>[
-      Text(
-        '${overview.dailyMinutesRemaining} min left today',
-        key: const ValueKey<String>('subscription-minutes-left'),
+      const Text(
+        'Unlimited',
+        key: ValueKey<String>('subscription-unlimited'),
         textAlign: TextAlign.center,
         style: const TextStyle(
           color: AppColors.darkGraphite,
@@ -494,7 +487,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
 Future<bool> showSubscriptionRequiredDialog(
   BuildContext context, {
   String reason = '',
-  int dailyLimitMinutes = 30,
+  String? periodEnd,
 }) async {
   final result = await showDialog<bool>(
     context: context,
@@ -502,7 +495,7 @@ Future<bool> showSubscriptionRequiredDialog(
     barrierColor: Colors.black.withValues(alpha: 0.45),
     builder: (dialogContext) => SubscriptionRequiredDialog(
       reason: reason,
-      dailyLimitMinutes: dailyLimitMinutes,
+      periodEnd: periodEnd,
       onSubscribe: () => Navigator.of(dialogContext).pop(true),
       onDone: () => Navigator.of(dialogContext).pop(false),
     ),
@@ -511,23 +504,45 @@ Future<bool> showSubscriptionRequiredDialog(
 }
 
 /// Clean white alert shown when billing ends a live session: no
-/// subscription (Subscribe CTA) or today's minutes spent (Done only).
+/// subscription (Subscribe CTA) or the monthly usage spent (Done only).
 class SubscriptionRequiredDialog extends StatelessWidget {
   const SubscriptionRequiredDialog({
     super.key,
     this.reason = '',
-    this.dailyLimitMinutes = 30,
+    this.periodEnd,
     required this.onSubscribe,
     required this.onDone,
   });
 
   final String reason;
-  final int dailyLimitMinutes;
+
+  /// ISO period-end (next renewal) used for the reset date when the
+  /// monthly usage is spent.
+  final String? periodEnd;
   final VoidCallback onSubscribe;
   final VoidCallback onDone;
 
-  bool get _dailyLimit =>
-      reason == 'daily_limit' || reason == 'daily_minutes_exhausted';
+  bool get _periodLimit => reason == 'period_limit';
+
+  String? get _resetLabel {
+    final parsed = periodEnd == null ? null : DateTime.tryParse(periodEnd!);
+    if (parsed == null) return null;
+    const months = <String>[
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${months[parsed.month - 1]} ${parsed.day}, ${parsed.year}';
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -564,7 +579,7 @@ class SubscriptionRequiredDialog extends StatelessWidget {
             ),
             const SizedBox(height: 18),
             Text(
-              _dailyLimit ? 'Daily minutes used' : 'Subscribe to continue',
+              _periodLimit ? 'Monthly limit reached' : 'Subscribe to continue',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: AppColors.darkGraphite,
@@ -575,11 +590,11 @@ class SubscriptionRequiredDialog extends StatelessWidget {
             ),
             const SizedBox(height: 10),
             Text(
-              _dailyLimit
-                  ? "Today's $dailyLimitMinutes minutes are done. "
-                      'They reset tomorrow.'
+              _periodLimit
+                  ? 'Your monthly usage is complete. '
+                      'It resets ${_resetLabel ?? 'next month'}.'
                   : 'Live tutorials are part of Clasrum Unlimited — '
-                      '\$29/month for 30 minutes a day.',
+                      'unlimited learning for \$29/month.',
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: AppColors.mediumGraphite,
@@ -589,7 +604,7 @@ class SubscriptionRequiredDialog extends StatelessWidget {
             ),
             const SizedBox(height: 22),
             FilledButton(
-              onPressed: _dailyLimit ? onDone : onSubscribe,
+              onPressed: _periodLimit ? onDone : onSubscribe,
               style: FilledButton.styleFrom(
                 minimumSize: const Size.fromHeight(52),
                 shape: RoundedRectangleBorder(
@@ -597,12 +612,12 @@ class SubscriptionRequiredDialog extends StatelessWidget {
                 ),
               ),
               child: Text(
-                _dailyLimit ? 'Done' : 'Subscribe',
+                _periodLimit ? 'Done' : 'Subscribe',
                 style:
                     const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
             ),
-            if (!_dailyLimit) ...<Widget>[
+            if (!_periodLimit) ...<Widget>[
               const SizedBox(height: 6),
               TextButton(
                 onPressed: onDone,
