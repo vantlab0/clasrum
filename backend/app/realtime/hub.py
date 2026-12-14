@@ -629,6 +629,7 @@ class LessonSocket:
     billing_enabled: bool = False
     billing_deadline: float = 0.0
     billing_price_kobo: int = 0
+    billing_currency: str = "NGN"  # pool actually billed (NGN | USD)
     # Actual Qwen token usage + live time for this socket, accumulated from
     # real ``response.done`` usage blocks and flushed incrementally to the
     # lesson row (see ``_flush_session_stats``). Pending counters hold only
@@ -1135,6 +1136,7 @@ class LessonRealtimeHub:
                 )
             socket.billing_enabled = _decision.enabled
             socket.billing_price_kobo = _decision.price_kobo
+            socket.billing_currency = _decision.currency
             if _decision.enabled and not _decision.allowed:
                 await websocket.send_json(
                     {
@@ -1142,6 +1144,8 @@ class LessonRealtimeHub:
                         "lesson_id": lesson_id,
                         "balance_ngn": format_kobo(_decision.balance_kobo),
                         "price_per_minute_ngn": format_kobo(_decision.price_kobo),
+                        "currency": _decision.currency,
+                        **({"balance_usd": format_kobo(_decision.balance_minor), "price_per_minute_usd": format_kobo(_decision.price_minor)} if _decision.currency == "USD" else {}),
                         "billed_minutes": _decision.billed_minutes,
                     }
                 )
@@ -1160,6 +1164,8 @@ class LessonRealtimeHub:
                         "minute_index": _decision.minute_index,
                         "balance_ngn": format_kobo(_decision.balance_kobo),
                         "price_per_minute_ngn": format_kobo(_decision.price_kobo),
+                        "currency": _decision.currency,
+                        **({"balance_usd": format_kobo(_decision.balance_minor), "price_per_minute_usd": format_kobo(_decision.price_minor)} if _decision.currency == "USD" else {}),
                         "billed_minutes": _decision.billed_minutes,
                     }
                 )
@@ -1578,6 +1584,8 @@ class LessonRealtimeHub:
                             "minute_index": decision.minute_index,
                             "balance_ngn": format_kobo(decision.balance_kobo),
                             "price_per_minute_ngn": format_kobo(decision.price_kobo),
+                            "currency": decision.currency,
+                            **({"balance_usd": format_kobo(decision.balance_minor), "price_per_minute_usd": format_kobo(decision.price_minor)} if decision.currency == "USD" else {}),
                             "billed_minutes": decision.billed_minutes,
                         }
                     )
@@ -1588,6 +1596,8 @@ class LessonRealtimeHub:
                         "lesson_id": socket.lesson_id,
                         "balance_ngn": format_kobo(decision.balance_kobo),
                         "price_per_minute_ngn": format_kobo(decision.price_kobo),
+                        "currency": decision.currency,
+                        **({"balance_usd": format_kobo(decision.balance_minor), "price_per_minute_usd": format_kobo(decision.price_minor)} if decision.currency == "USD" else {}),
                         "billed_minutes": decision.billed_minutes,
                     }
                 )

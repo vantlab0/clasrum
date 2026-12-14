@@ -28,10 +28,15 @@ from app.db.models import (
 from app.payments.bachs_client import BachsClient, BachsError
 from app.payments.money import (
     MAX_TOPUP_KOBO,
+    MAX_TOPUP_USD_CENTS,
     MIN_TOPUP_KOBO,
+    MIN_TOPUP_USD_CENTS,
     format_kobo,
+    format_usd_cents,
     parse_ngn_to_kobo,
+    parse_usd_to_cents,
     price_per_minute_kobo,
+    price_per_minute_usd_cents,
 )
 
 logger = logging.getLogger(__name__)
@@ -136,28 +141,47 @@ async def _credit_topup(
     charge_id: str | None,
     checkout_id: str | None,
 ) -> WalletTransaction:
+    """Credit a settled top-up to its currency pool.
+
+    ``credited_kobo``/``fee_kobo`` are minor units of the top-up's currency
+    (kobo for NGN rows, cents for USD rows — column names are legacy).
+    """
     wallet = await ensure_wallet(db, topup.student_id)
-    result = await db.execute(
-        update(Wallet)
-        .where(Wallet.student_id == topup.student_id)
-        .values(balance_kobo=Wallet.balance_kobo + credited_kobo)
-    )
+    is_usd = (topup.currency or "NGN").upper() == "USD"
+    if is_usd:
+        result = await db.execute(
+            update(Wallet)
+            .where(Wallet.student_id == topup.student_id)
+            .values(balance_usd_cents=Wallet.balance_usd_cents + credited_kobo)
+        )
+    else:
+        result = await db.execute(
+            update(Wallet)
+            .where(Wallet.student_id == topup.student_id)
+            .values(balance_kobo=Wallet.balance_kobo + credited_kobo)
+        )
     if result.rowcount != 1:  # pragma: no cover - wallet ensured above
         raise errors.internal_error("Wallet credit failed")
     await db.refresh(wallet)
+    balance_after = wallet.balance_usd_cents if is_usd else wallet.balance_kobo
+    fmt = format_usd_cents if is_usd else format_kobo
     txn = WalletTransaction(
         student_id=topup.student_id,
         type="topup_credit",
         amount_kobo=credited_kobo,
-        balance_after_kobo=wallet.balance_kobo,
+        balance_after_kobo=balance_after,
         reference=f"topup:{topup.id}",
         bachs_charge_id=charge_id,
         bachs_checkout_id=checkout_id,
         topup_id=topup.id,
         detail={
-            "currency": "NGN",
-            "gross_amount_ngn": format_kobo(topup.amount_kobo),
-            "processing_fee_ngn": format_kobo(fee_kobo) if fee_kobo is not None else None,
+            "currency": "USD" if is_usd else "NGN",
+            "gross_amount": fmt(topup.amount_kobo),
+            "gross_amount_ngn": fmt(topup.amount_kobo) if not is_usd else None,
+            "gross_amount_usd": fmt(topup.amount_kobo) if is_usd else None,
+            "processing_fee": fmt(fee_kobo) if fee_kobo is not None else None,
+            "processing_fee_ngn": fmt(fee_kobo) if (fee_kobo is not None and not is_usd) else None,
+            "processing_fee_usd": fmt(fee_kobo) if (fee_kobo is not None and is_usd) else None,
         },
     )
     db.add(txn)
@@ -176,6 +200,8 @@ async def debit_for_lesson_minute(
     lesson_id: str,
     minute_index: int,
     price_kobo: int,
+    *,
+    currency: str = "NGN",
 ) -> WalletTransaction | None:
     """Debit one prepaid live-tutorial minute. None when balance is short.
 
@@ -183,6 +209,8 @@ async def debit_for_lesson_minute(
     ``lesson:<id>:minute:<n>``), so a retried tick can never double-charge
     the same minute. The conditional UPDATE makes the debit atomic: the
     balance can cover the minute or it cannot, with no partial spend.
+    ``currency`` selects the pool (``balance_usd_cents`` for USD, kobo for
+    NGN); ``price_kobo`` is minor units of that currency.
     """
     reference = f"lesson:{lesson_id}:minute:{minute_index}"
     existing = (
@@ -193,11 +221,19 @@ async def debit_for_lesson_minute(
     if existing is not None:
         return existing
     await ensure_wallet(db, student_id)
-    result = await db.execute(
-        update(Wallet)
-        .where(Wallet.student_id == student_id, Wallet.balance_kobo >= price_kobo)
-        .values(balance_kobo=Wallet.balance_kobo - price_kobo)
-    )
+    is_usd = (currency or "NGN").upper() == "USD"
+    if is_usd:
+        result = await db.execute(
+            update(Wallet)
+            .where(Wallet.student_id == student_id, Wallet.balance_usd_cents >= price_kobo)
+            .values(balance_usd_cents=Wallet.balance_usd_cents - price_kobo)
+        )
+    else:
+        result = await db.execute(
+            update(Wallet)
+            .where(Wallet.student_id == student_id, Wallet.balance_kobo >= price_kobo)
+            .values(balance_kobo=Wallet.balance_kobo - price_kobo)
+        )
     if result.rowcount != 1:
         return None
     wallet = (
@@ -207,10 +243,15 @@ async def debit_for_lesson_minute(
         student_id=student_id,
         type="lesson_minute_debit",
         amount_kobo=-price_kobo,
-        balance_after_kobo=wallet.balance_kobo,
+        balance_after_kobo=(
+            wallet.balance_usd_cents if is_usd else wallet.balance_kobo
+        ),
         reference=reference,
         lesson_id=lesson_id,
-        detail={"currency": "NGN", "minute_index": minute_index},
+        detail={
+            "currency": "USD" if is_usd else "NGN",
+            "minute_index": minute_index,
+        },
     )
     db.add(txn)
     await db.flush()
@@ -237,11 +278,27 @@ async def create_topup(
     student: User,
     amount_kobo: int,
     *,
+    currency: str = "NGN",
     settings: Settings | None = None,
     client: BachsClient | None = None,
 ) -> WalletTopup:
+    """Create a pending top-up + Bachs checkout in ``currency``.
+
+    ``amount_kobo`` is minor units of that currency (kobo for NGN, cents
+    for USD). NGN uses the bank-transfer corridor; USD uses the USD_CARD
+    corridor (Bachs docs: pricing in USD + ``USD_CARD``).
+    """
     settings = settings or get_settings()
-    if amount_kobo < MIN_TOPUP_KOBO or amount_kobo > MAX_TOPUP_KOBO:
+    currency = (currency or "NGN").upper()
+    if currency not in {"NGN", "USD"}:
+        raise errors.invalid_arguments("currency must be NGN or USD")
+    if currency == "USD":
+        if amount_kobo < MIN_TOPUP_USD_CENTS or amount_kobo > MAX_TOPUP_USD_CENTS:
+            raise errors.invalid_arguments(
+                f"Top-up amount must be between {format_usd_cents(MIN_TOPUP_USD_CENTS)} and "
+                f"{format_usd_cents(MAX_TOPUP_USD_CENTS)} USD"
+            )
+    elif amount_kobo < MIN_TOPUP_KOBO or amount_kobo > MAX_TOPUP_KOBO:
         raise errors.invalid_arguments(
             f"Top-up amount must be between {format_kobo(MIN_TOPUP_KOBO)} and "
             f"{format_kobo(MAX_TOPUP_KOBO)} NGN"
@@ -251,7 +308,7 @@ async def create_topup(
     topup = WalletTopup(
         student_id=student.id,
         reference=reference,
-        currency="NGN",
+        currency=currency,
         amount_kobo=amount_kobo,
         status="pending",
     )
@@ -260,21 +317,32 @@ async def create_topup(
 
     bach = client or BachsClient(settings)
     try:
-        checkout = await bach.create_bank_transfer_checkout(
-            amount_kobo=amount_kobo,
-            reference=reference,
-            customer_email=student.email,
-            customer_name=student.display_name,
-            success_url=settings.bachs_checkout_success_url.strip() or None,
-            cancel_url=settings.bachs_checkout_cancel_url.strip() or None,
-            idempotency_key=reference,
-        )
+        if currency == "USD":
+            checkout = await bach.create_usd_card_checkout(
+                amount_cents=amount_kobo,
+                reference=reference,
+                customer_email=student.email,
+                customer_name=student.display_name,
+                success_url=settings.bachs_checkout_success_url.strip() or None,
+                cancel_url=settings.bachs_checkout_cancel_url.strip() or None,
+                idempotency_key=reference,
+            )
+        else:
+            checkout = await bach.create_bank_transfer_checkout(
+                amount_kobo=amount_kobo,
+                reference=reference,
+                customer_email=student.email,
+                customer_name=student.display_name,
+                success_url=settings.bachs_checkout_success_url.strip() or None,
+                cancel_url=settings.bachs_checkout_cancel_url.strip() or None,
+                idempotency_key=reference,
+            )
     except BachsError as exc:
         topup.status = "failed"
         await db.flush()
         logger.warning("wallet top-up checkout failed for student %s: %s", student.id, exc)
         raise errors.payments_unavailable(
-            "Could not start the bank-transfer checkout. Please try again.",
+            "Could not start the checkout. Please try again.",
             details={"retryable": True},
         ) from exc
 
@@ -394,16 +462,25 @@ async def _apply_collection_succeeded(db: AsyncSession, data: dict[str, Any]) ->
     if status not in {"SUCCEEDED", "ACCEPTED", "OVERPAID"}:
         return "ignored"
 
-    currency = str(data.get("settlement_currency") or data.get("currency") or "NGN").upper()
-    if currency != "NGN":
-        logger.warning("collection.succeeded in unsupported currency %s", currency)
+    # Credit the pool the top-up was created in. A settlement in a different
+    # currency (e.g. Bachs FX-converting a USD card charge to NGN) is NOT
+    # credited to either pool here — it needs manual reconciliation rather
+    # than silently crediting USD cents with an NGN amount (or vice versa).
+    expected_currency = (topup.currency or "NGN").upper()
+    currency = str(data.get("settlement_currency") or data.get("currency") or expected_currency).upper()
+    if currency != expected_currency:
+        logger.warning(
+            "collection.succeeded currency mismatch topup=%s settled=%s expected=%s",
+            topup.id, currency, expected_currency,
+        )
         return "unmatched"
 
     settled_raw = data.get("settlement_amount")
     if settled_raw is None:
         settled_raw = data.get("amount")
+    parse_minor = parse_usd_to_cents if expected_currency == "USD" else parse_ngn_to_kobo
     try:
-        credited_kobo = parse_ngn_to_kobo(settled_raw)
+        credited_kobo = parse_minor(settled_raw)
     except (TypeError, ValueError):
         logger.warning("collection.succeeded with unparseable settlement amount")
         return "unmatched"
@@ -413,7 +490,7 @@ async def _apply_collection_succeeded(db: AsyncSession, data: dict[str, Any]) ->
     fee_kobo: int | None = None
     if data.get("processing_fee") is not None:
         try:
-            fee_kobo = parse_ngn_to_kobo(data["processing_fee"])
+            fee_kobo = parse_minor(data["processing_fee"])
         except (TypeError, ValueError):
             fee_kobo = None
 
@@ -449,6 +526,7 @@ async def _apply_collection_succeeded(db: AsyncSession, data: dict[str, Any]) ->
 
 def overview_dto(db_wallet: Wallet, settings: Settings) -> dtos.WalletOverview:
     per_minute = format_kobo(price_per_minute_kobo(settings))
+    usd_price = price_per_minute_usd_cents(settings)
     return dtos.WalletOverview(
         balance_ngn=format_kobo(db_wallet.balance_kobo),
         balance_kobo=db_wallet.balance_kobo,
@@ -457,16 +535,26 @@ def overview_dto(db_wallet: Wallet, settings: Settings) -> dtos.WalletOverview:
         lesson_price_ngn=per_minute,
         payments_enabled=settings.payments_ready,
         configured=settings.bachs_configured,
+        balance_usd=format_usd_cents(db_wallet.balance_usd_cents or 0),
+        balance_usd_cents=int(db_wallet.balance_usd_cents or 0),
+        price_per_minute_usd=format_usd_cents(usd_price),
+        price_per_minute_usd_cents=usd_price,
     )
 
 
 def topup_dto(topup: WalletTopup) -> dtos.WalletTopupResponse:
+    is_usd = (topup.currency or "NGN").upper() == "USD"
+    fmt = format_usd_cents if is_usd else format_kobo
     return dtos.WalletTopupResponse(
         id=topup.id,
         reference=topup.reference,
-        amount_ngn=format_kobo(topup.amount_kobo),
+        amount_ngn=fmt(topup.amount_kobo),
         credited_amount_ngn=(
-            format_kobo(topup.credited_kobo) if topup.credited_kobo is not None else None
+            fmt(topup.credited_kobo) if topup.credited_kobo is not None else None
+        ),
+        amount_usd=fmt(topup.amount_kobo) if is_usd else None,
+        credited_amount_usd=(
+            fmt(topup.credited_kobo) if (is_usd and topup.credited_kobo is not None) else None
         ),
         currency=topup.currency,
         status=topup.status,
@@ -478,11 +566,17 @@ def topup_dto(topup: WalletTopup) -> dtos.WalletTopupResponse:
 
 
 def transaction_dto(txn: WalletTransaction) -> dtos.WalletTransactionResponse:
+    currency = str((txn.detail or {}).get("currency") or "NGN").upper()
+    is_usd = currency == "USD"
+    fmt = format_usd_cents if is_usd else format_kobo
     return dtos.WalletTransactionResponse(
         id=txn.id,
         type=txn.type,
-        amount_ngn=format_kobo(txn.amount_kobo),
-        balance_after_ngn=format_kobo(txn.balance_after_kobo),
+        amount_ngn=fmt(txn.amount_kobo),
+        balance_after_ngn=fmt(txn.balance_after_kobo),
+        amount_usd=fmt(txn.amount_kobo) if is_usd else None,
+        balance_after_usd=fmt(txn.balance_after_kobo) if is_usd else None,
+        currency=currency,
         reference=txn.reference,
         lesson_id=txn.lesson_id,
         created_at=txn.created_at,

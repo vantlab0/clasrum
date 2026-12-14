@@ -13,6 +13,7 @@ def _register_body(**overrides):
         "email": "new.student@example.com",
         "password": VALID_PASSWORD,
         "display_name": "New Student",
+        "birth_date": "1995-06-15",
     }
     body.update(overrides)
     return body

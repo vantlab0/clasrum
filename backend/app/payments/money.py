@@ -62,3 +62,22 @@ def price_per_minute_kobo(settings) -> int:
 def lesson_price_kobo(settings) -> int:
     """Backwards-compatible alias for the per-minute price."""
     return price_per_minute_kobo(settings)
+
+
+# --- USD pool (minor units are cents; same decimal-string conventions) ------
+
+MIN_TOPUP_USD_CENTS = 500  # $5.00 minimum Bachs USD card top-up
+MAX_TOPUP_USD_CENTS = 50_000  # $500.00 ceiling per top-up
+
+# Generic minor-unit aliases (USD cents format identically to kobo).
+parse_usd_to_cents = parse_ngn_to_kobo
+format_usd_cents = format_kobo
+
+
+def price_per_minute_usd_cents(settings) -> int:
+    """Configured live-tutorial price per minute in USD cents (0 = disabled)."""
+    try:
+        price = int(getattr(settings, "live_tutorial_price_per_minute_usd_cents", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+    return price if price > 0 else 0

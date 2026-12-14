@@ -8,7 +8,7 @@ from app.contracts import dtos
 from app.core import errors
 from app.core.deps import CurrentStudent, DbSession
 from app.payments import service as wallet_service
-from app.payments.money import parse_ngn_to_kobo
+from app.payments.money import parse_ngn_to_kobo, parse_usd_to_cents
 
 router = APIRouter(prefix="/wallet", tags=["wallet"])
 
@@ -36,11 +36,18 @@ async def create_topup(
     db: DbSession,
 ) -> dtos.WalletTopupResponse:
     _require_payments_ready()
-    try:
-        amount_kobo = parse_ngn_to_kobo(payload.amount_ngn)
-    except ValueError as exc:
-        raise errors.invalid_arguments(str(exc), details={"field": "amount_ngn"}) from exc
-    topup = await wallet_service.create_topup(db, student, amount_kobo)
+    currency = (payload.currency or "NGN").upper()
+    if currency == "USD":
+        try:
+            amount_minor = parse_usd_to_cents(payload.amount_usd or "")
+        except ValueError as exc:
+            raise errors.invalid_arguments(str(exc), details={"field": "amount_usd"}) from exc
+    else:
+        try:
+            amount_minor = parse_ngn_to_kobo(payload.amount_ngn or "")
+        except ValueError as exc:
+            raise errors.invalid_arguments(str(exc), details={"field": "amount_ngn"}) from exc
+    topup = await wallet_service.create_topup(db, student, amount_minor, currency=currency)
     return wallet_service.topup_dto(topup)
 
 

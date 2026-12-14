@@ -29,11 +29,15 @@ class WalletOverview {
     required this.balanceNgn,
     required this.pricePerMinuteNgn,
     required this.paymentsEnabled,
+    this.balanceUsd = '0.00',
+    this.pricePerMinuteUsd = '0.00',
   });
 
   final String balanceNgn;
   final String pricePerMinuteNgn;
   final bool paymentsEnabled;
+  final String balanceUsd;
+  final String pricePerMinuteUsd;
 
   /// Backwards-compatible alias (older builds called it the lesson price).
   String get lessonPriceNgn => pricePerMinuteNgn;
@@ -45,6 +49,8 @@ class WalletOverview {
               json['lesson_price_ngn']) as String? ??
           '0.00',
       paymentsEnabled: json['payments_enabled'] == true,
+      balanceUsd: json['balance_usd'] as String? ?? '0.00',
+      pricePerMinuteUsd: json['price_per_minute_usd'] as String? ?? '0.00',
     );
   }
 }
@@ -55,12 +61,16 @@ class WalletTopup {
     required this.status,
     this.checkoutUrl,
     this.creditedAmountNgn,
+    this.creditedAmountUsd,
+    this.currency = 'NGN',
   });
 
   final String id;
   final String status;
   final String? checkoutUrl;
   final String? creditedAmountNgn;
+  final String? creditedAmountUsd;
+  final String currency;
 
   bool get isCredited => status == 'credited';
 
@@ -70,6 +80,8 @@ class WalletTopup {
       status: json['status'] as String? ?? 'pending',
       checkoutUrl: json['checkout_url'] as String?,
       creditedAmountNgn: json['credited_amount_ngn'] as String?,
+      creditedAmountUsd: json['credited_amount_usd'] as String?,
+      currency: json['currency'] as String? ?? 'NGN',
     );
   }
 }
@@ -80,12 +92,24 @@ class WalletTransactionEntry {
     required this.amountNgn,
     required this.balanceAfterNgn,
     required this.createdAt,
+    this.currency = 'NGN',
+    this.amountUsd,
+    this.balanceAfterUsd,
   });
 
   final String type;
   final String amountNgn;
   final String balanceAfterNgn;
   final String createdAt;
+  final String currency;
+  final String? amountUsd;
+  final String? balanceAfterUsd;
+
+  /// Display amount in the entry's own currency (sign included).
+  String get displayAmount => currency == 'USD' && amountUsd != null
+      ? amountUsd!
+      : amountNgn;
+  String get currencySymbol => currency == 'USD' ? r'$' : '₦';
 
   factory WalletTransactionEntry.fromJson(Map<String, dynamic> json) {
     return WalletTransactionEntry(
@@ -93,6 +117,9 @@ class WalletTransactionEntry {
       amountNgn: json['amount_ngn'] as String? ?? '0.00',
       balanceAfterNgn: json['balance_after_ngn'] as String? ?? '0.00',
       createdAt: json['created_at'] as String? ?? '',
+      currency: json['currency'] as String? ?? 'NGN',
+      amountUsd: json['amount_usd'] as String?,
+      balanceAfterUsd: json['balance_after_usd'] as String?,
     );
   }
 }
@@ -141,12 +168,17 @@ class WalletService {
         .toList(growable: false);
   }
 
-  /// Starts a Bachs bank-transfer checkout for [amountNgn] (e.g. "500.00").
-  Future<WalletTopup> createTopup(String amountNgn) async {
+  /// Starts a Bachs checkout for [amount] in [currency] ("NGN" bank
+  /// transfer, e.g. "500.00"; "USD" card, e.g. "25.00").
+  Future<WalletTopup> createTopup(String amount, {String currency = 'NGN'}) async {
+    final isUsd = currency.toUpperCase() == 'USD';
     final response = await _http.post(
       config.apiUri('/wallet/topups'),
       headers: _headers,
-      body: jsonEncode(<String, dynamic>{'amount_ngn': amountNgn}),
+      body: jsonEncode(<String, dynamic>{
+        'currency': isUsd ? 'USD' : 'NGN',
+        if (isUsd) 'amount_usd': amount else 'amount_ngn': amount,
+      }),
     );
     final body = _decodeObject(response);
     if (response.statusCode != 200) throw _errorFor(response, body);

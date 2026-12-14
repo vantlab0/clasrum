@@ -8,12 +8,12 @@ they can raise the stable §7 error envelope.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Annotated, Any, Literal
 
 from decimal import Decimal, InvalidOperation
 
-from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PlainSerializer, field_validator, model_validator
 
 #: Pragmatic RFC 5321-ish check; ``email-validator`` is not a declared
 #: dependency of this project so we validate locally.
@@ -137,6 +137,17 @@ class RegisterRequest(WireModel):
     email: str = Field(min_length=3, max_length=320)
     password: str = Field(min_length=1, max_length=128)
     display_name: str = Field(min_length=1, max_length=120)
+    # US launch is 18+ only (college/test-prep): account holder date of birth.
+    birth_date: date
+
+    @field_validator("birth_date")
+    @classmethod
+    def _must_be_18(cls, value: date) -> date:
+        today = date.today()
+        age = today.year - value.year - ((today.month, today.day) < (value.month, value.day))
+        if age < 18:
+            raise ValueError("You must be at least 18 years old to create an account")
+        return value
 
     @field_validator("email")
     @classmethod
@@ -764,27 +775,46 @@ class WalletOverview(WireModel):
     lesson_price_ngn: str
     payments_enabled: bool
     configured: bool
+    # Parallel USD pool (US-market top-ups via Bachs USD_CARD checkout).
+    balance_usd: str = "0.00"
+    balance_usd_cents: int = 0
+    price_per_minute_usd: str = "0.00"
+    price_per_minute_usd_cents: int = 0
 
 
 class CreateTopupRequest(WireModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
-    amount_ngn: str = Field(min_length=1, max_length=32)
+    # Exactly one amount field, matching `currency` (NGN default for older
+    # app builds, which only ever send amount_ngn).
+    currency: Literal["NGN", "USD"] = "NGN"
+    amount_ngn: str | None = Field(default=None, min_length=1, max_length=32)
+    amount_usd: str | None = Field(default=None, min_length=1, max_length=32)
 
-    @field_validator("amount_ngn")
+    @field_validator("amount_ngn", "amount_usd")
     @classmethod
-    def _valid_amount(cls, value: str) -> str:
+    def _valid_amount(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
         text = value.strip()
         try:
             amount = Decimal(text)
         except InvalidOperation as exc:
-            raise ValueError("amount_ngn must be a decimal string") from exc
+            raise ValueError("amount must be a decimal string") from exc
         if not amount.is_finite() or amount <= 0:
-            raise ValueError("amount_ngn must be a positive decimal string")
+            raise ValueError("amount must be a positive decimal string")
         if amount != amount.quantize(Decimal("0.01")):
-            raise ValueError("amount_ngn must have at most 2 decimal places")
+            raise ValueError("amount must have at most 2 decimal places")
         # Canonical Bachs-style formatting, e.g. "500" -> "500.00".
         return format(amount.quantize(Decimal("0.01")), "f")
+
+    @model_validator(mode="after")
+    def _amount_matches_currency(self) -> "CreateTopupRequest":
+        if self.currency == "USD" and not self.amount_usd:
+            raise ValueError("amount_usd is required for USD top-ups")
+        if self.currency == "NGN" and not self.amount_ngn:
+            raise ValueError("amount_ngn is required for NGN top-ups")
+        return self
 
 
 class WalletTopupResponse(WireModel):
@@ -792,6 +822,8 @@ class WalletTopupResponse(WireModel):
     reference: str
     amount_ngn: str
     credited_amount_ngn: str | None = None
+    amount_usd: str | None = None
+    credited_amount_usd: str | None = None
     currency: str = "NGN"
     status: str
     checkout_id: str | None = None
@@ -805,6 +837,9 @@ class WalletTransactionResponse(WireModel):
     type: str
     amount_ngn: str
     balance_after_ngn: str
+    amount_usd: str | None = None
+    balance_after_usd: str | None = None
+    currency: str = "NGN"
     reference: str
     lesson_id: str | None = None
     created_at: UTCDateTime

@@ -27,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.config import Settings
 from app.db.models import Lesson
 from app.payments import service as wallet_service
-from app.payments.money import price_per_minute_kobo
+from app.payments.money import price_per_minute_kobo, price_per_minute_usd_cents
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +43,32 @@ class BillingDecision:
     price_kobo: int = 0
     minute_index: int | None = None
     billed_minutes: int = 0
+    # Dual-pool fields: currency actually billed ("NGN" | "USD") and that
+    # pool's balance/price in minor units. balance_kobo/price_kobo remain
+    # the NGN pool figures for backwards compatibility.
+    currency: str = "NGN"
+    balance_minor: int = 0
+    price_minor: int = 0
+
+
+def _choose_pool(wallet, settings: Settings) -> tuple[str, int]:
+    """Pick the billing pool for the next minute.
+
+    USD pool wins when it covers a minute (US-market wallets); otherwise
+    NGN. When neither covers, report USD if the user holds any USD balance
+    (so the top-up prompt shows the USD price they actually use), else NGN.
+    """
+    usd_price = price_per_minute_usd_cents(settings)
+    ngn_price = price_per_minute_kobo(settings)
+    usd_balance = int(getattr(wallet, "balance_usd_cents", 0) or 0)
+    ngn_balance = int(wallet.balance_kobo or 0)
+    if usd_price > 0 and usd_balance >= usd_price:
+        return "USD", usd_price
+    if ngn_price > 0 and ngn_balance >= ngn_price:
+        return "NGN", ngn_price
+    if usd_price > 0 and usd_balance > 0:
+        return "USD", usd_price
+    return "NGN", ngn_price
 
 
 def _metadata(lesson: Lesson) -> dict:
@@ -82,6 +108,12 @@ async def begin_live_billing(
     wallet = await wallet_service.ensure_wallet(db, student_id)
     billed = _billed_minutes(lesson)
     if credit > 0:
+        _cur, _price = _choose_pool(wallet, settings)
+        _cur = str(_metadata(lesson).get("billing_currency") or _cur).upper()
+        if _cur not in {"NGN", "USD"}:
+            _cur = "NGN"
+        _bal = wallet.balance_usd_cents if _cur == "USD" else wallet.balance_kobo
+        _price = price_per_minute_usd_cents(settings) if _cur == "USD" else price
         meta = _metadata(lesson)
         meta["billing_credit_seconds"] = 0
         lesson.session_metadata = meta
@@ -100,9 +132,12 @@ async def begin_live_billing(
             price_kobo=price,
             minute_index=billed if billed > 0 else None,
             billed_minutes=billed,
+            currency=_cur,
+            balance_minor=int(_bal or 0),
+            price_minor=int(_price or 0),
         )
 
-    return await _debit_next_minute(db, student_id, lesson, price)
+    return await _debit_next_minute(db, student_id, lesson, settings)
 
 
 async def charge_next_minute(
@@ -115,47 +150,62 @@ async def charge_next_minute(
     lesson = await db.get(Lesson, lesson_id)
     if lesson is None:
         return BillingDecision(enabled=True, allowed=False, price_kobo=price)
-    return await _debit_next_minute(db, student_id, lesson, price)
+    return await _debit_next_minute(db, student_id, lesson, settings)
 
 
 async def _debit_next_minute(
-    db: AsyncSession, student_id: str, lesson: Lesson, price: int
+    db: AsyncSession, student_id: str, lesson: Lesson, settings: Settings
 ) -> BillingDecision:
     wallet = await wallet_service.ensure_wallet(db, student_id)
+    currency, price = _choose_pool(wallet, settings)
     billed = _billed_minutes(lesson)
     txn = await wallet_service.debit_for_lesson_minute(
-        db, student_id, lesson.id, billed + 1, price
+        db, student_id, lesson.id, billed + 1, price, currency=currency
+    )
+    balance_minor_now = (
+        wallet.balance_usd_cents if currency == "USD" else wallet.balance_kobo
     )
     if txn is None:
         logger.info(
-            "live billing exhausted lesson=%s balance_kobo=%s price_kobo=%s",
-            lesson.id,
-            wallet.balance_kobo,
-            price,
+            "live billing exhausted lesson=%s currency=%s balance_kobo=%s balance_usd_cents=%s price_minor=%s",
+            lesson.id, currency, wallet.balance_kobo,
+            getattr(wallet, "balance_usd_cents", 0), price,
         )
         return BillingDecision(
             enabled=True,
             allowed=False,
             balance_kobo=wallet.balance_kobo,
-            price_kobo=price,
+            price_kobo=price_per_minute_kobo(settings),
             billed_minutes=billed,
+            currency=currency,
+            balance_minor=int(balance_minor_now or 0),
+            price_minor=int(price or 0),
         )
     billed += 1
     meta = _metadata(lesson)
     meta["billing_minutes"] = billed
     meta["billing_credit_seconds"] = 0
-    meta["billed_total_kobo"] = int(meta.get("billed_total_kobo") or 0) + price
+    meta["billing_currency"] = currency
+    if currency == "USD":
+        meta["billed_total_usd_cents"] = int(meta.get("billed_total_usd_cents") or 0) + price
+    else:
+        meta["billed_total_kobo"] = int(meta.get("billed_total_kobo") or 0) + price
     lesson.session_metadata = meta
     await db.flush()
-    # Wallet row was updated by the conditional UPDATE; refresh the copy.
     await db.refresh(wallet)
+    balance_minor_now = (
+        wallet.balance_usd_cents if currency == "USD" else wallet.balance_kobo
+    )
     return BillingDecision(
         enabled=True,
         allowed=True,
         balance_kobo=wallet.balance_kobo,
-        price_kobo=price,
+        price_kobo=price_per_minute_kobo(settings),
         minute_index=billed,
         billed_minutes=billed,
+        currency=currency,
+        balance_minor=int(balance_minor_now or 0),
+        price_minor=int(price or 0),
     )
 
 

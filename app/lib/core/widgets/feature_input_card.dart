@@ -199,7 +199,7 @@ class _FeatureInputCardState extends State<FeatureInputCard> {
           ),
           const SizedBox(height: 6),
           const Text(
-            'Tell the tutor what to emphasise. You can edit the AI draft.',
+            'Tell the tutor what to emphasize. You can edit the AI draft.',
             style: TextStyle(
               color: AppColors.mediumGraphite,
               fontSize: 13,

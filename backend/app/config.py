@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # money convention), configurable per deployment. Lesson creation
     # itself is free; billing starts when the live session starts.
     live_tutorial_price_per_minute_ngn: str = "35.00"
+    # US-market parallel price: USD cents per live minute, billed from the
+    # wallet's USD pool (Bachs USD_CARD top-ups). $0.25/min default.
+    live_tutorial_price_per_minute_usd_cents: int = 25
     # Deprecated alias kept for older deployments' env files; superseded by
     # live_tutorial_price_per_minute_ngn above.
     live_lesson_price_ngn: str = ""

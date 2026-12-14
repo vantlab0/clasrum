@@ -104,13 +104,20 @@ class _WalletSheetState extends State<WalletSheet> {
   String? _error;
   String? _notice;
   String _selectedAmount = '500';
+  String _topupCurrency = 'NGN';
 
-  static const List<String> _amountPresets = <String>[
+  static const List<String> _amountPresetsNgn = <String>[
     '200',
     '500',
     '1000',
     '2000'
   ];
+  static const List<String> _amountPresetsUsd = <String>['5', '10', '25', '50'];
+
+  List<String> get _amountPresets =>
+      _topupCurrency == 'USD' ? _amountPresetsUsd : _amountPresetsNgn;
+  bool get _isUsd => _topupCurrency == 'USD';
+  String get _currencySymbol => _isUsd ? r'$' : '₦';
   static const Duration _pollInterval = Duration(seconds: 2);
   static const int _pollAttempts = 20;
 
@@ -169,12 +176,15 @@ class _WalletSheetState extends State<WalletSheet> {
 
   Future<void> _topUp() async {
     final amount = _canonicalAmount(_selectedAmount);
+    final minAmount = _isUsd ? 5.0 : 100.0;
     if (amount.isEmpty) {
-      setState(() => _error = 'Enter a top-up amount of at least ₦100.');
+      setState(() => _error =
+          'Enter a top-up amount of at least $_currencySymbol${minAmount.toStringAsFixed(0)}.');
       return;
     }
-    if (double.tryParse(amount)! < 100) {
-      setState(() => _error = 'Minimum top-up is ₦100.');
+    if (double.tryParse(amount)! < minAmount) {
+      setState(() => _error =
+          'Minimum top-up is $_currencySymbol${minAmount.toStringAsFixed(0)}.');
       return;
     }
     setState(() {
@@ -183,7 +193,7 @@ class _WalletSheetState extends State<WalletSheet> {
       _notice = null;
     });
     try {
-      final topup = await _service.createTopup(amount);
+      final topup = await _service.createTopup(amount, currency: _topupCurrency);
       final checkoutUrl = topup.checkoutUrl;
       if (checkoutUrl == null || checkoutUrl.isEmpty) {
         throw const WalletServiceException(
@@ -201,16 +211,18 @@ class _WalletSheetState extends State<WalletSheet> {
       }
       if (!mounted) return;
       setState(
-          () => _notice = 'Complete the bank transfer in the payment page, '
-              'then come back — your balance updates automatically.');
+          () => _notice = _isUsd
+              ? 'Complete the card payment in the payment page, '
+                  'then come back — your balance updates automatically.'
+              : 'Complete the bank transfer in the payment page, '
+                  'then come back — your balance updates automatically.');
       await _pollTopup(topup.id);
     } on WalletServiceException catch (error) {
       if (!mounted) return;
       setState(() => _error = error.message);
     } catch (_) {
       if (!mounted) return;
-      setState(() =>
-          _error = 'Could not start the bank transfer. Please try again.');
+      setState(() => _error = 'Could not start the checkout. Please try again.');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -249,10 +261,19 @@ class _WalletSheetState extends State<WalletSheet> {
   String _naira(String amount) => '₦$amount';
 
   int _minutesAffordable(WalletOverview overview) {
+    var minutes = 0;
     final balance = double.tryParse(overview.balanceNgn) ?? 0;
     final price = double.tryParse(overview.pricePerMinuteNgn) ?? 0;
-    if (price <= 0 || balance < price) return 0;
-    return (balance / price).floor();
+    if (price > 0 && balance >= price) {
+      minutes = (balance / price).floor();
+    }
+    final usdBalance = double.tryParse(overview.balanceUsd) ?? 0;
+    final usdPrice = double.tryParse(overview.pricePerMinuteUsd) ?? 0;
+    if (usdPrice > 0 && usdBalance >= usdPrice) {
+      final usdMinutes = (usdBalance / usdPrice).floor();
+      if (usdMinutes > minutes) minutes = usdMinutes;
+    }
+    return minutes;
   }
 
   String _transactionLabel(String type) {
@@ -400,7 +421,7 @@ class _WalletSheetState extends State<WalletSheet> {
                 ),
                 SizedBox(height: 2),
                 Text(
-                  'Top up by bank transfer',
+                  'Top up your wallet',
                   style:
                       TextStyle(color: AppColors.primaryMid, fontSize: 12.5),
                 ),
@@ -539,8 +560,16 @@ class _WalletSheetState extends State<WalletSheet> {
               if (overview != null && minutes > 0)
                 _infoPill(
                   minutes == 1 ? 'Covers 1 minute' : 'Covers $minutes minutes',
-                )
-              else if (overview != null && overview.paymentsEnabled)
+                ),
+              if (overview != null && overview.balanceUsd != '0.00') ...[
+                _infoPill(r'$${overview.balanceUsd} USD balance'),
+                if (overview.pricePerMinuteUsd != '0.00')
+                  _infoPill(r'$${overview.pricePerMinuteUsd}/min (USD)'),
+              ],
+              if (overview != null &&
+                  minutes <= 0 &&
+                  overview.balanceUsd == '0.00' &&
+                  overview.paymentsEnabled)
                 _infoPill('Top up to start a live tutorial'),
             ],
           ),
@@ -576,11 +605,59 @@ class _WalletSheetState extends State<WalletSheet> {
     );
   }
 
+  Widget _currencyTogglePill(String label, String currency) {
+    final selected = _topupCurrency == currency;
+    return Expanded(
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: label,
+        child: GestureDetector(
+          key: ValueKey<String>('wallet-currency-$currency'),
+          onTap: () => setState(() {
+            _topupCurrency = currency;
+            _selectedAmount = _isUsd ? '10' : '500';
+            _customAmountController.clear();
+          }),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 11),
+            decoration: BoxDecoration(
+              color: selected ? AppColors.primary : AppColors.softWhite,
+              borderRadius: BorderRadius.circular(AppRadius.capsule),
+              border: Border.all(
+                color: selected ? AppColors.primary : AppColors.silver,
+              ),
+            ),
+            child: Text(
+              label,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: selected ? AppColors.pureWhite : AppColors.primary,
+                fontSize: 13,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _topUpSection() {
     final selectedIsPreset = _amountPresets.contains(_selectedAmount);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
+        _sectionLabel('Top-up currency'),
+        const SizedBox(height: AppSpacing.md),
+        Row(
+          children: <Widget>[
+            _currencyTogglePill('NGN · Bank transfer', 'NGN'),
+            const SizedBox(width: 10),
+            _currencyTogglePill(r'USD · Card', 'USD'),
+          ],
+        ),
+        const SizedBox(height: AppSpacing.lg),
         _sectionLabel('Top-up amount'),
         const SizedBox(height: AppSpacing.md),
         Row(
@@ -596,7 +673,7 @@ class _WalletSheetState extends State<WalletSheet> {
           keyboardType: const TextInputType.numberWithOptions(decimal: true),
           style: const TextStyle(color: AppColors.darkGraphite, fontSize: 15),
           decoration: InputDecoration(
-            prefixText: '₦ ',
+            prefixText: '$_currencySymbol ',
             prefixStyle:
                 const TextStyle(color: AppColors.primaryMid, fontSize: 15),
             hintText: selectedIsPreset ? 'Other amount' : _selectedAmount,
@@ -622,10 +699,12 @@ class _WalletSheetState extends State<WalletSheet> {
           onChanged: (value) => setState(() => _selectedAmount = value.trim()),
         ),
         const SizedBox(height: 6),
-        const Text(
-          'You will receive a one-time account number for the exact amount. '
-          'Send the transfer from any Nigerian bank app.',
-          style: TextStyle(
+        Text(
+          _isUsd
+              ? 'You will pay by card in USD on the secure Bachs checkout.'
+              : 'You will receive a one-time account number for the exact amount. '
+                  'Send the transfer from any Nigerian bank app.',
+          style: const TextStyle(
               color: AppColors.mediumGraphite, fontSize: 12.5, height: 1.5),
         ),
         const SizedBox(height: AppSpacing.lg),
@@ -650,8 +729,10 @@ class _WalletSheetState extends State<WalletSheet> {
                   )
                 : Text(
                     _selectedAmount.isEmpty
-                        ? 'Top up by bank transfer'
-                        : 'Top up ${_naira(_selectedAmount)} by bank transfer',
+                        ? (_isUsd ? 'Top up by card' : 'Top up by bank transfer')
+                        : (_isUsd
+                            ? 'Top up \$$_selectedAmount by card'
+                            : 'Top up ${_naira(_selectedAmount)} by bank transfer'),
                     style: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.w600),
                   ),
@@ -683,7 +764,7 @@ class _WalletSheetState extends State<WalletSheet> {
     return Semantics(
       button: true,
       selected: selected,
-      label: 'Top up $amount naira',
+      label: _isUsd ? 'Top up $amount dollars' : 'Top up $amount naira',
       child: GestureDetector(
         onTap: () {
           setState(() {
@@ -714,7 +795,7 @@ class _WalletSheetState extends State<WalletSheet> {
             ),
           ),
           child: Text(
-            '₦$amount',
+            '$_currencySymbol$amount',
             style: TextStyle(
               color: selected ? AppColors.white : AppColors.primary,
               fontSize: 14.5,
@@ -809,7 +890,7 @@ class _WalletSheetState extends State<WalletSheet> {
                         ),
                       ),
                       Text(
-                        '${isCredit ? '+' : '-'}${_naira(txn.amountNgn.replaceFirst('-', ''))}',
+                        '${isCredit ? '+' : '-'}${txn.currencySymbol}${txn.displayAmount.replaceFirst('-', '')}',
                         style: TextStyle(
                           color: isCredit
                               ? AppColors.primary
@@ -876,6 +957,8 @@ Future<bool> showInsufficientBalanceDialog(
   BuildContext context, {
   String? balanceNgn,
   String? pricePerMinuteNgn,
+  String? balanceUsd,
+  String? pricePerMinuteUsd,
 }) async {
   final result = await showDialog<bool>(
     context: context,
@@ -884,6 +967,8 @@ Future<bool> showInsufficientBalanceDialog(
     builder: (dialogContext) => InsufficientBalanceDialog(
       balanceNgn: balanceNgn,
       pricePerMinuteNgn: pricePerMinuteNgn,
+      balanceUsd: balanceUsd,
+      pricePerMinuteUsd: pricePerMinuteUsd,
       onTopUp: () => Navigator.of(dialogContext).pop(true),
       onEndSession: () => Navigator.of(dialogContext).pop(false),
     ),
@@ -899,12 +984,16 @@ class InsufficientBalanceDialog extends StatelessWidget {
     super.key,
     this.balanceNgn,
     this.pricePerMinuteNgn,
+    this.balanceUsd,
+    this.pricePerMinuteUsd,
     required this.onTopUp,
     required this.onEndSession,
   });
 
   final String? balanceNgn;
   final String? pricePerMinuteNgn;
+  final String? balanceUsd;
+  final String? pricePerMinuteUsd;
   final VoidCallback onTopUp;
   final VoidCallback onEndSession;
 
@@ -990,15 +1079,21 @@ class InsufficientBalanceDialog extends StatelessWidget {
                   ),
                 ),
                 if (balanceNgn != null ||
-                    pricePerMinuteNgn != null) ...<Widget>[
+                    pricePerMinuteNgn != null ||
+                    balanceUsd != null ||
+                    pricePerMinuteUsd != null) ...<Widget>[
                   const SizedBox(height: 16),
                   Wrap(
                     alignment: WrapAlignment.center,
                     spacing: 8,
                     runSpacing: 8,
                     children: <Widget>[
-                      if (balanceNgn != null) _pill('Balance ₦$balanceNgn'),
-                      if (pricePerMinuteNgn != null)
+                      if (balanceUsd != null) _pill('Balance \$$balanceUsd USD'),
+                      if (pricePerMinuteUsd != null)
+                        _pill('\$$pricePerMinuteUsd / minute'),
+                      if (balanceUsd == null && balanceNgn != null)
+                        _pill('Balance ₦$balanceNgn'),
+                      if (balanceUsd == null && pricePerMinuteNgn != null)
                         _pill('₦$pricePerMinuteNgn / minute'),
                     ],
                   ),

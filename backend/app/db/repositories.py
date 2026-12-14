@@ -72,11 +72,13 @@ async def create_user(
     default_level: str = "high_school",
     default_duration_minutes: int = 20,
     preferences: dict[str, Any] | None = None,
+    birth_date: Any | None = None,
 ) -> User:
     user = User(
         email=email.lower(),
         password_hash=password_hash,
         display_name=display_name,
+        birth_date=birth_date,
         default_level=default_level,
         default_duration_minutes=default_duration_minutes,
         preferences=preferences or {},

@@ -102,6 +102,10 @@ class RealtimeMessage {
   String? get billingBalanceNgn => payload['balance_ngn']?.toString();
   String? get billingPricePerMinuteNgn =>
       payload['price_per_minute_ngn']?.toString();
+  String? get billingCurrency => payload['currency']?.toString();
+  String? get billingBalanceUsd => payload['balance_usd']?.toString();
+  String? get billingPricePerMinuteUsd =>
+      payload['price_per_minute_usd']?.toString();
   int? get billingMinuteIndex {
     final raw = payload['minute_index'];
     return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');

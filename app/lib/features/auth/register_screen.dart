@@ -22,6 +22,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   final _confirmController = TextEditingController();
+  final _dobController = TextEditingController();
+  DateTime? _birthDate;
   bool _obscurePassword = true;
   bool _obscureConfirm = true;
   bool _loading = false;
@@ -39,6 +41,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
     _emailController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
+    _dobController.dispose();
     super.dispose();
   }
 
@@ -62,6 +65,37 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (v.isEmpty) return 'Create a password.';
     if (v.length < 8) return 'Use at least 8 characters.';
     return null;
+  }
+
+  String? _validateBirthDate(String? value) {
+    final dob = _birthDate;
+    if (dob == null) return 'Enter your date of birth.';
+    final now = DateTime.now();
+    var age = now.year - dob.year;
+    if (now.month < dob.month ||
+        (now.month == dob.month && now.day < dob.day)) {
+      age--;
+    }
+    if (age < 18) return 'You must be at least 18 years old.';
+    return null;
+  }
+
+  Future<void> _pickBirthDate() async {
+    final now = DateTime.now();
+    final initial = _birthDate ?? DateTime(now.year - 25, now.month, now.day);
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(1900),
+      lastDate: now,
+      helpText: 'Date of birth (18+ only)',
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      _birthDate = picked;
+      _dobController.text =
+          '${picked.month.toString().padLeft(2, '0')}/${picked.day.toString().padLeft(2, '0')}/${picked.year}';
+    });
   }
 
   String? _validateConfirm(String? value) {
@@ -95,6 +129,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
         email: email,
         password: _passwordController.text,
         displayName: name,
+        birthDate: _birthDate,
       );
 
       // If a session exists (e.g. confirmations disabled), ensure profile and proceed.
@@ -233,6 +268,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
                       tooltip:
                           _obscureConfirm ? 'Show password' : 'Hide password',
                     ),
+                  ),
+                  const SizedBox(height: 14),
+                  AuthGlassField(
+                    controller: _dobController,
+                    label: 'Date of birth',
+                    hint: 'MM/DD/YYYY (18+ only)',
+                    prefixIcon: PwonyIconKind.profile,
+                    keyboardType: TextInputType.datetime,
+                    textInputAction: TextInputAction.done,
+                    validator: _validateBirthDate,
+                    readOnly: true,
+                    onTap: _pickBirthDate,
+                    enabled: !_loading,
                   ),
                   const SizedBox(height: 18),
                   AuthPrimaryButton(

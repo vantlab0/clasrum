@@ -8,12 +8,13 @@ Ownership rules:
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -39,6 +40,9 @@ class User(IdMixin, TimestampMixin, Base):
     default_duration_minutes: Mapped[int] = mapped_column(Integer, default=20, nullable=False)
     preferences: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    # Date of birth for the 18+ registration gate (US launch). Nullable for
+    # pre-existing and social-provider accounts created before the gate.
+    birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
 
     profile: Mapped["StudentLearningProfile | None"] = relationship(
         back_populates="student", uselist=False, cascade="all, delete-orphan"
@@ -446,6 +450,10 @@ class Wallet(IdMixin, TimestampMixin, Base):
     )
     currency: Mapped[str] = mapped_column(String(3), default="NGN", nullable=False)
     balance_kobo: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    # Parallel USD pool (minor units/cents) for US-market top-ups via Bachs
+    # USD_CARD checkout. Live billing prefers this pool when it covers a
+    # minute; NGN pool remains the fallback (see payments.live_billing).
+    balance_usd_cents: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
 
 
 class WalletTransaction(IdMixin, TimestampMixin, Base):

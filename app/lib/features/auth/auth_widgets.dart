@@ -202,6 +202,8 @@ class AuthGlassField extends StatelessWidget {
     this.suffixIcon,
     this.prefixIcon,
     this.enabled = true,
+    this.readOnly = false,
+    this.onTap,
   });
 
   final TextEditingController controller;
@@ -216,6 +218,8 @@ class AuthGlassField extends StatelessWidget {
   final Widget? suffixIcon;
   final PwonyIconKind? prefixIcon;
   final bool enabled;
+  final bool readOnly;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -237,6 +241,8 @@ class AuthGlassField extends StatelessWidget {
           textInputAction: textInputAction,
           obscureText: obscureText,
           onFieldSubmitted: onSubmitted,
+          readOnly: readOnly,
+          onTap: onTap,
           validator: validator,
           autofillHints: autofillHints,
           enabled: enabled,

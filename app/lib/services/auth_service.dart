@@ -54,6 +54,7 @@ class AuthService extends ChangeNotifier {
     required String password,
     String? displayName,
     String? emailRedirectTo,
+    DateTime? birthDate,
   }) async {
     final response = await _auth.signUp(
       email: email.trim(),
@@ -61,6 +62,9 @@ class AuthService extends ChangeNotifier {
       data: <String, dynamic>{
         if (displayName != null && displayName.trim().isNotEmpty)
           'display_name': displayName.trim(),
+        if (birthDate != null)
+          'birth_date':
+              '${birthDate.year.toString().padLeft(4, '0')}-${birthDate.month.toString().padLeft(2, '0')}-${birthDate.day.toString().padLeft(2, '0')}',
       },
       emailRedirectTo: emailRedirectTo,
     );

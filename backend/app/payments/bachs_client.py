@@ -32,10 +32,12 @@ class BachsClient:
         self._settings = settings
         self._http = http_client
 
-    async def create_bank_transfer_checkout(
+    async def _create_checkout(
         self,
         *,
-        amount_kobo: int,
+        currency: str,
+        amount_decimal: str,
+        payment_method_types: list[str],
         reference: str,
         customer_email: str,
         customer_name: str | None,
@@ -43,20 +45,23 @@ class BachsClient:
         cancel_url: str | None = None,
         idempotency_key: str | None = None,
     ) -> dict[str, Any]:
-        """Create a raw-pricing NGN checkout restricted to bank transfer.
+        """Create a raw-pricing checkout session for one currency corridor.
 
-        Returns the Bachs response object (checkout_id, checkout_url, ...).
-        Raises BachsError on any non-2xx or transport failure; the API key
-        and response bodies are never logged.
+        ``currency`` is the pricing currency Bachs charges in (``"NGN"`` for
+        bank transfer, ``"USD"`` for US cards — see Bachs docs: pricing
+        ``{"currency": "USD", "amount": "42.00"}`` with the ``USD_CARD``
+        corridor). ``amount_decimal`` is a Bachs-style decimal string.
+        Raises BachsError on any non-2xx/transport failure; keys and bodies
+        are never logged.
         """
         settings = self._settings
         payload: dict[str, Any] = {
             "pricing": {
-                "currency": "NGN",
-                "amount": format_kobo(amount_kobo),
+                "currency": currency,
+                "amount": amount_decimal,
                 "price_type": "fixed",
             },
-            "payment_method_types": ["NGN_BANK_TRANSFER"],
+            "payment_method_types": payment_method_types,
             "customer": {
                 "email": customer_email,
                 **({"name": customer_name} if customer_name else {}),
@@ -114,3 +119,52 @@ class BachsClient:
         if not isinstance(body, dict) or not body.get("checkout_url"):
             raise BachsError("Bachs response is missing the checkout URL")
         return body
+
+    async def create_bank_transfer_checkout(
+        self,
+        *,
+        amount_kobo: int,
+        reference: str,
+        customer_email: str,
+        customer_name: str | None,
+        success_url: str | None = None,
+        cancel_url: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """NGN bank-transfer checkout (existing behaviour, unchanged)."""
+        return await self._create_checkout(
+            currency="NGN",
+            amount_decimal=format_kobo(amount_kobo),
+            payment_method_types=["NGN_BANK_TRANSFER"],
+            reference=reference,
+            customer_email=customer_email,
+            customer_name=customer_name,
+            success_url=success_url,
+            cancel_url=cancel_url,
+            idempotency_key=idempotency_key,
+        )
+
+    async def create_usd_card_checkout(
+        self,
+        *,
+        amount_cents: int,
+        reference: str,
+        customer_email: str,
+        customer_name: str | None,
+        success_url: str | None = None,
+        cancel_url: str | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        """USD card checkout for US-market wallet top-ups (Bachs docs:
+        pricing in USD + the ``USD_CARD`` corridor)."""
+        return await self._create_checkout(
+            currency="USD",
+            amount_decimal=format_kobo(amount_cents),
+            payment_method_types=["USD_CARD"],
+            reference=reference,
+            customer_email=customer_email,
+            customer_name=customer_name,
+            success_url=success_url,
+            cancel_url=cancel_url,
+            idempotency_key=idempotency_key,
+        )

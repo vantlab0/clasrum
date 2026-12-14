@@ -47,6 +47,7 @@ async def register(payload: dtos.RegisterRequest, db: DbSession) -> dtos.TokenRe
         email=payload.email,
         password_hash=hash_password(payload.password),
         display_name=payload.display_name,
+        birth_date=payload.birth_date,
     )
     token = create_access_token(user.id)
     return dtos.TokenResponse(

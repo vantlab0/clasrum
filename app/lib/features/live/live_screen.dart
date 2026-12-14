@@ -120,6 +120,9 @@ class _LiveScreenState extends State<LiveScreen>
   bool _billingAlertShowing = false;
   String? _billingBalanceNgn;
   String? _billingPricePerMinuteNgn;
+  String? _billingCurrency;
+  String? _billingBalanceUsd;
+  String? _billingPricePerMinuteUsd;
   bool _micFirstFrameReported = false;
   DateTime? _lastMicDiagAt;
   Timer? _autoMicRestartTimer;
@@ -422,6 +425,8 @@ class _LiveScreenState extends State<LiveScreen>
       context,
       balanceNgn: _billingBalanceNgn,
       pricePerMinuteNgn: _billingPricePerMinuteNgn,
+      balanceUsd: _billingBalanceUsd,
+      pricePerMinuteUsd: _billingPricePerMinuteUsd,
     );
     if (!mounted) return;
     if (topUp) {
@@ -929,6 +934,10 @@ class _LiveScreenState extends State<LiveScreen>
           _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
           _billingPricePerMinuteNgn =
               message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
+          _billingCurrency = message.billingCurrency ?? _billingCurrency;
+          _billingBalanceUsd = message.billingBalanceUsd ?? _billingBalanceUsd;
+          _billingPricePerMinuteUsd =
+              message.billingPricePerMinuteUsd ?? _billingPricePerMinuteUsd;
         });
         break;
       case RealtimeMessageType.billingExhausted:
@@ -938,6 +947,10 @@ class _LiveScreenState extends State<LiveScreen>
           _billingBalanceNgn = message.billingBalanceNgn ?? _billingBalanceNgn;
           _billingPricePerMinuteNgn =
               message.billingPricePerMinuteNgn ?? _billingPricePerMinuteNgn;
+          _billingCurrency = message.billingCurrency ?? _billingCurrency;
+          _billingBalanceUsd = message.billingBalanceUsd ?? _billingBalanceUsd;
+          _billingPricePerMinuteUsd =
+              message.billingPricePerMinuteUsd ?? _billingPricePerMinuteUsd;
         });
         unawaited(_showInsufficientBalanceModal());
         break;

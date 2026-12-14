@@ -170,12 +170,34 @@ async def get_or_create_user_for_supabase_payload(
 
     meta = payload.get("user_metadata")
     display_name = "Student"
+    birth_date = None
     if isinstance(meta, dict):
         candidate = (
             meta.get("display_name") or meta.get("full_name") or meta.get("name")
         )
         if isinstance(candidate, str) and candidate.strip():
             display_name = candidate.strip()[:120]
+        # 18+ gate for new accounts: email/password signup sends birth_date
+        # in user_metadata (validated client-side too). Social logins carry
+        # no DOB (grandfathered as null, matching pre-gate accounts);
+        # under-18 DOBs are refused account creation here.
+        raw_dob = meta.get("birth_date")
+        if isinstance(raw_dob, str) and raw_dob.strip():
+            try:
+                from datetime import date as _date
+
+                parsed_dob = _date.fromisoformat(raw_dob.strip()[:10])
+            except ValueError:
+                parsed_dob = None
+            if parsed_dob is not None:
+                today = _date.today()
+                age = today.year - parsed_dob.year - (
+                    (today.month, today.day) < (parsed_dob.month, parsed_dob.day)
+                )
+                if age < 18:
+                    logger.warning("supabase signup refused: under-18 birth_date")
+                    return None
+                birth_date = parsed_dob
 
     # Local schema requires a password hash; generate an unusable random one.
     unusable_password = secrets.token_urlsafe(48)
@@ -188,6 +210,7 @@ async def get_or_create_user_for_supabase_payload(
         default_duration_minutes=20,
         preferences={},
         is_active=True,
+        birth_date=birth_date,
     )
     db.add(user)
     try:
