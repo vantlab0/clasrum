@@ -61,7 +61,14 @@ def _clamp_silence_duration_ms(silence_ms: int) -> int:
     return max(low, min(high, int(silence_ms)))
 
 
-def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | None:
+def _clamp_threshold(threshold: float) -> float:
+    low, high = TURN_DETECTION_THRESHOLD_RANGE
+    return max(low, min(high, float(threshold)))
+
+
+def build_turn_detection(
+    configured: str, silence_ms: int, threshold: float | None = None
+) -> dict[str, Any] | None:
     """Translate our turn-detection setting into the Qwen session payload.
 
     ``None`` is intentional: Qwen interprets a null ``turn_detection`` as
@@ -87,19 +94,21 @@ def build_turn_detection(configured: str, silence_ms: int) -> dict[str, Any] | N
             "silence_duration_ms": silence,
         }
     if value == "semantic_vad_ec":
-        # semantic_vad_ec (Qwen3.8 series): detects user speech more readily
-        # to interrupt the model response than semantic_vad while still
-        # filtering meaningless sounds such as background noise. The provider
-        # default threshold (0.5) missed quiet student speech in production
-        # logs ("no accepted speech"); lower is more sensitive. -0.8 (tried
-        # 2026-12-12) over-triggered on small room noise, so EC runs at -0.3:
-        # still well below the insensitive default, far less noise-prone.
+        # semantic_vad_ec (Qwen3.8 series): detects user speech to interrupt
+        # the model response. Threshold history: the provider default (0.5)
+        # missed quiet student speech ("no accepted speech" in production
+        # logs); -0.8 then -0.3 over-triggered on small room noise and kept
+        # interrupting the tutor. The threshold is configurable
+        # (qwen_vad_threshold, default 0.2): more evidence required than
+        # -0.3 while close-up speech (mic AGC on) is still detected.
         # silence_duration_ms is clamped to the documented
         # [200, 6000] range so a misconfigured env value can neither
         # endpoint on every natural pause nor stall turn-taking for seconds.
         return {
             "type": "semantic_vad_ec",
-            "threshold": -0.3,
+            "threshold": _clamp_threshold(
+                0.2 if threshold is None else threshold
+            ),
             "silence_duration_ms": silence,
         }
     # Unknown/unsupported values must fail closed: do not silently enable
@@ -201,7 +210,11 @@ class QwenRealtimeSession:
         configured = str(getattr(settings, "qwen_turn_detection", "manual") or "manual")
         silence_ms = int(getattr(settings, "qwen_vad_silence_ms", 500) or 500)
         if turn_detection is _UNSET_TURN_DETECTION:
-            turn_detection = build_turn_detection(configured, silence_ms)
+            turn_detection = build_turn_detection(
+                configured,
+                silence_ms,
+                getattr(settings, "qwen_vad_threshold", None),
+            )
         else:
             # Explicit rollover value: dict (VAD) or None (manual), preserved
             # verbatim and still validated against the session.updated echo.

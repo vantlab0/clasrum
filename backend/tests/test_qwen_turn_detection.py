@@ -25,12 +25,14 @@ def test_default_turn_detection_is_semantic_vad_ec() -> None:
     fields = Settings.model_fields
     assert fields["qwen_turn_detection"].default == "semantic_vad_ec"
     assert fields["qwen_vad_silence_ms"].default == 900
+    assert fields["qwen_vad_threshold"].default == 0.2
     assert build_turn_detection(
         fields["qwen_turn_detection"].default,
         fields["qwen_vad_silence_ms"].default,
+        fields["qwen_vad_threshold"].default,
     ) == {
         "type": "semantic_vad_ec",
-        "threshold": -0.3,
+        "threshold": 0.2,
         "silence_duration_ms": 900,
     }
 
@@ -53,11 +55,19 @@ def test_semantic_vad_uses_provider_supported_payload() -> None:
 def test_semantic_vad_ec_payload_within_documented_ranges() -> None:
     assert build_turn_detection("semantic_vad_ec", 500) == {
         "type": "semantic_vad_ec",
-        "threshold": -0.3,
+        "threshold": 0.2,
         "silence_duration_ms": 500,
     }
     assert build_turn_detection("semantic_vad_ec", 1200)["silence_duration_ms"] == 1200
     assert build_turn_detection("manual", 500) is None
+
+
+def test_semantic_vad_ec_threshold_is_configurable_and_clamped() -> None:
+    assert build_turn_detection("semantic_vad_ec", 900, 0.45)["threshold"] == 0.45
+    assert build_turn_detection("semantic_vad_ec", 900, -0.2)["threshold"] == -0.2
+    # Out-of-range env values are clamped to the documented [-1.0, 1.0].
+    assert build_turn_detection("semantic_vad_ec", 900, 9.0)["threshold"] == 1.0
+    assert build_turn_detection("semantic_vad_ec", 900, -9.0)["threshold"] == -1.0
 
 
 def test_silence_duration_is_clamped_to_documented_range() -> None:

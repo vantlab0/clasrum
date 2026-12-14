@@ -300,7 +300,8 @@ async def test_long_response_streams_early_after_buffer_threshold() -> None:
     gate = hub._response_gate(socket, "r1")
     assert gate is not None
     delta = _b64.b64encode(b"\x01\x00" * 4800).decode()  # 4800 samples
-    for seq in range(21):
+    # 5 chunks = 1.0s: below the 1.2s early-stream threshold, still gated.
+    for seq in range(5):
         await hub._handle_audio_delta(
             socket, "lesson-1",
             {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
@@ -308,14 +309,14 @@ async def test_long_response_streams_early_after_buffer_threshold() -> None:
         )
     assert _audio_deltas_sent(socket) == []  # below threshold: still gated
     assert gate.early_released is False
-    for seq in range(21, 35):
+    for seq in range(5, 24):
         await hub._handle_audio_delta(
             socket, "lesson-1",
             {"type": "response.audio.delta", "response_id": "r1", "delta": delta, "sequence": seq},
             "r1",
         )
     assert gate.early_released is True
-    assert len(_audio_deltas_sent(socket)) >= 30  # playing live, no done event yet
+    assert len(_audio_deltas_sent(socket)) >= 19  # playing live, no done event yet
 
 
 @pytest.mark.asyncio

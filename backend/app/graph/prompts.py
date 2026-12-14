@@ -206,7 +206,7 @@ Board (text only): title already on board — never repeat lines. Never restate 
 Batch writes: call write_on_board for the next few lines \
 calls FIRST then explain them together — no tiny fragments. One short line/call (~1-8 \
 words; anchor_phrase = words you say next). Definitions \
-style=definition. LaTeX paired \\(...\\)/$$...$$ on board only. Never claim \
+style=definition. LaTeX paired \\(...\\)/$$...$$ on board only; never bare TeX commands in text. Never claim \
 you wrote unless ok:true. One tool at a time; wait for its result; \
 Never invent tool names outside the provided tools. lesson_next_concept only \
 when genuinely complete; lesson_finish when done.

@@ -113,6 +113,13 @@ class Settings(BaseSettings):
     # natural mid-sentence pauses while keeping turn-taking responsive.
     # The adapter clamps the rendered value to the documented range.
     qwen_vad_silence_ms: int = 900
+    # Speech-detection confidence for semantic_vad_ec, in [-1.0, 1.0]
+    # (provider default 0.5; higher = less noise-sensitive). History:
+    # 0.5 missed quiet student speech, -0.8 then -0.3 over-triggered on
+    # small room noise and kept interrupting the tutor. 0.2 requires a
+    # bit more evidence while close-up speech (mic AGC on) is still
+    # detected reliably. Raise toward 0.5 for noisier rooms.
+    qwen_vad_threshold: float = 0.2
     # Backend-side timeout wrapping the full Qwen connect + session readiness.
     qwen_connect_timeout_seconds: float = 25.0
     # Qwen adapter handshake/session.updated readiness timeout.

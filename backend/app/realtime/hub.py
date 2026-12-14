@@ -154,10 +154,13 @@ AUTO_CONTINUE_INSTRUCTION = (
 # so only response.done (plus its authoritative output manifest) can prove that
 # speech is safe to play.
 AUDIO_TOOL_GRACE_SECONDS = 0.15
-# Live-streaming threshold for long continuous speech: once this many
-# seconds of audio are buffered with no outstanding tool/flow-control calls,
-# deltas are forwarded live instead of held until response.done.
-EARLY_STREAM_AFTER_SECONDS = 6.0
+# Live-streaming threshold: once this many seconds of audio are buffered
+# with no outstanding tool/flow-control calls, deltas are forwarded live
+# instead of held until response.done. Kept just above a jitter-buffer size
+# (1.2s) so the tutor starts speaking almost immediately: the old 6s hold
+# made every response start with seconds of silence while audio was
+# generated but not played.
+EARLY_STREAM_AFTER_SECONDS = 1.2
 # Qwen does not expose audio replay. Bound sequence bookkeeping so a malformed
 # numbering scheme cannot grow memory or delay a gap decision indefinitely.
 AUDIO_GAP_MAX_SEQUENCES = 256

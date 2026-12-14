@@ -8,12 +8,56 @@ void main() {
       final segments = parseBoardTextSegments(
         r'The derivative of x^2 is \(2x\).',
       );
+      // Bare x^2 is auto-detected as math too (bare-TeX safety net).
       expect(segments, <BoardTextSegment>[
-        const BoardTextSegment(
-            BoardSegmentKind.text, 'The derivative of x^2 is '),
+        const BoardTextSegment(BoardSegmentKind.text, 'The derivative of '),
+        const BoardTextSegment(BoardSegmentKind.mathInline, 'x^2'),
+        const BoardTextSegment(BoardSegmentKind.text, ' is '),
         const BoardTextSegment(BoardSegmentKind.mathInline, '2x'),
         const BoardTextSegment(BoardSegmentKind.text, '.'),
       ]);
+    });
+
+    test('bare TeX command in prose becomes math (no delimiters)', () {
+      final segments = parseBoardTextSegments(r'Solve for \frac{dy}{dx}.');
+      expect(segments.map((s) => s.kind), <BoardSegmentKind>[
+        BoardSegmentKind.text,
+        BoardSegmentKind.mathInline,
+        BoardSegmentKind.text,
+      ]);
+      expect(segments[0].text, 'Solve for ');
+      expect(segments[1].text, r'\frac{dy}{dx}');
+      expect(segments[2].text, '.');
+    });
+
+    test('mixed prose and bare TeX command stays readable', () {
+      final segments =
+          parseBoardTextSegments(r'Apply \frac{d}{dx} to both sides.');
+      final math = segments.where((s) => s.isMath).single;
+      expect(math.text, r'\frac{d}{dx}');
+      expect(segments.map((s) => s.text).join(),
+          r'Apply \frac{d}{dx} to both sides.');
+    });
+
+    test('full bare-TeX equation line becomes one math span', () {
+      final segments =
+          parseBoardTextSegments(r'y = f(x) \implies \frac{d}{dx}(y)');
+      expect(segments.single.kind, BoardSegmentKind.mathInline);
+      expect(segments.single.text, r'y = f(x) \implies \frac{d}{dx}(y)');
+    });
+
+    test('symbols and numbers in prose are grouped as math', () {
+      final segments =
+          parseBoardTextSegments('Implicit differentiation of 4x^2 + 3y = 10');
+      expect(segments.first.kind, BoardSegmentKind.text);
+      expect(segments.first.text, 'Implicit differentiation of ');
+      expect(segments.last.kind, BoardSegmentKind.mathInline);
+      expect(segments.last.text, '4x^2 + 3y = 10');
+    });
+
+    test('lone numbers in prose are not math', () {
+      final segments = parseBoardTextSegments('There are 3 steps.');
+      expect(segments.where((s) => s.isMath), isEmpty);
     });
 
     test('quadratic formula keeps full LaTeX source', () {
@@ -94,7 +138,6 @@ void main() {
       expect(segments.where((s) => s.isMath), isEmpty);
     });
 
-
     test('oversized emphasis spanning a paragraph stays literal', () {
       final longPhrase = List.filled(30, 'word').join(' ');
       final segments = parseBoardTextSegments('Explain **$longPhrase** fully.');
@@ -114,7 +157,8 @@ void main() {
     test('matrix, greek, sum and integral markup parse as math', () {
       final segments = parseBoardTextSegments(
           r'See \(\begin{pmatrix} a & b \\ c & d \end{pmatrix}\) and \(\alpha + \sum_{i=1}^{n} i + \int_0^1 f(x)\,dx\) done.');
-      final maths = segments.where((sq) => sq.isMath).map((sq) => sq.text).toList();
+      final maths =
+          segments.where((sq) => sq.isMath).map((sq) => sq.text).toList();
       expect(maths.length, 2);
       expect(maths[0], contains('pmatrix'));
       expect(maths[1], contains(r'\sum_{i=1}^{n}'));
