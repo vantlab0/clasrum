@@ -248,13 +248,6 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     return '${months[parsed.month - 1]} ${parsed.day}, ${parsed.year}';
   }
 
-  static String _priceLabel(String priceUsd) {
-    final trimmed = priceUsd.endsWith('.00')
-        ? priceUsd.substring(0, priceUsd.length - 3)
-        : priceUsd;
-    return '\$$trimmed/month';
-  }
-
   @override
   Widget build(BuildContext context) {
     final media = MediaQuery.of(context);
@@ -330,25 +323,6 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: <Widget>[
-          Center(
-            child: Container(
-              width: 64,
-              height: 64,
-              decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: <Color>[AppColors.primary, AppColors.primaryMid],
-                ),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: const Center(
-                child: PwonyIcon(PwonyIconKind.upgradePro,
-                    size: 30, color: AppColors.pureWhite),
-              ),
-            ),
-          ),
-          const SizedBox(height: 22),
           if (overview != null && overview.entitled)
             ..._activeBody(overview)
           else
@@ -376,37 +350,308 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     );
   }
 
+  Widget _heroPanel() {
+    return Container(
+      height: 132,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[
+            AppColors.iceWhite,
+            AppColors.primaryMid.withValues(alpha: 0.30),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppColors.primary.withValues(alpha: 0.08)),
+      ),
+      child: Stack(
+        alignment: Alignment.center,
+        children: <Widget>[
+          Positioned(
+            left: 30,
+            top: 20,
+            child: Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: AppColors.pureWhite,
+                shape: BoxShape.circle,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.10),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: const Center(
+                child: PwonyIcon(PwonyIconKind.brainCircuit,
+                    size: 25, color: AppColors.primary),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 30,
+            bottom: 20,
+            child: Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: AppColors.pureWhite,
+                shape: BoxShape.circle,
+                boxShadow: <BoxShadow>[
+                  BoxShadow(
+                    color: AppColors.primary.withValues(alpha: 0.10),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: const Center(
+                child: PwonyIcon(PwonyIconKind.microphone,
+                    size: 24, color: AppColors.primary),
+              ),
+            ),
+          ),
+          Positioned(
+            right: 74,
+            top: 18,
+            child: Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                color: AppColors.primaryMid.withValues(alpha: 0.55),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          Positioned(
+            left: 82,
+            bottom: 16,
+            child: Container(
+              width: 6,
+              height: 6,
+              decoration: BoxDecoration(
+                color: AppColors.primary.withValues(alpha: 0.35),
+                shape: BoxShape.circle,
+              ),
+            ),
+          ),
+          Container(
+            width: 70,
+            height: 70,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: <Color>[AppColors.primary, AppColors.primaryMid],
+              ),
+              borderRadius: BorderRadius.circular(21),
+              boxShadow: AppShadows.primaryAction,
+            ),
+            child: const Center(
+              child: PwonyIcon(PwonyIconKind.upgradePro,
+                  size: 34, color: AppColors.pureWhite),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _benefit(String text) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 21,
+            height: 21,
+            decoration: const BoxDecoration(
+              color: AppColors.primary,
+              shape: BoxShape.circle,
+            ),
+            child: const Center(
+              child: Text(
+                '✓',
+                style: TextStyle(
+                  color: AppColors.pureWhite,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  height: 1,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 11),
+          Expanded(
+            child: Text(
+              text,
+              style: const TextStyle(
+                color: AppColors.darkGraphite,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _priceMain(String priceUsd) {
+    return priceUsd.endsWith('.00')
+        ? '\$${priceUsd.substring(0, priceUsd.length - 3)}'
+        : '\$$priceUsd';
+  }
+
+  Widget _planCard(SubscriptionOverview? overview) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: <Widget>[
+        Container(
+          margin: const EdgeInsets.only(top: 11),
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+          decoration: BoxDecoration(
+            color: AppColors.pureWhite,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: AppColors.primary, width: 1.8),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: AppColors.primary.withValues(alpha: 0.13),
+                blurRadius: 20,
+                offset: const Offset(0, 9),
+              ),
+            ],
+          ),
+          child: Row(
+            children: <Widget>[
+              Container(
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: AppColors.primary, width: 2),
+                ),
+                child: Center(
+                  child: Container(
+                    width: 12,
+                    height: 12,
+                    decoration: const BoxDecoration(
+                      color: AppColors.primary,
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 13),
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Unlimited',
+                      style: TextStyle(
+                        color: AppColors.darkGraphite,
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      'Monthly plan',
+                      style: TextStyle(
+                          color: AppColors.mediumGraphite, fontSize: 12.5),
+                    ),
+                  ],
+                ),
+              ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: <Widget>[
+                  Text(
+                    _priceMain(overview?.priceUsd ?? '29.00'),
+                    style: const TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 22,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const Text(
+                    '/month',
+                    style: TextStyle(
+                        color: AppColors.mediumGraphite, fontSize: 13),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        Positioned(
+          top: 0,
+          left: 18,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+            decoration: BoxDecoration(
+              color: AppColors.primary,
+              borderRadius: BorderRadius.circular(AppRadius.capsule),
+            ),
+            child: const Text(
+              'ALL ACCESS',
+              style: TextStyle(
+                color: AppColors.pureWhite,
+                fontSize: 10,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.1,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   List<Widget> _subscribeBody(SubscriptionOverview? overview) {
     final paymentsEnabled = overview?.paymentsEnabled ?? false;
     return <Widget>[
+      _heroPanel(),
+      const SizedBox(height: 22),
       const Text(
-        'Clasrum Unlimited',
+        'Learn without limits',
         textAlign: TextAlign.center,
         style: TextStyle(
           color: AppColors.darkGraphite,
-          fontSize: 22,
-          fontWeight: FontWeight.w600,
+          fontSize: 24,
+          fontWeight: FontWeight.w700,
           letterSpacing: -0.3,
         ),
       ),
-      const SizedBox(height: 10),
+      const SizedBox(height: 8),
       const Text(
-        'Unlimited',
+        'A live AI tutor on your board, whenever you are ready to learn.',
         textAlign: TextAlign.center,
         style: TextStyle(
-          color: AppColors.primary,
-          fontSize: 34,
-          fontWeight: FontWeight.w700,
-          letterSpacing: -0.5,
+          color: AppColors.mediumGraphite,
+          fontSize: 14,
+          height: 1.45,
         ),
       ),
-      const SizedBox(height: 6),
-      Text(
-        '${_priceLabel(overview?.priceUsd ?? '29.00')} · Cancel anytime',
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 15),
+      const SizedBox(height: 20),
+      Align(
+        alignment: Alignment.centerLeft,
+        child: Column(
+          children: <Widget>[
+            _benefit('Unlimited live lessons'),
+            _benefit('Step-by-step solutions written on the board'),
+            _benefit('Every subject — college & test prep'),
+          ],
+        ),
       ),
-      const SizedBox(height: 30),
+      const SizedBox(height: 14),
+      _planCard(overview),
+      const SizedBox(height: 20),
       FilledButton(
         key: const ValueKey<String>('subscription-subscribe-button'),
         onPressed: _busy || !paymentsEnabled ? null : _subscribe,
@@ -431,6 +676,22 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
               ),
       ),
+      const SizedBox(height: 12),
+      const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: <Widget>[
+          PwonyIcon(PwonyIconKind.lock,
+              size: 13, color: AppColors.mediumGraphite),
+          SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              'Secure checkout · Cancel anytime',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5),
+            ),
+          ),
+        ],
+      ),
     ];
   }
 
@@ -438,34 +699,101 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     final endLabel = overview.currentPeriodEnd != null
         ? _formatDate(overview.currentPeriodEnd!)
         : '';
+    final pastDue = overview.status == 'past_due';
     return <Widget>[
-      const Text(
-        'Unlimited',
-        key: ValueKey<String>('subscription-unlimited'),
-        textAlign: TextAlign.center,
-        style: const TextStyle(
-          color: AppColors.darkGraphite,
-          fontSize: 26,
-          fontWeight: FontWeight.w600,
-          letterSpacing: -0.3,
+      Container(
+        padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[AppColors.primary, AppColors.primaryMid],
+          ),
+          borderRadius: BorderRadius.circular(22),
+          boxShadow: AppShadows.primaryAction,
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Container(
+                  width: 46,
+                  height: 46,
+                  decoration: BoxDecoration(
+                    color: AppColors.pureWhite.withValues(alpha: 0.18),
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                  child: const Center(
+                    child: PwonyIcon(PwonyIconKind.upgradePro,
+                        size: 23, color: AppColors.pureWhite),
+                  ),
+                ),
+                const SizedBox(width: 13),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        'Unlimited',
+                        style: TextStyle(
+                          color: AppColors.pureWhite,
+                          fontSize: 21,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      SizedBox(height: 1),
+                      Text(
+                        'Clasrum Unlimited',
+                        style: TextStyle(
+                          color: Color(0xCCFFFFFF),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: AppColors.pureWhite,
+                    borderRadius: BorderRadius.circular(AppRadius.capsule),
+                  ),
+                  child: Text(
+                    pastDue ? 'PENDING' : 'ACTIVE',
+                    style: const TextStyle(
+                      color: AppColors.primary,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              overview.cancelAtPeriodEnd
+                  ? 'Ends $endLabel'
+                  : 'Renews $endLabel',
+              style: const TextStyle(
+                color: Color(0xD9FFFFFF),
+                fontSize: 13.5,
+              ),
+            ),
+            if (pastDue) ...<Widget>[
+              const SizedBox(height: 6),
+              const Text(
+                'Payment pending — retrying your card.',
+                style: TextStyle(color: Color(0xFFFFE3B3), fontSize: 13),
+              ),
+            ],
+          ],
         ),
       ),
-      const SizedBox(height: 8),
-      Text(
-        overview.cancelAtPeriodEnd ? 'Ends $endLabel' : 'Renews $endLabel',
-        textAlign: TextAlign.center,
-        style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 13.5),
-      ),
-      if (overview.status == 'past_due') ...<Widget>[
-        const SizedBox(height: 8),
-        const Text(
-          'Payment pending — retrying your card.',
-          textAlign: TextAlign.center,
-          style: TextStyle(color: Color(0xFFB3261E), fontSize: 13.5),
-        ),
-      ],
       if (!overview.cancelAtPeriodEnd) ...<Widget>[
-        const SizedBox(height: 24),
+        const SizedBox(height: 18),
         Center(
           child: TextButton(
             key: const ValueKey<String>('subscription-cancel-button'),

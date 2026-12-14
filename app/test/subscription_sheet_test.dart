@@ -74,9 +74,14 @@ void main() {
     await tester.pumpWidget(harness(fakeClient(entitled: false)));
     await tester.pumpAndSettle();
 
-    expect(find.text('Clasrum Unlimited'), findsOneWidget);
+    expect(find.text('Learn without limits'), findsOneWidget);
     expect(find.text('Unlimited'), findsOneWidget);
-    expect(find.text('\$29/month · Cancel anytime'), findsOneWidget);
+    expect(find.text('Unlimited live lessons'), findsOneWidget);
+    expect(find.text('Step-by-step solutions written on the board'),
+        findsOneWidget);
+    expect(find.text('\$29'), findsOneWidget);
+    expect(find.text('/month'), findsOneWidget);
+    expect(find.text('Secure checkout · Cancel anytime'), findsOneWidget);
     expect(find.textContaining('minutes every'), findsNothing);
     expect(find.byKey(const ValueKey<String>('subscription-subscribe-button')),
         findsOneWidget);
@@ -95,6 +100,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Unlimited'), findsOneWidget);
+    expect(find.text('Clasrum Unlimited'), findsOneWidget);
+    expect(find.text('ACTIVE'), findsOneWidget);
     expect(find.textContaining('min left'), findsNothing);
     expect(find.text('Renews Jan 15, 2027'), findsOneWidget);
     expect(find.byKey(const ValueKey<String>('subscription-cancel-button')),
