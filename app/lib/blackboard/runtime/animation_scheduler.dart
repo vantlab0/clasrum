@@ -311,7 +311,8 @@ class BoardAnimationScheduler {
   }
 
   void cancelElement(String elementId) {
-    final removed = _reveals.containsKey(elementId) || _moves.containsKey(elementId);
+    final removed =
+        _reveals.containsKey(elementId) || _moves.containsKey(elementId);
     _dropAnimations(elementId);
     if (removed) {
       _refreshActiveLevels();
@@ -392,8 +393,9 @@ class BoardAnimationScheduler {
       case BoardEventType.extendDrawPlan:
         return const Duration(milliseconds: 900);
       case BoardEventType.svgIllustration:
-        // Complete on arrival; only the async decode may take a moment.
-        return const Duration(milliseconds: 300);
+        // Complete on arrival: the SVG is already fully generated, so it must
+        // appear immediately (only the async decode may take a moment).
+        return Duration.zero;
       case BoardEventType.createCoordinateSystem:
         return const Duration(milliseconds: 720);
       case BoardEventType.plotFunction:

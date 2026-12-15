@@ -125,20 +125,18 @@ BoardRect? _boundsForVerticalReflow({
   if (!narrow || text == null || text.isEmpty || element.isLatex) {
     return cached ?? BoardBoundsEstimator.estimate(element);
   }
-  final rawStyle = (element.style ??
-          element.payload['style'] ??
-          _styleForType(element.type))
-      .toString()
-      .toLowerCase();
+  final rawStyle =
+      (element.style ?? element.payload['style'] ?? _styleForType(element.type))
+          .toString()
+          .toLowerCase();
   final spec = ChalkTextStyleSpec.forName(
     rawStyle,
     headingLevel: _headingLevel(element),
     definitionTerm: element.type == BoardEventType.writeDefinition.wireName,
   );
-  final fontScale =
-      (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
-  final fontSizePx = transform.fontPixels(spec.heightFraction) *
-      fontScale.clamp(0.5, 2.5);
+  final fontScale = (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
+  final fontSizePx =
+      transform.fontPixels(spec.heightFraction) * fontScale.clamp(0.5, 2.5);
   final wrapPx = _textWrapWidthPx(
     transform: transform,
     payload: element.payload,
@@ -350,7 +348,8 @@ class _RenderMeasuredEquation extends RenderProxyBox {
     // The callback closure changes on every rebuild when the viewport moves,
     // even when the intrinsic formula size does not. Re-publish so bounds
     // follow the new rect.
-    if (size == _lastNotifiedSize && identical(_lastNotifiedCallback, _onMeasured)) {
+    if (size == _lastNotifiedSize &&
+        identical(_lastNotifiedCallback, _onMeasured)) {
       return;
     }
     _lastNotifiedSize = size;
@@ -388,12 +387,11 @@ class _LatexOverlay extends StatefulWidget {
 }
 
 class _LatexOverlayState extends State<_LatexOverlay> {
-
   @override
   Widget build(BuildContext context) {
     final document = widget.controller.document;
-    final equations = document.elementsInPaintOrder
-        .where((e) => e.isLatex || e.hasRichText);
+    final equations =
+        document.elementsInPaintOrder.where((e) => e.isLatex || e.hasRichText);
     return IgnorePointer(
       child: Stack(
         clipBehavior: Clip.hardEdge,
@@ -416,15 +414,13 @@ class _LatexOverlayState extends State<_LatexOverlay> {
         return _richElement(element);
       }
     }
-    final expression = (element.latex ?? element.payload['text']?.toString() ?? '')
-        .trim();
+    final expression =
+        (element.latex ?? element.payload['text']?.toString() ?? '').trim();
     if (expression.isEmpty) return const SizedBox.shrink();
 
     final position = widget.controller.animations.resolvedPosition(
       element.elementId,
-      widget.reflow[element.elementId] ??
-          element.position ??
-          BoardPoint.zero,
+      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
     );
     final estimated = BoardBoundsEstimator.estimate(element);
     final width = element.size?.w ?? estimated?.w ?? 0.34;
@@ -432,7 +428,8 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     final rect = Rect.fromLTWH(
       widget.transform.sx(position.x),
       widget.transform.sy(position.y),
-      math.max(24.0, width * widget.transform.width * widget.transform.viewportScale),
+      math.max(24.0,
+          width * widget.transform.width * widget.transform.viewportScale),
       math.max(
         20.0,
         height * widget.transform.height * widget.transform.viewportScale,
@@ -442,7 +439,8 @@ class _LatexOverlayState extends State<_LatexOverlay> {
         .progress(element.elementId)
         .clamp(0.0, 1.0);
     final color = ChalkPalette.resolve(element.color);
-    final fontScale = (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
+    final fontScale =
+        (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
     final fontSize = widget.transform.fontPixels(0.034, fontScale: fontScale);
 
     return Positioned.fromRect(
@@ -461,10 +459,12 @@ class _LatexOverlayState extends State<_LatexOverlay> {
                 // not the unscaled intrinsic size.
                 final fit = measured.width <= 0 || measured.height <= 0
                     ? 0.0
-                    : math.min(
-                        rect.width / measured.width,
-                        rect.height / measured.height,
-                      ).clamp(0.0, 1.0);
+                    : math
+                        .min(
+                          rect.width / measured.width,
+                          rect.height / measured.height,
+                        )
+                        .clamp(0.0, 1.0);
                 widget.controller.renderCache.bounds.put(
                   element.elementId,
                   widget.transform.normalizedRect(
@@ -477,14 +477,17 @@ class _LatexOverlayState extends State<_LatexOverlay> {
                   ),
                 );
               },
-              child: (widget.speechTokenHighlights[element.elementId] ?? const <int>{}).isEmpty
+              child: (widget.speechTokenHighlights[element.elementId] ??
+                          const <int>{})
+                      .isEmpty
                   ? _mathWidget(expression, fontSize, color)
                   : Container(
                       decoration: BoxDecoration(
                         color: const Color(0x40FFC93C),
                         borderRadius: BorderRadius.circular(4),
                       ),
-                      padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 3, vertical: 1),
                       child: _mathWidget(expression, fontSize, color),
                     ),
             ),
@@ -499,16 +502,11 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   Widget _richElement(BoardElement element) {
     final position = widget.controller.animations.resolvedPosition(
       element.elementId,
-      widget.reflow[element.elementId] ??
-          element.position ??
-          BoardPoint.zero,
+      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
     );
     final estimated = BoardBoundsEstimator.estimate(element);
     final maxWidthNorm = (element.payload['max_width'] as num?)?.toDouble();
-    final widthNorm = element.size?.w ??
-        maxWidthNorm ??
-        estimated?.w ??
-        0.5;
+    final widthNorm = element.size?.w ?? maxWidthNorm ?? estimated?.w ?? 0.5;
     final widthPx = math.max(
       24.0,
       widthNorm * widget.transform.width * widget.transform.viewportScale,
@@ -517,12 +515,12 @@ class _LatexOverlayState extends State<_LatexOverlay> {
         .progress(element.elementId)
         .clamp(0.0, 1.0);
     final color = ChalkPalette.resolve(element.color);
-    final fontScale = (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
+    final fontScale =
+        (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
     final spec = ChalkTextStyleSpec.forName(
       element.style ?? element.payload['style']?.toString(),
       headingLevel: _headingLevel(element),
-      definitionTerm:
-          element.type == BoardEventType.writeDefinition.wireName,
+      definitionTerm: element.type == BoardEventType.writeDefinition.wireName,
     );
     final fontSize =
         widget.transform.fontPixels(spec.heightFraction, fontScale: fontScale);
@@ -602,14 +600,16 @@ class _LatexOverlayState extends State<_LatexOverlay> {
               child: FittedBox(
                 fit: BoxFit.scaleDown,
                 alignment: Alignment.centerLeft,
-                child: (matchedBySegment[origIndex] ?? const <SpeechToken>[]).isEmpty
+                child: (matchedBySegment[origIndex] ?? const <SpeechToken>[])
+                        .isEmpty
                     ? mathWidget
                     : Container(
                         decoration: BoxDecoration(
                           color: const Color(0x40FFC93C),
                           borderRadius: BorderRadius.circular(4),
                         ),
-                        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 1),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 3, vertical: 1),
                         child: mathWidget,
                       ),
               ),
@@ -725,7 +725,11 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     List<SpeechToken> matchedTokens,
   ) {
     final ranges = matchedTokens
-        .where((t) => !t.isMath && t.start >= 0 && t.end > t.start && t.end <= text.length)
+        .where((t) =>
+            !t.isMath &&
+            t.start >= 0 &&
+            t.end > t.start &&
+            t.end <= text.length)
         .toList()
       ..sort((a, b) => a.start.compareTo(b.start));
     if (ranges.isEmpty) return TextSpan(text: text, style: style);
@@ -734,7 +738,8 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     for (final tok in ranges) {
       if (tok.start < cursor) continue;
       if (tok.start > cursor) {
-        children.add(TextSpan(text: text.substring(cursor, tok.start), style: style));
+        children.add(
+            TextSpan(text: text.substring(cursor, tok.start), style: style));
       }
       children.add(TextSpan(
         text: text.substring(tok.start, tok.end),
@@ -972,7 +977,10 @@ class _BoardPainter extends CustomPainter {
       ..write(reflowKey);
     // Annotations read the bounds registry, so their cached commands must also
     // follow any measurement change in the other layers.
-    if (layer == 6) buffer..write('|')..write(bounds.version);
+    if (layer == 6)
+      buffer
+        ..write('|')
+        ..write(bounds.version);
     // Optional subtle illustration motion must invalidate the cached layer on
     // every tick; static plans keep the normal cached path.
     if (layer == BoardEventType.drawPlan.layer) {
@@ -982,7 +990,10 @@ class _BoardPainter extends CustomPainter {
         return elements is List &&
             elements.any((item) => item is Map && item['animation'] is Map);
       });
-      if (animated) buffer..write('|anim:')..write(animations.frameEpoch);
+      if (animated)
+        buffer
+          ..write('|anim:')
+          ..write(animations.frameEpoch);
     }
     return buffer.toString();
   }
@@ -1047,99 +1058,102 @@ class _BoardPainter extends CustomPainter {
       );
 
       switch (element.kind) {
-      case BoardEventType.writeText:
-      case BoardEventType.writeHeading:
-      case BoardEventType.writeDefinition:
-      case BoardEventType.writeBulletList:
-      case BoardEventType.updateText:
-        // Direct board writes with style=equation travel as write_text. Route
-        // them (and prose with inline math/emphasis markup) to the widget
-        // overlay instead of drawing raw markup as prose.
-        if (element.isLatex || element.hasRichText) {
-          _paintEquationElement(canvas, element, resolvedPosition, progress, color);
-        } else {
-          _paintTextElement(canvas, element, resolvedPosition, progress, color);
-        }
-        break;
-      case BoardEventType.writeEquation:
-      case BoardEventType.updateEquation:
-        _paintEquationElement(
-            canvas, element, resolvedPosition, progress, color);
-        break;
-      case BoardEventType.highlightEquation:
-        _paintHighlightEquation(
-            canvas, element, resolvedPosition, progress, color);
-        break;
-      case BoardEventType.drawLine:
-        _paintDrawLine(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.drawShape:
-        _paintDrawShape(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.drawPath:
-        _paintDrawPath(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.drawArrow:
-        _paintDrawArrow(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.drawDiagram:
-        // A diagram is one logical element. Legacy `steps` and modern
-        // `nodes`/`edges` are alternative encodings, never two paint passes.
-        if (boardDiagramUsesLegacySteps(element.payload)) {
-          _paintDrawing(
+        case BoardEventType.writeText:
+        case BoardEventType.writeHeading:
+        case BoardEventType.writeDefinition:
+        case BoardEventType.writeBulletList:
+        case BoardEventType.updateText:
+          // Direct board writes with style=equation travel as write_text. Route
+          // them (and prose with inline math/emphasis markup) to the widget
+          // overlay instead of drawing raw markup as prose.
+          if (element.isLatex || element.hasRichText) {
+            _paintEquationElement(
+                canvas, element, resolvedPosition, progress, color);
+          } else {
+            _paintTextElement(
+                canvas, element, resolvedPosition, progress, color);
+          }
+          break;
+        case BoardEventType.writeEquation:
+        case BoardEventType.updateEquation:
+          _paintEquationElement(
+              canvas, element, resolvedPosition, progress, color);
+          break;
+        case BoardEventType.highlightEquation:
+          _paintHighlightEquation(
+              canvas, element, resolvedPosition, progress, color);
+          break;
+        case BoardEventType.drawLine:
+          _paintDrawLine(
               canvas, element, resolvedPosition, progress, illustrationColor);
-        } else {
-          _paintDrawDiagram(
+          break;
+        case BoardEventType.drawShape:
+          _paintDrawShape(
               canvas, element, resolvedPosition, progress, illustrationColor);
-        }
-        break;
-      case BoardEventType.drawPlan:
-        _paintDrawPlan(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.svgIllustration:
-        _paintSvgIllustration(
-            canvas, element, resolvedPosition, progress, transform);
-        break;
-      case BoardEventType.createCoordinateSystem:
-        _paintCoordinateSystem(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.plotFunction:
-        _paintPlotFunction(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.plotPoints:
-        _paintPlotPoints(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.addGraphLabel:
-        _paintGraphLabel(
-            canvas, element, resolvedPosition, progress, illustrationColor);
-        break;
-      case BoardEventType.highlight:
-        _paintHighlight(canvas, element, resolvedPosition, progress, color);
-        break;
-      case BoardEventType.erase:
-      case BoardEventType.eraseElement:
-      case BoardEventType.clear:
-      case BoardEventType.moveElement:
-        break;
-      case BoardEventType.extendDrawPlan:
-        // Batch extension updates an existing draw_plan; nothing extra to paint.
-        break;
-      case BoardEventType.viewportFocus:
-        // Viewport focus does not produce rendered board content.
-        break;
-      case BoardEventType.unknown:
-        break;
-    }
+          break;
+        case BoardEventType.drawPath:
+          _paintDrawPath(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.drawArrow:
+          _paintDrawArrow(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.drawDiagram:
+          // A diagram is one logical element. Legacy `steps` and modern
+          // `nodes`/`edges` are alternative encodings, never two paint passes.
+          if (boardDiagramUsesLegacySteps(element.payload)) {
+            _paintDrawing(
+                canvas, element, resolvedPosition, progress, illustrationColor);
+          } else {
+            _paintDrawDiagram(
+                canvas, element, resolvedPosition, progress, illustrationColor);
+          }
+          break;
+        case BoardEventType.drawPlan:
+          _paintDrawPlan(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.svgIllustration:
+          _paintSvgIllustration(
+              canvas, element, resolvedPosition, progress, transform);
+          break;
+        case BoardEventType.createCoordinateSystem:
+          _paintCoordinateSystem(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.plotFunction:
+          _paintPlotFunction(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.plotPoints:
+          _paintPlotPoints(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.addGraphLabel:
+          _paintGraphLabel(
+              canvas, element, resolvedPosition, progress, illustrationColor);
+          break;
+        case BoardEventType.highlight:
+          _paintHighlight(canvas, element, resolvedPosition, progress, color);
+          break;
+        case BoardEventType.erase:
+        case BoardEventType.eraseElement:
+        case BoardEventType.clear:
+        case BoardEventType.moveElement:
+          break;
+        case BoardEventType.extendDrawPlan:
+          // Batch extension updates an existing draw_plan; nothing extra to paint.
+          break;
+        case BoardEventType.viewportFocus:
+          // Viewport focus does not produce rendered board content.
+          break;
+        case BoardEventType.unknown:
+          break;
+      }
     } catch (e) {
-      debugPrint('[BlackboardView] paint failed type=${element.type} id=${element.elementId} error=$e');
+      debugPrint(
+          '[BlackboardView] paint failed type=${element.type} id=${element.elementId} error=$e');
     }
   }
 
@@ -1155,16 +1169,16 @@ class _BoardPainter extends CustomPainter {
     final payload = element.payload;
     // Equation-style text is routed by the caller to [_paintEquationElement]
     // and rendered by [_LatexOverlay], never as prose on this canvas.
-    final rawStyle = (element.style ?? payload['style'] ?? _styleForType(element.type))
-        .toString()
-        .toLowerCase();
+    final rawStyle =
+        (element.style ?? payload['style'] ?? _styleForType(element.type))
+            .toString()
+            .toLowerCase();
 
     final isHeading = rawStyle == 'heading' ||
         rawStyle == 'subheading' ||
         rawStyle.startsWith('h');
-    final effectiveColor = isHeading
-        ? ChalkPalette.blue
-        : ChalkPalette.resolve(element.color);
+    final effectiveColor =
+        isHeading ? ChalkPalette.blue : ChalkPalette.resolve(element.color);
     final underline = payload['underline'] == true || isHeading;
 
     final text = _textForTextElement(element);
@@ -1182,7 +1196,8 @@ class _BoardPainter extends CustomPainter {
     );
 
     final fontScale = (payload['font_scale'] as num?)?.toDouble() ?? 1.0;
-    final fontSizePx = transform.fontPixels(styleSpec.heightFraction) * fontScale.clamp(0.5, 2.5);
+    final fontSizePx = transform.fontPixels(styleSpec.heightFraction) *
+        fontScale.clamp(0.5, 2.5);
     // TextPainter is the source of truth for wrapping. Its max width uses the
     // viewport scale and, on narrow screens, a generous minimum so prose never
     // collapses into a tall overlapping stack.
@@ -1255,12 +1270,14 @@ class _BoardPainter extends CustomPainter {
         if (idx < 0 || idx >= tokens.length) continue;
         final tok = tokens[idx];
         if (tok.isMath || tok.segmentIndex != 0) continue;
-        if (tok.start < 0 || tok.end > text.length || tok.end <= tok.start) continue;
+        if (tok.start < 0 || tok.end > text.length || tok.end <= tok.start)
+          continue;
         final boxes = layout.painter.getBoxesForSelection(
           TextSelection(baseOffset: tok.start, extentOffset: tok.end),
         );
         for (final box in boxes) {
-          final rect = Rect.fromLTRB(box.left, box.top, box.right, box.bottom).inflate(2);
+          final rect = Rect.fromLTRB(box.left, box.top, box.right, box.bottom)
+              .inflate(2);
           canvas.drawRRect(
             RRect.fromRectAndRadius(rect, const Radius.circular(4)),
             hlPaint,
@@ -1680,8 +1697,9 @@ class _BoardPainter extends CustomPainter {
       final label = raw['label'] as String?;
       if (label != null && label.isNotEmpty) {
         final spec = ChalkTextStyleSpec.forName('label');
-        final fontScale = ((element.payload['font_scale'] as num?)?.toDouble() ??
-                1.0).clamp(0.5, 2.5);
+        final fontScale =
+            ((element.payload['font_scale'] as num?)?.toDouble() ?? 1.0)
+                .clamp(0.5, 2.5);
         final labelSize = _textEngine.measure(
           text: label,
           spec: spec,
@@ -1785,7 +1803,8 @@ class _BoardPainter extends CustomPainter {
         text: xLabel,
         spec: ChalkTextStyleSpec.forName('label'),
         color: color,
-        fontSizePx: transform.fontPixels(ChalkTextStyleSpec.forName('label').heightFraction),
+        fontSizePx: transform
+            .fontPixels(ChalkTextStyleSpec.forName('label').heightFraction),
         maxWidthPx: rect.width,
       );
       final labelLeft = rect.center.dx - size.width / 2;
@@ -2160,7 +2179,8 @@ class _BoardPainter extends CustomPainter {
             ? null
             : BoardRect.fromPositionSize(position, element.size!);
         final rect = placement ??
-            BoardRect(position.x, position.y, 1.0 - position.x, 1.0 - position.y);
+            BoardRect(
+                position.x, position.y, 1.0 - position.x, 1.0 - position.y);
         final topLeft = transform.toPixels(rect.topLeft);
         final bottomRight = transform.toPixels(rect.bottomRight);
         bounds.put(element.elementId, rect);
@@ -2186,10 +2206,14 @@ class _BoardPainter extends CustomPainter {
     final bottomRight = transform.toPixels(rect.bottomRight);
     final width = bottomRight.dx - topLeft.dx;
     final height = bottomRight.dy - topLeft.dy;
-    if (width <= 0 || height <= 0 || decoded.size.width <= 0 || decoded.size.height <= 0) {
+    if (width <= 0 ||
+        height <= 0 ||
+        decoded.size.width <= 0 ||
+        decoded.size.height <= 0) {
       return;
     }
-    final scale = math.min(width / decoded.size.width, height / decoded.size.height);
+    final scale =
+        math.min(width / decoded.size.width, height / decoded.size.height);
     final drawnW = decoded.size.width * scale;
     final drawnH = decoded.size.height * scale;
     canvas.save();
@@ -2287,62 +2311,51 @@ class _BoardPainter extends CustomPainter {
         ..strokeCap = StrokeCap.round;
       final cx = ox + w / 2;
       final cy = oy + h / 2;
-      canvas.drawLine(
-          Offset(cx - 5, cy + 4), Offset(cx + 5, cy - 4), paint);
-      canvas.drawLine(
-          Offset(cx - 5, cy - 4), Offset(cx + 5, cy + 4), paint);
+      canvas.drawLine(Offset(cx - 5, cy + 4), Offset(cx + 5, cy - 4), paint);
+      canvas.drawLine(Offset(cx - 5, cy - 4), Offset(cx + 5, cy + 4), paint);
       return;
     }
 
-    // Waiting animation: 22 dots following a flow path
-    // top-left -> centre -> bottom-left -> top-right. A soft glow travels
-    // along the path, lifting each dot from grey to pure white in turn.
-    const dotCount = 22;
-    const waypoints = <Offset>[
-      Offset(0.08, 0.12),
-      Offset(0.5, 0.5),
-      Offset(0.08, 0.88),
-      Offset(0.92, 0.12),
-    ];
-    final pathLengths = <double>[0];
-    for (var i = 1; i < waypoints.length; i++) {
-      pathLengths.add(pathLengths.last +
-          (waypoints[i] - waypoints[i - 1]).distance);
-    }
-    final total = pathLengths.last;
-    final cycleSeconds = 3.6;
-    final head = (t % cycleSeconds) / cycleSeconds;
-
-    for (var i = 0; i < dotCount; i++) {
-      final u = i / (dotCount - 1);
-      final travelled = u * total;
-      var segment = 0;
-      while (segment < pathLengths.length - 2 &&
-          travelled > pathLengths[segment + 1]) {
-        segment++;
+    // Waiting animation: an organic monochrome shimmer. Soft white grain
+    // drifts through the reserved region on a slow, smooth field (sums of
+    // sines at different speeds), so it reads as a calm breathing texture
+    // rather than a spinner that never ends. Black and white only: white
+    // ink at varying alpha over the black board.
+    final step = math.max(7.0, math.min(w, h) / 18.0);
+    final cols = ((innerRight - innerLeft) / step).floor();
+    final rows = ((innerBottom - innerTop) / step).floor();
+    if (cols <= 0 || rows <= 0) return;
+    final spanX = innerRight - innerLeft;
+    final spanY = innerBottom - innerTop;
+    for (var row = 0; row <= rows; row++) {
+      for (var col = 0; col <= cols; col++) {
+        final nx = col / math.max(1, cols);
+        final ny = row / math.max(1, rows);
+        // Two drifting wave systems + a slow radial breath: values stay in
+        // [-1, 1] and change smoothly, so neighbours light up together.
+        final waveA =
+            math.sin(nx * 5.2 + t * 0.55 + math.sin(ny * 2.6 - t * 0.21));
+        final waveB =
+            math.cos(ny * 4.4 - t * 0.37 + math.sin(nx * 3.1 + t * 0.17));
+        final breath = math.sin(t * 0.45 + nx * 1.4 + ny * 1.2);
+        final field = (waveA * 0.5 + waveB * 0.4 + breath * 0.25);
+        // Sharpened positive lobe: most dots are near-invisible, the crest
+        // is a soft white glint -> organic sparkle, not a uniform grid.
+        final v = math.max(0.0, field);
+        final intensity = v * v * v;
+        if (intensity < 0.02) continue;
+        final center = Offset(
+          innerLeft + spanX * nx,
+          innerTop + spanY * ny,
+        );
+        canvas.drawCircle(
+          center,
+          0.9 + intensity * 2.4,
+          Paint()
+            ..color = Colors.white.withValues(alpha: 0.08 + intensity * 0.62)
+            ..style = PaintingStyle.fill,
+        );
       }
-      final segStart = pathLengths[segment];
-      final segEnd = pathLengths[segment + 1];
-      final local = segEnd > segStart ? (travelled - segStart) / (segEnd - segStart) : 0.0;
-      final p = Offset.lerp(waypoints[segment], waypoints[segment + 1], local) ??
-          waypoints.first;
-      final center = Offset(
-        innerLeft + (innerRight - innerLeft) * p.dx,
-        innerTop + (innerBottom - innerTop) * p.dy,
-      );
-      // Distance behind the travelling head, wrapped into 0..1.
-      final behind = (head - u + 1) % 1;
-      final glow = behind < 0.22 ? 1.0 - behind / 0.22 : 0.0;
-      final eased = glow * glow * (3 - 2 * glow);
-      final color = Color.lerp(const Color(0xFF5A5A5A), Colors.white, eased) ??
-          Colors.white;
-      canvas.drawCircle(
-        center,
-        1.5 + eased * 1.9,
-        Paint()
-          ..color = color.withValues(alpha: 0.5 + 0.5 * eased)
-          ..style = PaintingStyle.fill,
-      );
     }
   }
 

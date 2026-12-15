@@ -59,6 +59,10 @@ class BlackboardController extends ChangeNotifier {
   BoardRect? _waitingPenRegion;
   String? _waitingPenRequestId;
   bool _waitingPenFailed = false;
+
+  /// Last-resort guard so a lost lifecycle message can never leave the
+  /// waiting shimmer running forever.
+  Timer? _waitingPenTimeout;
   String? _writingPenElementId;
   bool _animationsEnabled;
   bool _disposed = false;
@@ -95,7 +99,8 @@ class BlackboardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  static bool _highlightsEqual(Map<String, Set<int>> a, Map<String, Set<int>> b) {
+  static bool _highlightsEqual(
+      Map<String, Set<int>> a, Map<String, Set<int>> b) {
     if (a.length != b.length) return false;
     for (final entry in a.entries) {
       final other = b[entry.key];
@@ -483,6 +488,12 @@ class BlackboardController extends ChangeNotifier {
     if (_writingPenElementId == completed?.elementId) {
       _writingPenElementId = null;
     }
+    // Ambient ticking exists only for the waiting pen or optional draw-plan
+    // motion; once nothing is revealing and no waiting pen remains, stop it
+    // so the ticker can never spin forever.
+    if (_waitingPenRegion == null && !_scheduler.isAnimating) {
+      _scheduler.stopAmbient();
+    }
     _pump();
   }
 
@@ -506,6 +517,8 @@ class BlackboardController extends ChangeNotifier {
   }
 
   void _clearWaitingPen() {
+    _waitingPenTimeout?.cancel();
+    _waitingPenTimeout = null;
     if (_waitingPenRegion == null && !_waitingPenFailed) return;
     _waitingPenRegion = null;
     _waitingPenElementId = null;
@@ -522,6 +535,12 @@ class BlackboardController extends ChangeNotifier {
     _waitingPenRequestId = requestId;
     _waitingPenFailed = false;
     _waitingPenRegion = region ?? _waitingPenRegion;
+    _waitingPenTimeout?.cancel();
+    _waitingPenTimeout = Timer(const Duration(seconds: 120), () {
+      // The SVG event / failed / cancelled message never arrived: retire the
+      // indicator instead of shimmering until the app closes.
+      _clearWaitingPen();
+    });
     _scheduler.startAmbient();
     notifyListeners();
   }
@@ -640,6 +659,7 @@ class BlackboardController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _waitingPenTimeout?.cancel();
     if (_disposed) return;
     _disposed = true;
     _scheduler.cancelAll();
