@@ -49,13 +49,15 @@ class _AudioChunk {
 /// - `flutter_pcm_sound` has no native pause primitive; this controller
 ///   preserves playback position by keeping app-side buffered frames and only
 ///   feeding while in the [AiPlaybackState.playing] state.
-/// - A deeper jitter buffer (300 ms by default) keeps speech continuous on
-///   unstable networks; a 120 ms buffer underran on every mobile handover.
+/// - A deeper jitter buffer keeps speech continuous on unstable networks:
+///   feeding starts once ~600 ms of audio is queued (120 ms underran on every
+///   mobile handover, 240 ms still crackled on slow links) and the native
+///   buffer is topped up whenever it falls below 300 ms.
 class AiAudioPlaybackController extends ChangeNotifier {
   AiAudioPlaybackController({
     this.defaultSampleRate = 24000,
     this.feedThresholdMs = 300,
-    this.prebufferMs = 240,
+    this.prebufferMs = 600,
   });
 
   final int defaultSampleRate;
@@ -511,9 +513,8 @@ class AiAudioPlaybackController extends ChangeNotifier {
     // actually been fed to it. The server sends audio.truncated for audio
     // it buffered but never released; stopping the player for those destroys
     // neighbouring responses' already-fed audio (audible hole + click).
-    final fedForStale = staleId == null
-        ? 0
-        : (_fedSamplesByResponse.remove(staleId) ?? 0);
+    final fedForStale =
+        staleId == null ? 0 : (_fedSamplesByResponse.remove(staleId) ?? 0);
     if (fedForStale > 0) {
       try {
         await _player.stop();

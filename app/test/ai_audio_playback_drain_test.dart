@@ -282,8 +282,8 @@ void main() {
     );
     final c = AiAudioPlaybackController();
     addTearDown(c.dispose);
-    // Above the prebuffer: fed to the player on enqueue.
-    final pcm = base64Encode(Uint8List(16000));
+    // Above the prebuffer (1s of 24kHz PCM16): fed to the player on enqueue.
+    final pcm = base64Encode(Uint8List(48000));
     await c.enqueueDelta(
         base64Pcm16: pcm,
         sampleRate: 24000,

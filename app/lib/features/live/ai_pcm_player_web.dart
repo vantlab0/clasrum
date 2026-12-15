@@ -1,11 +1,17 @@
 // ignore: avoid_web_libraries_in_flutter
 import 'dart:async';
 import 'dart:js_interop';
+import 'dart:math' as math;
 import 'dart:typed_data';
+
+@JS()
+extension type _AudioContextOptions._(JSObject _) implements JSObject {
+  external factory _AudioContextOptions({int sampleRate});
+}
 
 @JS('AudioContext')
 extension type _AudioContext._(JSObject _) implements JSObject {
-  external factory _AudioContext();
+  external factory _AudioContext([_AudioContextOptions? options]);
   external JSPromise<JSAny?> resume();
   external String get state;
   external double get currentTime;
@@ -91,7 +97,14 @@ class AiPcmPlayer {
     _feedThresholdFrames = feedThresholdFrames;
     _AudioContext ctx;
     try {
-      ctx = _AudioContext();
+      // Run the context at the PCM's native rate when the browser allows it:
+      // no per-buffer resampling means chunk boundaries are sample-continuous
+      // (resampling each buffer independently was a source of crackle).
+      try {
+        ctx = _AudioContext(_AudioContextOptions(sampleRate: _sampleRate));
+      } catch (_) {
+        ctx = _AudioContext();
+      }
       await ctx.resume().toDart;
     } catch (_) {
       _ctx = null;
@@ -157,6 +170,19 @@ class AiPcmPlayer {
       floatData[i] = samples[i] / 32768.0;
     }
 
+    // Underrun: the playhead passed the scheduled end (slow network / late
+    // chunk). Restart with a small cushion and fade in the first few ms so
+    // the waveform does not start mid-cycle with an audible click.
+    final now = ctx.currentTime;
+    var fadeInSamples = 0;
+    if (_nextPlayTime < now) {
+      _nextPlayTime = now + 0.05;
+      fadeInSamples = math.min(samples.length, (_sampleRate * 0.006).round());
+      for (var i = 0; i < fadeInSamples; i++) {
+        floatData[i] = floatData[i] * (i / fadeInSamples);
+      }
+    }
+
     final buffer = ctx.createBuffer(1, samples.length, _sampleRate.toDouble());
     buffer.copyToChannel(floatData.toJS, 0);
 
@@ -164,8 +190,6 @@ class AiPcmPlayer {
     source.buffer = buffer;
     source.connect(_gain ?? ctx.destination);
 
-    final now = ctx.currentTime;
-    if (_nextPlayTime < now) _nextPlayTime = now;
     source.start(_nextPlayTime);
     _nextPlayTime += samples.length / _sampleRate;
 
@@ -189,7 +213,8 @@ class AiPcmPlayer {
   void _emitFeedState() {
     final ctx = _ctx;
     if (!_setup || ctx == null) return;
-    final remainingSeconds = (_nextPlayTime - ctx.currentTime).clamp(0.0, 3600.0);
+    final remainingSeconds =
+        (_nextPlayTime - ctx.currentTime).clamp(0.0, 3600.0);
     final remainingFrames = (remainingSeconds * _sampleRate).round();
     if (remainingFrames <= _feedThresholdFrames) {
       _feedCallback?.call(remainingFrames);
