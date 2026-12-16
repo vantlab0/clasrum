@@ -133,7 +133,7 @@ def test_both_prompt_entry_points_share_one_framework() -> None:
     assert prompt.count(ADAPTIVE_TEACHING_CYCLE) == 0
     assert hub.count(ADAPTIVE_TEACHING_CYCLE) == 0
     assert prompt.count(ADAPTIVE_TEACHING_CYCLE) == hub.count(ADAPTIVE_TEACHING_CYCLE)
-    for phrase in ("Teach in natural turns", "wait_for_student", "write_on_board"):
+    for phrase in ("Warm, friendly private tutor", "wait_for_student", "write_on_board"):
         assert phrase in prompt
         assert phrase in hub
 
@@ -185,7 +185,7 @@ def test_complex_concept_gets_the_full_path_when_time_allows() -> None:
     )
     # Classroom prompt carries the single compact toolkit (practice only
     # when useful), not a per-concept tailored stage list.
-    assert "Teach in natural turns" in prompt
+    assert "Teach in long continuous stretches" in prompt
 
 
 @pytest.mark.parametrize(
@@ -275,8 +275,8 @@ def test_weak_student_gets_slower_reteaching() -> None:
     )
     assert "Knowledge evidence" not in prompt
     assert "struggled with the first step" not in prompt
-    assert "explain differently" in prompt.lower()
-    assert "re-explain differently" in prompt
+    assert "adapt when confused" in prompt.lower()
+    assert "patient" in prompt.lower()
 
 
 def test_configured_level_is_a_hint_not_an_assumption() -> None:
@@ -303,14 +303,14 @@ def test_short_lesson_skips_optional_practice() -> None:
     assert "introduce_concept" in stages
     assert "reinforce" in stages
     prompt = _prompt(remaining=3, duration=5, plan={"concepts": [_concept("core")]})
-    assert "Teach in natural turns" in prompt
+    assert "Teach in long continuous stretches" in prompt
 
 
 def test_long_lesson_allows_independent_practice() -> None:
     stages = planner.stages_for_concept(_concept("practice"), knowledge="developing", time="generous")
     assert "independent_practice" in stages
     prompt = _prompt(remaining=35, duration=45, plan={"concepts": [_concept("practice")]})
-    assert "Teach in natural turns" in prompt
+    assert "Teach in long continuous stretches" in prompt
 
 
 def test_planner_scales_concept_count_with_duration() -> None:
@@ -404,7 +404,7 @@ def test_depth_dimensions_present_but_not_forced() -> None:
     # the toolkit line (depth dimensions are not repeated into Qwen context).
     assert planner.depth_focus_for(_concept("pitfalls"))[0] == "common misunderstandings"
     prompt = _prompt(plan={"concepts": [_concept("pitfalls")]})
-    assert "Teach in natural turns" in prompt
+    assert "Teach in long continuous stretches" in prompt
     assert "Depth to favour" not in prompt
 
 
@@ -505,7 +505,7 @@ def test_prompt_cap_keeps_tool_instructions_with_a_large_plan() -> None:
     assert len(prompt) < 6000
     assert "wait_for_student" in prompt
     assert "Never invent tool names outside the provided tools." in prompt
-    assert "Teach in natural turns" in prompt
+    assert "Teach in long continuous stretches" in prompt
     assert "a long checkpoint" not in prompt
     assert "a long observation" not in prompt
 

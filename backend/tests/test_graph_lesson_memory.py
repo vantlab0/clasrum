@@ -151,6 +151,6 @@ def test_realtime_instructions_require_title_then_text():
     assert "text only" in lowered
     # "Start teaching immediately" is carried by the one-time initial seed
     # prompt, not repeated in every session instruction copy.
-    assert "natural turns" in lowered
+    assert "warm, friendly private tutor" in lowered
     assert "style=definition" in lowered  # highlight knob dropped; definitions carry emphasis
     # bold is server-default for definitions; not a model-supplied knob any more.

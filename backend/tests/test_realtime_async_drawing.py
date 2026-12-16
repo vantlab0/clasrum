@@ -1,7 +1,7 @@
-"""Illustration tools are exposed to the realtime tutor via a fast-ack path.
+"""Illustration tools stay internal; the realtime tutor is text-only.
 
-The hub acknowledges illustrate_on_board immediately and generates the SVG in a
-background task; the registry keeps a synchronous fallback for other callers.
+The hub retains a fast-ack/background path for internal callers, but
+``illustrate_on_board`` is no longer advertised to the realtime model.
 """
 from __future__ import annotations
 
@@ -13,10 +13,10 @@ from app.db.session import session_scope
 from app.realtime.hub import BOARD_TOOL_NAMES, DRAWING_TOOL_NAMES
 
 
-def test_public_schemas_expose_illustration_tool() -> None:
+def test_public_schemas_keep_illustration_internal() -> None:
     names = {s["function"]["name"] for s in public_openai_tool_schemas()}
     assert "write_on_board" in names
-    assert "illustrate_on_board" in names
+    assert "illustrate_on_board" not in names
     assert "illustrate_on_board" in TOOL_SPECS_BY_NAME
     for legacy in ("request_svg_illustration", "create_board_visual"):
         assert legacy not in names

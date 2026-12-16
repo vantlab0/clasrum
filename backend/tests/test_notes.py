@@ -178,13 +178,15 @@ async def test_offline_note_generation_success(
     assert transcript.status_code == 200
     assert len(transcript.json()["entries"]) == len(TRANSCRIPT_TURNS)
 
-    # Once notes exist the resume prompt disappears.
+    # Once notes exist the lesson is finished; ended lessons cannot be
+    # re-opened for a live session (permanent-closure contract), so resume is a
+    # conflict rather than a notes-prompt response.
     resume = await client.post(
         f"/api/v1/lessons/{lesson['id']}/resume",
         headers=auth_headers(seeded_student),
     )
-    assert resume.status_code == 200
-    assert resume.json()["needs_notes_prompt"] is False
+    assert resume.status_code == 409
+    assert resume.json()["error"]["code"] == "conflict"
 
 
 async def test_note_generation_failure_is_persisted(

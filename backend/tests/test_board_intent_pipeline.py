@@ -91,9 +91,10 @@ async def lesson_id(seeded_student, make_lesson):
 def test_realtime_tools_expose_intents_and_hide_internal_board_tools():
     schemas = public_openai_tool_schemas()
     names = {s["function"]["name"] for s in schemas}
-    # One low-level board tool plus the higher-level illustration tool.
+    # Only the low-level board write tool is exposed to realtime; illustration
+    # remains registered for internal/graph callers but is not advertised.
     assert "write_on_board" in names
-    assert "illustrate_on_board" in names
+    assert "illustrate_on_board" not in names
     assert len([n for n in names if n == "write_on_board"]) == 1
     # Obsolete/duplicate intent/drawing tools are not exposed.
     for forbidden in (
