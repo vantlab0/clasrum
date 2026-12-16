@@ -221,6 +221,15 @@ TEXT_LIKE_BOARD_TYPES = frozenset(
     }
 )
 
+#: Content that can serve as the anchor for the next illustration. Includes
+#: previously placed illustrations so repeated DRAWs stack in one column
+#: instead of scattering across the board.
+ANCHOR_BOARD_TYPES = TEXT_LIKE_BOARD_TYPES | {
+    "svg_illustration",
+    "draw_plan",
+    "draw_diagram",
+}
+
 
 def region_below_text(
     existing_objects: Iterable[dict],
@@ -230,13 +239,14 @@ def region_below_text(
     margin: float = BOARD_MARGIN,
     gap: float = 0.015,
 ) -> dict[str, float] | None:
-    """Preferred illustration slot: directly under the latest written text.
+    """Preferred illustration slot: directly under the latest board content.
 
-    Keeps the drawing visually attached to the explanation and lets it span
-    most of the board width. Returns ``None`` when the last text block is at the
-    bottom or the area is occupied.
+    Keeps the drawing visually attached to the explanation and lets it span at
+    least the width of the text it follows. Returns ``None`` when the content
+    reaches the bottom or the area is occupied.
     """
     latest: dict[str, float] | None = None
+    latest_bottom = -1.0
     obstacles: list[dict[str, float]] = []
     for item in existing_objects:
         bounds = _bounds_of(item)
@@ -244,12 +254,16 @@ def region_below_text(
             continue
         obstacles.append(bounds)
         kind = str(item.get("type") or "")
-        if kind in TEXT_LIKE_BOARD_TYPES:
-            if latest is None or (bounds["y"], bounds["x"]) >= (latest["y"], latest["x"]):
-                latest = bounds
+        bottom = bounds["y"] + bounds["h"]
+        if kind in ANCHOR_BOARD_TYPES and bottom > latest_bottom:
+            latest = bounds
+            latest_bottom = bottom
     if latest is None:
         return None
-    w = min(max(float(width), MIN_REGION_W), 1.0 - 2 * margin)
+    w = min(
+        max(float(width), latest["w"], MIN_REGION_W),
+        1.0 - 2 * margin,
+    )
     h = min(max(float(height), MIN_REGION_H), 1.0 - 2 * margin)
     x = min(max(latest["x"], margin), 1.0 - margin - w)
     y = latest["y"] + latest["h"] + gap

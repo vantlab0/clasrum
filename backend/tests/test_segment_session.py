@@ -97,7 +97,7 @@ async def test_socket_sends_session_ready_and_pong(client, seeded_student, make_
     ready = next(message for message in websocket.sent if message["type"] == "session.ready")
     assert ready["lesson_id"] == lesson["id"]
     assert ready["teaching"]["engine"] == "segment"
-    assert ready["audio"]["turn_detection"] == "segment_asr"
+    assert ready["audio"]["turn_detection"] == "manual"
     assert any(message["type"] == "pong" and message["t"] == 42 for message in websocket.sent)
 
 

@@ -297,7 +297,7 @@ class SegmentLessonSession:
                     "output_sample_rate": self.settings.grok_tts_sample_rate,
                     "format": "pcm16",
                     "channels": 1,
-                    "turn_detection": "segment_asr",
+                    "turn_detection": "manual",
                     "mic_locked": False,
                 },
                 "teaching": {"engine": "segment", "schema_version": SCHEMA_VERSION},

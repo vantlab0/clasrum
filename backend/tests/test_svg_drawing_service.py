@@ -129,6 +129,16 @@ def test_region_falls_back_when_text_reaches_the_bottom():
     )
 
 
+def test_region_stacks_below_a_previous_illustration():
+    existing = [
+        {"type": "write_text", "bounds": {"x": 0.06, "y": 0.05, "w": 0.6, "h": 0.1}},
+        {"type": "svg_illustration", "bounds": {"x": 0.06, "y": 0.16, "w": 0.62, "h": 0.3}},
+    ]
+    region = allocate_region(existing_objects=existing, width=0.62, height=0.4)
+    assert region["y"] == pytest.approx(0.475)
+    assert region["x"] == pytest.approx(0.06)
+
+
 def test_region_allocator_avoids_existing_objects():
     existing = [{"bounds": {"x": 0.03, "y": 0.03, "w": 0.92, "h": 0.5}}]
     region = allocate_region(existing_objects=existing, width=0.3, height=0.25)

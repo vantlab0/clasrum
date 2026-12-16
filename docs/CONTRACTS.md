@@ -930,6 +930,13 @@ Student speech continues to use the existing binary PCM16 frames plus
 Whisper.cpp transcription and the interruption answer. `session.interrupt`
 silences the tutor immediately while keeping the interruption stack.
 
+The segment engine advertises `audio.turn_detection: "manual"` in
+`session.ready`: the Flutter client uses push-to-talk (red mic control) instead
+of passive VAD, so a student turn starts only when the button is pressed
+(`audio.start` reason `barge_in`), streams PCM16 frames, and submits on release,
+second tap or a detected pause (`audio.stop {submitted:true}`). Automatic
+barge-in on local speech is not used in this mode.
+
 ### 12.7 Orchestrator state machine
 
 `PLANNING → SPEAKING → (LISTENING → INTERRUPTING → ANSWERING → RESUMING) →
