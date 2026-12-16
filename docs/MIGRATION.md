@@ -105,9 +105,9 @@ orchestration logic was changed.
 
 ## Known limitations / follow-up
 
-- Qwen teaching + drawing and Whisper.cpp were verified live. Grok TTS
-  authenticates but the team is not authorized for speech generation (HTTP
-  403); see `docs/PHASE2_VALIDATION_REPORT.md`.
+- Qwen teaching + drawing, Whisper.cpp and Grok TTS were verified live.
+  Physical Flutter devices were not available; see
+  `docs/PHASE2_VALIDATION_REPORT.md`.
 - Tables render as aligned monospace text (no dedicated table widget yet).
 - Board `set_visibility` / `reorder_object` management events need a paired
   Flutter reducer change; they are not exposed yet.

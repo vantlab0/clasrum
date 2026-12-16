@@ -32,11 +32,11 @@ are read by `backend/app/config.py::Settings`.
 |---|---|---|
 | `SPEECH_PROVIDER` | `grok` | `mock` in tests |
 | `GROK_TTS_API_KEY` | empty | required for real speech |
-| `GROK_TTS_BASE_URL` | `https://api.x.ai/v1` | OpenAI-compatible |
-| `GROK_TTS_MODEL` | `grok-tts` | provider model id |
-| `GROK_TTS_VOICE` | `ara` | tutor voice |
+| `GROK_TTS_BASE_URL` | `https://api.x.ai/v1` | xAI Voice API base (`/tts`) |
+| `GROK_TTS_VOICE` | `ara` | voice id from `GET /v1/tts/voices` |
 | `GROK_TTS_TIMEOUT_SECONDS` | `60` | |
 | `GROK_TTS_SAMPLE_RATE` | `24000` | PCM16 mono output |
+| `GROK_TTS_STREAMING` | `true` | use the streaming TTS WebSocket; REST fallback |
 
 ## Student transcription (self-hosted Whisper.cpp)
 

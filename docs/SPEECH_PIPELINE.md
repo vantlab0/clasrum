@@ -9,9 +9,14 @@ teaching model.
 
 - `SpeechSynthesisRequest{text, lesson_id, segment_id, utterance_id, language,
   voice?, delivery_hints, sample_rate, audio_format}`.
-- `SpeechProvider` protocol → `GrokTtsProvider` (OpenAI-compatible
-  `POST {GROK_TTS_BASE_URL}/audio/speech`, PCM16, streaming response) or
+- `SpeechProvider` protocol → `GrokTtsProvider` (xAI Voice API) or
   `MockSpeechProvider` in tests.
+- Primary path: the streaming TTS WebSocket
+  `wss://api.x.ai/v1/tts?voice=…&language=…&codec=pcm&sample_rate=…`
+  (`text.delta` / `text.done` → `audio.delta` with base64 PCM → `audio.done`).
+  Fallback: `POST {GROK_TTS_BASE_URL}/tts` with
+  `{text, voice_id, language, output_format:{codec:"pcm", sample_rate}}`,
+  which returns raw `audio/pcm` (or a JSON envelope with base64 `audio`).
 - `SpeechChunk{utterance_id, segment_id, sequence, audio, sample_rate}`;
   `to_audio_delta()` emits the existing Flutter `audio.delta` shape
   (`data` base64, `sample_rate`, `sequence`, `response_id`).
@@ -22,6 +27,9 @@ teaching model.
 - Missing credentials raise `SpeechProviderNotConfigured`; the orchestrator
   reports `speech.cancelled` with `reason=provider_error` and keeps teaching on
   the board (honest degradation, never fake audio).
+- Verified live: the configured key authenticates, the TTS WebSocket returns
+  ordered PCM16 chunks, and local Whisper transcribes the generated audio back
+  correctly.
 
 ## Student speech transcription (self-hosted Whisper.cpp)
 

@@ -89,9 +89,9 @@ no schema rollback.
 
 | suite | result |
 |---|---|
-| New segment-teaching backend tests (104 tests across 12 files) | **104 passed** |
+| New segment-teaching backend tests (110 tests across 12 files) | **110 passed** |
 | Existing SVG/board tests (`test_svg_illustration`, `test_board_sync`, `test_drawing_protocol`) | 45 passed |
-| Full backend suite | **688 passed, 14 failed** |
+| Full backend suite | **694 passed, 14 failed** |
 | Flutter: `realtime_client`, `svg_illustration`, `board_reveal_coordinator` | 55 passed |
 | Flutter: `teaching_events_client_test` | 3 passed |
 | Flutter full suite | **376 passed, 2 failed** — `app_shell_sheet_navigation_test` and `home_menus_and_loader_test`, both untouched UI navigation tests outside the migrated code path |
@@ -110,18 +110,17 @@ no secrets):
 | Qwen 3.7 Flash teaching (`qwen3.7-flash`, DashScope compatible endpoint) | **OK** - returned valid JSON (`{"ok":true,"subject":"physics"}`, 37 input / 11 output tokens) |
 | Qwen 3.7 Flash drawing (independent request) | **OK** - returned a valid 14-element SVG, viewBox `0 0 800 500`, 1341 bytes, one attempt |
 | Whisper.cpp (self-hosted, `ggml-base.en.bin`, `/opt/whisper.cpp`) | **OK** - the JFK speech sample was transcribed correctly from both 16 kHz and 48 kHz (resampled) PCM16: "And so my fellow Americans, ask not what your country can do for you, ask what you can do for your country." (~8.8 s / ~9.9 s for 11 s audio on 2 CPU cores) |
-| Grok TTS | **Not authorized** - the key authenticates (`GET /models` 200) but `/audio/speech` returns HTTP 403 and the account lists no TTS model. See `docs/PHASE2_VALIDATION_REPORT.md` |
+| Grok TTS | **OK** - documented `POST /v1/tts` and the streaming TTS WebSocket both authenticate and return ordered PCM16 chunks; generated speech roundtrips correctly through local Whisper. See `docs/PHASE2_VALIDATION_REPORT.md` |
 
-Whisper is operational on this backend host. Tutor audio remains blocked on
-xAI TTS entitlement; the speech adapter is ready and mock-tested.
+Whisper and Grok TTS are both operational on this backend host. The only
+remaining live gap is physical-device verification of the Flutter renderer.
 
 ## Outstanding problems
 
-1. **Provider verification.** Qwen teaching/drawing and self-hosted Whisper.cpp
-   are verified live with the deployed credentials/host. Grok TTS authenticates
-   but the team is not authorized for speech generation (HTTP 403), so its
-   adapter remains mock-tested only. See "Live provider verification" above and
-   `docs/PHASE2_VALIDATION_REPORT.md`.
+1. **Provider verification.** Qwen teaching/drawing, self-hosted Whisper.cpp
+   and Grok TTS are verified live with the deployed credentials/host. Physical
+   Flutter devices remain unverified. See "Live provider verification" above
+   and `docs/PHASE2_VALIDATION_REPORT.md`.
 2. **Anchor timing.** Without provider word timestamps the client uses the
    labelled deterministic fallback; it is never presented as exact alignment.
 3. **Tables** render as aligned monospace text; no dedicated table widget yet.
