@@ -38,21 +38,61 @@ are read by `backend/app/config.py::Settings`.
 | `GROK_TTS_TIMEOUT_SECONDS` | `60` | |
 | `GROK_TTS_SAMPLE_RATE` | `24000` | PCM16 mono output |
 
-## Student ASR
+## Student transcription (self-hosted Whisper.cpp)
+
+Student recordings are transcribed **locally** by whisper.cpp. There is no
+external ASR provider, API key or `/audio/transcriptions` request.
 
 | variable | default | notes |
 |---|---|---|
-| `ASR_PROVIDER` | `qwen` | `mock` in tests |
-| `ASR_API_KEY` | empty | falls back to `QWEN_API_KEY` |
-| `ASR_BASE_URL` | DashScope compatible endpoint | `/audio/transcriptions` |
-| `ASR_MODEL` | `qwen3-asr-flash` | |
-| `ASR_TIMEOUT_SECONDS` | `60` | |
+| `WHISPER_BINARY` | `whisper-cli` | absolute path to the whisper.cpp CLI (or a name on `PATH`) |
+| `WHISPER_MODEL_PATH` | `models/ggml-base.en.bin` | local ggml model file |
+| `WHISPER_LANGUAGE` | `en` | English initially; any whisper language code |
+| `WHISPER_THREADS` | `4` | CPU threads per transcription |
+| `WHISPER_TIMEOUT_SECONDS` | `120` | process timeout (killed on expiry) |
+| `WHISPER_MAX_CONCURRENCY` | `1` | parallel transcriptions (CPU-bound; keep 1–2) |
 
-The ASR endpoint must expose an OpenAI-compatible
-`POST {ASR_BASE_URL}/audio/transcriptions`. The DashScope compatible endpoint
-used for teaching does **not** expose that route (HTTP 404), so point
-`ASR_BASE_URL` at an ASR-capable service (or enable Qwen ASR for the key and use
-its supported model). Grok TTS is a separate key from ASR.
+### Installation (backend host)
+
+```bash
+# 1. Build whisper.cpp (https://github.com/ggerganov/whisper.cpp)
+git clone --depth 1 https://github.com/ggerganov/whisper.cpp /opt/whisper.cpp
+cd /opt/whisper.cpp
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF
+cmake --build build -j"$(nproc)" --config Release --target whisper-cli
+
+# 2. Download an English model (base.en ≈ 142 MB; small.en ≈ 466 MB)
+mkdir -p models
+curl -L --fail -o models/ggml-base.en.bin \
+  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+```
+
+Model binaries are **not** committed to the repository. Point
+`WHISPER_MODEL_PATH` at wherever the model is stored on the host.
+
+### Runtime and health checks
+
+```bash
+# CLI sanity check
+/opt/whisper.cpp/build/bin/whisper-cli -m /opt/whisper.cpp/models/ggml-base.en.bin \
+  -f /opt/whisper.cpp/samples/jfk.wav -nt -np
+
+# App readiness (binary + model present, no model load)
+curl -s https://<host>/healthz/whisper
+# {"provider":"whisper_cpp","binary_found":true,"model_found":true,"ready":true,...}
+```
+
+Audio handling: Flutter sends PCM16 mono; the transcriber resamples to
+whisper.cpp's 16 kHz requirement with linear interpolation, wraps it in a WAV
+container in a temporary file, runs the local process and deletes the file.
+Turns are capped at 120 s; empty recordings return an empty transcript without
+spawning a process. Transcription only happens after `audio.stop {submitted}`,
+never continuously while the tutor speaks.
+
+Run the backend (and the health check) as the same OS user that can read the
+binary and model. If the CLI cannot locate its shared libraries, set
+`LD_LIBRARY_PATH=/opt/whisper.cpp/build/bin` for the service or install with
+`cmake --install build --prefix /usr/local`.
 
 ## Existing settings still used
 
@@ -67,8 +107,11 @@ for the live-session gate; `BOARD_SNAPSHOT_INTERVAL_EVENTS`,
   fallback).
 - Missing TTS key → the lesson continues silently with an explicit
   `speech.cancelled(provider_error)` event; it never fakes audio.
-- Missing ASR key → interruption still stops the tutor; the question falls back
-  to an explicit "no transcript" prompt.
-- Provider usage is persisted in `provider_usage_records`; the client is never
-  trusted to authorize paid usage, and live sessions remain gated server-side by
-  the subscription check.
+- Missing whisper.cpp binary/model → the interruption still stops the tutor;
+  transcription fails explicitly and the question falls back to an explicit
+  "no transcript" prompt. `/healthz/whisper` reports readiness.
+- Provider usage is persisted in `provider_usage_records`
+  (`whisper_cpp` rows carry local request/audio/failure/latency metrics, never
+  external ASR cost); the client is never trusted to authorize paid usage, and
+  live sessions remain gated server-side by the subscription check.
+

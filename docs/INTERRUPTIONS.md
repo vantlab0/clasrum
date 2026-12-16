@@ -21,7 +21,7 @@ RECOVERING (restore) → SPEAKING
    - clear speculative/queued segments;
    - **never touch completed board objects**.
 2. `audio.stop {submitted:true}` → `interrupt(audio=...)`:
-   - ASR transcribes the turn (`student.transcript`);
+   - local Whisper transcribes the turn (`student.transcript`);
    - a frame `{id, depth, question, cursor}` is pushed on the interruption stack
      and persisted;
    - `tutor.interrupted` is emitted;

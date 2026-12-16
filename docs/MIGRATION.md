@@ -37,7 +37,7 @@ Decision record: `docs/adr/0001-segment-based-teaching.md`.
 | `backend/app/teaching/prompts.py` | new: compact teaching/roadmap/answer/drawing prompts + schemas |
 | `backend/app/teaching/planner.py` | new: roadmap generation/normalization/repair |
 | `backend/app/teaching/segments.py` | new: segment generation, id remapping, speculation tagging, repair, speculative dropping |
-| `backend/app/config.py` | teaching/drawing/speech/ASR settings |
+| `backend/app/config.py` | teaching/drawing/speech/Whisper settings |
 
 ### Phase 3 — Session Orchestrator
 
@@ -52,7 +52,7 @@ Decision record: `docs/adr/0001-segment-based-teaching.md`.
 | file | change |
 |---|---|
 | `backend/app/teaching/speech.py` | new: SpeechProvider, Grok TTS streaming adapter, dedupe/cancellation coordinator, mock |
-| `backend/app/teaching/asr.py` | new: SpeechRecognitionProvider, HTTP transcription adapter, WAV wrapper, mock |
+| `backend/app/teaching/transcription.py` | new: `SpeechTranscriber` interface + self-hosted Whisper.cpp process adapter, PCM16→16 kHz resampling, WAV wrapper, local metrics |
 | `backend/app/teaching/orchestrator.py` | immediate cancel, interruption stack, nested answer generations, resume from cursor |
 
 ### Phase 5 — Flutter integration
@@ -75,7 +75,7 @@ playback, board reducer and reconnect/backfill remain unchanged.
 | `backend/app/teaching/persistence.py` | new: save/load roadmap, segment, op, speech, frames, session, usage |
 | `backend/app/api/teaching.py` | new read APIs: state, segments, usage, session |
 | `backend/app/api/router.py` | mount teaching router |
-| `backend/app/realtime/segment_session.py` | new: segment engine on the existing lesson socket, billing gate, ASR turns, acks, persistence |
+| `backend/app/realtime/segment_session.py` | new: segment engine on the existing lesson socket, billing gate, local Whisper turns, acks, persistence |
 | `backend/app/realtime/router.py` | `TEACHING_ENGINE=segment` branch on the same endpoint |
 
 ### Phase 7 — cleanup
@@ -85,11 +85,29 @@ LangGraph teaching path are **retained behind the default flag** until the
 segment engine is verified in production. Nothing was deleted in this
 migration. The new engine exposes only DRAW and WRITE to its teaching model.
 
+## Follow-up migration: self-hosted Whisper.cpp (2026-12-16)
+
+The external OpenAI-compatible ASR adapter was removed from the segment engine.
+
+| file | change |
+|---|---|
+| `backend/app/teaching/asr.py` | **deleted** (external ASR protocol/adapter/mock) |
+| `backend/app/teaching/transcription.py` | **new**: `SpeechTranscriber` interface, `WhisperCppTranscriber`, PCM16→16 kHz linear resampling, WAV wrapping, timeout/process handling, local metrics |
+| `backend/app/teaching/errors.py` | ASR errors replaced by `TranscriptionError` / `TranscriptionTimeout` / `TranscriptionUnavailable` |
+| `backend/app/teaching/orchestrator.py` | dependency `asr` → `transcriber`; uses `TranscriptionRequest` |
+| `backend/app/realtime/segment_session.py` | builds the local transcriber and persists `whisper_cpp` metrics |
+| `backend/app/config.py` | `ASR_*` settings removed; `WHISPER_*` added |
+| `backend/app/api/health.py` | `/healthz/whisper` readiness (binary + model present) |
+| `.env.example`, `production.env.template`, docs | Whisper installation/runtime configuration |
+
+No microphone capture, interruption, Qwen answering, Grok TTS, board or
+orchestration logic was changed.
+
 ## Known limitations / follow-up
 
-- Real Grok TTS, ASR and Qwen credentials were unavailable here: adapters,
-  configuration, mocks and tests are complete, but production integration is
-  unverified.
+- Qwen teaching + drawing were verified live. Grok TTS has no key in this
+  environment; Whisper.cpp was built and verified locally on the backend host
+  (see `docs/SEGMENT_MIGRATION_REPORT.md`).
 - Tables render as aligned monospace text (no dedicated table widget yet).
 - Board `set_visibility` / `reorder_object` management events need a paired
   Flutter reducer change; they are not exposed yet.

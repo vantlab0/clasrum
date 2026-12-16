@@ -1,6 +1,6 @@
 # Speech pipeline
 
-Tutor speech and student recognition are separate providers; neither is the
+Tutor speech and student transcription are separate components; neither is the
 teaching model.
 
 ## Tutor speech (Grok TTS)
@@ -23,17 +23,25 @@ teaching model.
   reports `speech.cancelled` with `reason=provider_error` and keeps teaching on
   the board (honest degradation, never fake audio).
 
-## Student speech (ASR)
+## Student speech transcription (self-hosted Whisper.cpp)
 
-`backend/app/teaching/asr.py`
+`backend/app/teaching/transcription.py`
 
-- `AsrRequest{audio PCM16, sample_rate, language?, lesson_id, turn_id, prompt?}`.
-- `SpeechRecognitionProvider` protocol → `HttpAsrProvider` (multipart WAV to
-  `POST {ASR_BASE_URL}/audio/transcriptions`, `model=ASR_MODEL`) or
-  `MockAsrProvider` in tests.
-- Turns are capped at 120 s; errors are explicit (`AsrProviderError`).
-- Empty transcripts are surfaced honestly; the tutor never pretends to have
-  heard a question.
+- `TranscriptionRequest{audio PCM16, sample_rate, language?, lesson_id, turn_id, prompt?}`.
+- `SpeechTranscriber` is the small internal interface; `WhisperCppTranscriber`
+  is the only production implementation. There is no external ASR provider, no
+  API key and no HTTP transcription request.
+- Audio is resampled to 16 kHz (linear interpolation), wrapped as a WAV in a
+  temporary file, transcribed by the local `whisper-cli` process and deleted.
+- Turns are capped at 120 s; empty recordings return an empty transcript
+  without spawning a process; timeouts kill the process and raise
+  `TranscriptionTimeout`; failures are explicit (`TranscriptionError`,
+  `TranscriptionUnavailable` when the binary/model is missing).
+- Local metrics are kept for request count, audio seconds, failures and average
+  latency, and persisted to `provider_usage_records` as `whisper_cpp`. No
+  external ASR cost is recorded.
+- Configuration and installation: `docs/ENVIRONMENT.md`.
+
 
 ## Independence from drawing
 

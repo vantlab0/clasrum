@@ -918,9 +918,9 @@ sequence and content hash to avoid payload inflation).
 | `teaching.resume` | `{}` | resume from the persisted cursor |
 
 Student speech continues to use the existing binary PCM16 frames plus
-`audio.start` / `audio.stop`; `audio.stop {submitted:true}` triggers ASR and the
-interruption answer. `session.interrupt` silences the tutor immediately while
-keeping the interruption stack.
+`audio.start` / `audio.stop`; `audio.stop {submitted:true}` triggers local
+Whisper.cpp transcription and the interruption answer. `session.interrupt`
+silences the tutor immediately while keeping the interruption stack.
 
 ### 12.7 Orchestrator state machine
 
@@ -947,7 +947,8 @@ reconnection.
 `DRAWING_CACHE_SIZE`, `TEACHING_SPECULATIVE_SEGMENTS`,
 `TEACHING_CONTEXT_RECENT_SEGMENTS`, `SPEECH_PROVIDER`, `GROK_TTS_API_KEY`,
 `GROK_TTS_BASE_URL`, `GROK_TTS_MODEL`, `GROK_TTS_VOICE`,
-`GROK_TTS_SAMPLE_RATE`, `ASR_PROVIDER`, `ASR_API_KEY`, `ASR_BASE_URL`,
-`ASR_MODEL`. Keys fall back to `QWEN_API_KEY` / `NOTES_API_KEY` where noted in
-`docs/ENVIRONMENT.md`.
+`GROK_TTS_SAMPLE_RATE`, `WHISPER_BINARY`, `WHISPER_MODEL_PATH`,
+`WHISPER_LANGUAGE`, `WHISPER_THREADS`, `WHISPER_TIMEOUT_SECONDS`,
+`WHISPER_MAX_CONCURRENCY`. Keys fall back to `QWEN_API_KEY` / `NOTES_API_KEY`
+where noted in `docs/ENVIRONMENT.md`.
 

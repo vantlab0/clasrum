@@ -43,7 +43,7 @@ are never resent.
 - Two failures → `ContractValidationError`; the orchestrator pauses after three
   consecutive generation failures (`lesson.paused`) instead of spinning.
 - Provider 429/5xx/timeout → bounded exponential retry in the adapter.
-- DRAW/TTS/ASR failures are isolated: the lesson continues with an explicit
+- DRAW/TTS/transcription failures are isolated: the lesson continues with an explicit
   recoverable event.
 
 ## Tests

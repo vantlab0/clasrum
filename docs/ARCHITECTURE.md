@@ -9,7 +9,7 @@ The codebase is mid-migration between two engines:
 | engine | selector | status |
 |---|---|---|
 | Legacy realtime tutor (Qwen Realtime owns teaching) | `TEACHING_ENGINE=qwen_realtime` (default) | working, retained |
-| Segment teaching engine (Qwen 3.7 Flash + Grok TTS + ASR + Session Orchestrator) | `TEACHING_ENGINE=segment` | implemented and tested with mocks; enable per environment |
+| Segment teaching engine (Qwen 3.7 Flash + Grok TTS + self-hosted Whisper + Session Orchestrator) | `TEACHING_ENGINE=segment` | implemented and tested; enable per environment |
 
 Both engines share the same authenticated lesson WebSocket, the same board
 event log and the same Flutter renderer. There is no second transport and no
@@ -25,7 +25,7 @@ second board implementation.
 | Qwen 3.7 Flash (drawing) | one SVG illustration per DRAW request | teaching, speech, board placement |
 | Session Orchestrator | lesson cursor, segment queue, speech/board task coordination, interruption stack, completion policy | rendering, provider transport details |
 | Grok TTS (`SpeechProvider`) | tutor audio chunks | teaching decisions |
-| ASR (`SpeechRecognitionProvider`) | student speech → text | lesson progression |
+| Whisper.cpp (local transcription) | student speech → text | lesson progression |
 | BoardService | append-only board event log, sequence allocation, snapshots, document reduction | teaching decisions |
 | LangGraph (legacy path) | pedagogical checkpoint state in the legacy engine | speaking, drawing, board geometry |
 
@@ -60,7 +60,7 @@ Flutter                FastAPI                          Qwen 3.7 Flash
   │                     └── next segment (speculative queue)  │
   │                     │                                    │
   │ student speaks      │                                    │
-  │ audio ─────────────►│ ASR → interrupt state machine      │
+  │ audio ─────────────►│ local Whisper → interrupt state machine│
   │◄ tutor.interrupted ─┤ (speech cancelled immediately)      │
   │                     ├── answer segment ─────────────────►│
   │◄ tutor.answer.started                                    │
@@ -139,7 +139,7 @@ ownership: AI management operations refuse to erase them.
 | invalid/unsafe SVG | sanitizer rejects; one controlled correction; then `board.operation.failed` and teaching continues |
 | drawing timeout / outage | DRAW fails independently; speech and WRITE continue; recoverable error event |
 | TTS outage | `speech.cancelled` with provider error; board teaching continues (honest degradation) |
-| ASR outage | interruption still stops the tutor; the question falls back to an explicit "no transcript" prompt |
+| transcription failure | interruption still stops the tutor; the question falls back to an explicit "no transcript" prompt |
 | duplicate teaching event | backend-owned event ids + per-lesson sequence; client acknowledges idempotently |
 | two clients same lesson | segment engine lease: newest socket takes over; old gets `session.interrupted` + close 4001 |
 | billing exhausted | `billing.exhausted` + close 4021 (server-side gate, never client-trusted) |

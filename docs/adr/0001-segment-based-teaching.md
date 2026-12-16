@@ -37,8 +37,9 @@ Replace the teaching methodology with a **segment-based architecture**:
     strictly validated before it becomes one board object.
   - WRITE carries structured text/LaTeX, placed by the backend layout engine
     and rendered natively by Flutter.
-- **Grok TTS** generates tutor speech through a `SpeechProvider`; **ASR** is a
-  separate `SpeechRecognitionProvider`.
+- **Grok TTS** generates tutor speech through a `SpeechProvider`; **student
+  transcription** is a separate interface, implemented by self-hosted
+  Whisper.cpp (no external ASR provider).
 - The blackboard remains deterministic and event-sourced: the teaching model
   never mutates Flutter state directly.
 
@@ -68,17 +69,17 @@ Positive:
 - Speech and drawing are independent; a late illustration is still delivered.
 - Interruptions preserve completed board objects and an explicit cursor.
 - Every event has a backend-owned id and sequence; recovery is deterministic.
-- Providers (teaching, speech, ASR) are replaceable adapters.
+- Providers (teaching, speech, transcription) are replaceable adapters.
 - Speculative segments are cancellable and invalidated by a context hash.
 
 Costs / risks:
-- More moving parts: orchestrator, segment persistence, speech/ASR providers.
+- More moving parts: orchestrator, segment persistence, speech/transcription providers.
 - Anchor alignment without provider word timestamps is approximate; the
   deterministic fallback is explicitly labelled, never presented as exact.
 - Two engines coexist until the segment engine is enabled everywhere; the
   legacy hub remains the default to avoid breaking working lessons.
-- Grok TTS / ASR endpoints must be verified against real credentials before
-  production (adapters are OpenAI-compatible and fully tested with mocks).
+- The Grok TTS endpoint must be verified against real credentials before
+  production; Whisper.cpp runs locally and was verified on the backend host.
 
 ## Migration rules
 
