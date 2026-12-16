@@ -57,7 +57,7 @@ services:
       TEACHING_API_KEY: ${TEACHING_API_KEY:-}
       GROK_TTS_API_KEY: ${GROK_TTS_API_KEY:-}
       GROK_TTS_BASE_URL: ${GROK_TTS_BASE_URL:-https://api.x.ai/v1}
-      GROK_TTS_VOICE: ${GROK_TTS_VOICE:-ara}
+      GROK_TTS_VOICE: ${GROK_TTS_VOICE:-helios}
       GROK_TTS_STREAMING: ${GROK_TTS_STREAMING:-true}
       # Self-hosted Whisper.cpp (mounted read-only below).
       WHISPER_BINARY: ${WHISPER_BINARY:-/opt/whisper.cpp/build/bin/whisper-cli}

@@ -166,7 +166,7 @@ class Settings(BaseSettings):
     speech_provider: str = "grok"
     grok_tts_api_key: str = ""
     grok_tts_base_url: str = "https://api.x.ai/v1"
-    grok_tts_voice: str = "ara"
+    grok_tts_voice: str = "helios"
     grok_tts_timeout_seconds: float = 60.0
     grok_tts_sample_rate: int = 24000
     #: Prefer the provider-side streaming TTS WebSocket; falls back to REST.

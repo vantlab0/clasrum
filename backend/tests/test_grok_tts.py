@@ -65,7 +65,7 @@ async def test_grok_tts_streams_pcm_chunks_with_sequence():
     assert [chunk.sequence for chunk in chunks] == [0, 1, 2]
     assert sum(len(chunk.audio) for chunk in chunks) == len(pcm)
     assert all(chunk.utterance_id == "utt_1" for chunk in chunks)
-    assert seen[0]["voice_id"] == "ara"
+    assert seen[0]["voice_id"] == "helios"
     assert seen[0]["language"] == "en"
     assert seen[0]["output_format"] == {"codec": "pcm", "sample_rate": 24000}
 
@@ -221,7 +221,7 @@ async def test_grok_tts_websocket_streams_ordered_chunks():
         {"type": "text.delta", "delta": "Imagine pushing a box."},
         {"type": "text.done"},
     ]
-    assert "voice=ara" in holder["url"] and "codec=pcm" in holder["url"]
+    assert "voice=helios" in holder["url"] and "codec=pcm" in holder["url"]
     assert holder["kwargs"]["additional_headers"]["Authorization"].startswith("Bearer ")
 
 
