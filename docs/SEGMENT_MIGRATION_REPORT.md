@@ -96,12 +96,30 @@ The 14 backend failures were reproduced on a pristine `HEAD` worktree with the
 same environment file; they are pre-existing (registration lockout, prompt/tool
 drift, notes offline path) and unrelated to this migration.
 
+## Live provider verification
+
+Run against the deployed `backend/.env` credentials (only status/shape printed;
+no secrets):
+
+| provider | result |
+|---|---|
+| Qwen 3.7 Flash teaching (`qwen3.7-flash`, DashScope compatible endpoint) | **OK** - returned valid JSON (`{"ok":true,"subject":"physics"}`, 37 input / 11 output tokens) |
+| Qwen 3.7 Flash drawing (independent request) | **OK** - returned a valid 14-element SVG, viewBox `0 0 800 500`, 1341 bytes, one attempt |
+| ASR (`/audio/transcriptions`) | **Unavailable** - endpoint returns HTTP 404; the visible ASR models are `qwen-audio-3.0-asr-flash` (HTTP 403: key restrictions) and `qwen3-asr-flash-realtime` (realtime only); the configured `qwen3-asr-flash` is not listed |
+| Grok TTS | **Not configured** - no `GROK_TTS_API_KEY` in the environment |
+
+To complete live speech verification: enable Qwen ASR for the key (or set
+`ASR_BASE_URL`/`ASR_MODEL` to an endpoint that exposes file transcription) and
+add a `GROK_TTS_API_KEY`. The adapters need no code change for a compatible
+endpoint.
+
 ## Outstanding problems
 
-1. **Real provider verification.** No Qwen/Grok/ASR credentials were available.
-   Adapters follow the OpenAI-compatible surfaces and are fully covered with
-   mocks, but live endpoint/model names must be validated before enabling the
-   engine in production.
+1. **Real provider verification.** Qwen teaching and drawing are verified live
+   with the deployed key. Qwen ASR is not reachable at the configured endpoint
+   (404; available ASR models are restricted/realtime-only) and Grok TTS has no
+   key yet, so those two adapters remain mock-tested only. See "Live provider
+   verification" above.
 2. **Anchor timing.** Without provider word timestamps the client uses the
    labelled deterministic fallback; it is never presented as exact alignment.
 3. **Tables** render as aligned monospace text; no dedicated table widget yet.

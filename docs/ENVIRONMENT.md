@@ -48,6 +48,12 @@ are read by `backend/app/config.py::Settings`.
 | `ASR_MODEL` | `qwen3-asr-flash` | |
 | `ASR_TIMEOUT_SECONDS` | `60` | |
 
+The ASR endpoint must expose an OpenAI-compatible
+`POST {ASR_BASE_URL}/audio/transcriptions`. The DashScope compatible endpoint
+used for teaching does **not** expose that route (HTTP 404), so point
+`ASR_BASE_URL` at an ASR-capable service (or enable Qwen ASR for the key and use
+its supported model). Grok TTS is a separate key from ASR.
+
 ## Existing settings still used
 
 `QWEN_API_KEY`, `QWEN_REALTIME_URL`, `QWEN_MODEL`, `QWEN_VOICE` for the legacy
