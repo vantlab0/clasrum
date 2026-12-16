@@ -85,11 +85,12 @@ migration is reversible with one environment variable and no schema rollback.
 
 | suite | result |
 |---|---|
-| New segment-teaching backend tests (91 tests across 11 files) | **91 passed** |
+| New segment-teaching backend tests (92 tests across 11 files) | **92 passed** |
 | Existing SVG/board tests (`test_svg_illustration`, `test_board_sync`, `test_drawing_protocol`) | 45 passed |
 | Full backend suite | **667 passed, 14 failed** |
 | Flutter: `realtime_client`, `svg_illustration`, `board_reveal_coordinator` | 55 passed |
 | Flutter: `teaching_events_client_test` | 3 passed |
+| Flutter full suite | **376 passed, 2 failed** — `app_shell_sheet_navigation_test` and `home_menus_and_loader_test`, both untouched UI navigation tests outside the migrated code path |
 
 The 14 backend failures were reproduced on a pristine `HEAD` worktree with the
 same environment file; they are pre-existing (registration lockout, prompt/tool
