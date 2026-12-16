@@ -45,4 +45,13 @@ jobs:
           python -m alembic current | grep -q "(head)"
 
       - name: Test (pytest)
-        run: python -m pytest -q
+        run: |
+          set -o pipefail
+          python -m pytest -q 2>&1 | tee pytest-output.log
+
+      - name: Report pytest failures
+        if: failure()
+        run: |
+          # Public check-run annotation: makes the failing test names visible
+          # without requiring repository admin rights to download job logs.
+          echo "::error title=pytest failures::$(grep -E '^(FAILED|ERROR)' pytest-output.log | head -15 | tr '\n' ';' | cut -c1-2000)"
