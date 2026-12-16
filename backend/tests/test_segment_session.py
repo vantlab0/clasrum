@@ -138,6 +138,34 @@ async def test_message_routing_to_orchestrator():
 
 
 @pytest.mark.asyncio
+async def test_speech_lifecycle_is_mirrored_to_playback_messages():
+    websocket = ScriptedWebSocket()
+    session = SegmentLessonSession(websocket, "lesson_1", _settings())
+    await session.publish_teaching_event(
+        "lesson_1",
+        {"event_type": "speech.completed", "payload": {"utterance_id": "utt_1"}},
+    )
+    assert [message["type"] for message in websocket.sent] == [
+        "speech.completed",
+        "audio.done",
+        "teacher.state",
+    ]
+    websocket.sent.clear()
+    await session.publish_teaching_event(
+        "lesson_1",
+        {
+            "event_type": "speech.cancelled",
+            "payload": {"utterance_id": "utt_1", "reason": "interrupted"},
+        },
+    )
+    assert websocket.sent[1] == {
+        "type": "audio.truncated",
+        "response_id": "utt_1",
+        "reason": "interrupted",
+    }
+
+
+@pytest.mark.asyncio
 async def test_mic_audio_is_capped():
     websocket = ScriptedWebSocket()
     session = SegmentLessonSession(websocket, "lesson_1", _settings())

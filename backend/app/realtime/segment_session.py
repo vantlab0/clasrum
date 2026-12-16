@@ -130,7 +130,29 @@ class SegmentLessonSession:
         await self._send({"type": "board.event", "event": event})
 
     async def publish_teaching_event(self, lesson_id: str, event: dict[str, Any]) -> None:
-        await self._send({"type": str(event.get("event_type")), "event": event})
+        event_type = str(event.get("event_type") or "")
+        await self._send({"type": event_type, "event": event})
+        # Mirror speech lifecycle onto the existing playback message types so
+        # the current Flutter audio pipeline needs no new drain semantics.
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        utterance_id = str(payload.get("utterance_id") or "") if payload else ""
+        if event_type == "speech.started" and utterance_id:
+            await self._send(
+                {"type": "teacher.state", "speaking": True, "listening": False, "thinking": False}
+            )
+        elif event_type == "speech.completed" and utterance_id:
+            await self._send({"type": "audio.done", "response_id": utterance_id})
+            await self._send(
+                {"type": "teacher.state", "speaking": False, "listening": False, "thinking": False}
+            )
+        elif event_type == "speech.cancelled" and utterance_id:
+            await self._send(
+                {
+                    "type": "audio.truncated",
+                    "response_id": utterance_id,
+                    "reason": str(payload.get("reason") or "cancelled"),
+                }
+            )
 
     async def publish_board_snapshot(self, lesson_id: str, envelope: dict[str, Any]) -> None:
         await self._send({"type": "board.snapshot", "board": envelope})
