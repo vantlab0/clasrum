@@ -218,11 +218,17 @@ async def main() -> int:
             )
         ):
             chunks.append(chunk)
-            if len(chunks) >= 1:
-                break
-        report["tts"] = {"verified": True, "provider": "grok_tts", "chunks": len(chunks)}
+        ordered = [chunk.sequence for chunk in chunks] == list(range(len(chunks)))
+        audio_bytes = sum(len(chunk.audio) for chunk in chunks)
+        report["tts"] = {
+            "verified": bool(chunks) and ordered,
+            "provider": "grok_tts",
+            "chunks": len(chunks),
+            "audio_bytes": audio_bytes,
+            "ordered": ordered,
+        }
+        step("grok_tts.live", bool(chunks) and ordered, f"chunks={len(chunks)} bytes={audio_bytes}")
         speech_provider = grok
-        step("grok_tts.live", True, f"chunks={len(chunks)}")
     except Exception as exc:  # noqa: BLE001 - report, never fake success
         report["tts"] = {
             "verified": False,
