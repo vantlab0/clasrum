@@ -1073,6 +1073,9 @@ class _LiveScreenState extends State<LiveScreen>
     if (audio is Map) {
       final td = audio['turn_detection']?.toString();
       _serverVadEnabled = td != null && td.isNotEmpty && td != 'manual';
+      // Manual turn detection is push-to-talk: never auto-open the mic or
+      // auto-barge-in on local speech. The PTT button drives capture.
+      _autoMicEnabled = _serverVadEnabled;
     }
     final board = payload['board'];
     if (board is Map<String, dynamic>) {
@@ -1613,14 +1616,12 @@ class _LiveScreenState extends State<LiveScreen>
     if (mounted) {
       setState(() => _micPhase = _MicPhase.idle);
     }
-    // Start the recorder SYNCHRONOUSLY inside this tap handler (before any
-    // await): browsers only credit AudioContext.resume()/getUserMedia to
-    // the user gesture while it is still on the call stack. Deferring the
-    // start behind permission/queue awaits left the context suspended and
-    // the stream producing zero frames (live 2026-12-13 08:59 session:
-    // audio.start sent, no first frame, tutor never interrupted).
-    _gestureStreamFuture ??= _recorder.startStream(_micRecordConfig());
-    await _startAlwaysOnMic();
+    if (!_serverVadEnabled) {
+      // Push-to-talk: the red mic button starts capture inside its own
+      // gesture. Do not pre-open a continuous stream.
+      if (mounted) setState(() {});
+      return;
+    }
   }
 
   RecordConfig _micRecordConfig() => RecordConfig(
@@ -2817,6 +2818,21 @@ class _LiveScreenState extends State<LiveScreen>
             ),
           ),
 
+          if (_micGestureEnabled && !_loaderActive && _error == null)
+            Positioned(
+              right: 20,
+              bottom: MediaQuery.of(context).padding.bottom + 28,
+              child: _PushToTalkButton(
+                phase: _micPhase,
+                waveLevels: _waveLevels,
+                pulse: _pulseController,
+                onTapDown: _onMicPressDown,
+                onTapUp: _onMicPressUp,
+                onTapCancel: _onMicPressCancel,
+                onLongPress: _cancelListening,
+              ),
+            ),
+
           // Centered one-time microphone modal. Placed last so it draws on
           // top of the blackboard and avatar. It appears as soon as the
           // realtime socket reports session.ready.
@@ -2870,10 +2886,12 @@ class _LiveScreenState extends State<LiveScreen>
                                 ),
                               ),
                               const SizedBox(height: 8),
-                              const Text(
-                                'Tap once to turn on your microphone. After that you can just talk — interrupt the tutor anytime, and it will listen and reply naturally.',
+                              Text(
+                                _serverVadEnabled
+                                    ? 'Tap once to turn on your microphone. After that you can just talk - interrupt the tutor anytime, and it will listen and reply naturally.'
+                                    : 'Tap once to unlock your microphone. Then use the red mic button to speak: tap to start, tap again (or pause) to send.',
                                 textAlign: TextAlign.center,
-                                style: TextStyle(
+                                style: const TextStyle(
                                   color: Color(0xD9FFFFFF),
                                   fontSize: 14,
                                   height: 1.4,
@@ -3336,6 +3354,94 @@ class _Waveform extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Red circular push-to-talk control: mic icon when idle, live waveform while
+/// capturing. Tap starts capture; tap again (or a pause) submits. Long press
+/// cancels an in-flight capture. Manual/PTT mode only - the legacy VAD engine
+/// keeps its hands-free control.
+class _PushToTalkButton extends StatelessWidget {
+  const _PushToTalkButton({
+    required this.phase,
+    required this.waveLevels,
+    required this.pulse,
+    required this.onTapDown,
+    required this.onTapUp,
+    required this.onTapCancel,
+    required this.onLongPress,
+  });
+
+  final _MicPhase phase;
+  final List<double> waveLevels;
+  final Animation<double> pulse;
+  final VoidCallback onTapDown;
+  final VoidCallback onTapUp;
+  final VoidCallback onTapCancel;
+  final VoidCallback onLongPress;
+
+  static const Color _red = Color(0xFFE5484D);
+
+  @override
+  Widget build(BuildContext context) {
+    final listening = phase == _MicPhase.listening;
+    final busy = phase == _MicPhase.starting || phase == _MicPhase.submitting;
+    return Semantics(
+      button: true,
+      label: listening ? 'Listening. Tap to send' : 'Push to talk',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTapDown: (_) => onTapDown(),
+        onTapUp: (_) => onTapUp(),
+        onTapCancel: onTapCancel,
+        onLongPress: listening ? onLongPress : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+          width: listening ? 156 : 64,
+          height: 64,
+          decoration: BoxDecoration(
+            color: _red.withValues(alpha: busy ? 0.75 : 1.0),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+            boxShadow: <BoxShadow>[
+              BoxShadow(
+                color: _red.withValues(alpha: 0.35),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Center(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 180),
+              child: listening
+                  ? _Waveform(
+                      key: const ValueKey<String>('ptt-wave'),
+                      levels: waveLevels,
+                      pulse: pulse,
+                    )
+                  : busy
+                      ? const SizedBox(
+                          key: ValueKey<String>('ptt-busy'),
+                          width: 20,
+                          height: 20,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.white,
+                          ),
+                        )
+                      : const Icon(
+                          Icons.mic,
+                          key: ValueKey<String>('ptt-mic'),
+                          color: AppColors.white,
+                          size: 28,
+                        ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
