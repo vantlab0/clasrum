@@ -160,6 +160,86 @@ async def test_duplicate_svg_request_does_not_duplicate_board_object(
     assert len(document["elements"]) == 1
 
 
+@pytest.mark.asyncio
+async def test_structured_table_write_is_one_native_board_event(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    operation = WriteOperation.model_validate(
+        {
+            "tool": "write",
+            "operation_id": "op_table",
+            "content_type": "table",
+            "format": "table",
+            "table": {
+                "columns": [{"key": "q", "width_flex": 1.4}, {"key": "v"}],
+                "rows": [
+                    {"cells": [{"text": "Mass", "header": True}, {"text": "Value", "header": True}]},
+                    {"cells": [{"text": "acceleration"}, {"latex": "a"}]},
+                ],
+                "header": True,
+                "caption": "Measurements",
+            },
+        }
+    )
+    async with session_scope() as db:
+        record = await writer.execute(db, lesson["id"], operation, segment_id="seg_1")
+        document = await board.reconstruct_document(db, lesson["id"])
+    assert record.type == "write_table"
+    element = document["elements"][0]
+    assert element["level"] == 2
+    assert element["payload"]["row_count"] == 2
+    assert element["payload"]["column_count"] == 2
+    assert element["payload"]["caption"] == "Measurements"
+    assert element["payload"]["rows"][1]["cells"][1]["latex"] == "a"
+    assert element["position"] and element["size"]
+
+
+@pytest.mark.asyncio
+async def test_visibility_and_reorder_persist_through_snapshots(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    async with session_scope() as db:
+        ai_record = await writer.execute(
+            db, lesson["id"], _write(), segment_id="seg_1"
+        )
+        student_record = await board.append_event(
+            db,
+            lesson["id"],
+            "write_text",
+            {"text": "student ink", "style": "body"},
+            source=BoardEventSource.STUDENT,
+        )
+        hidden = await writer.set_visibility(
+            db, lesson["id"], ai_record.element_id, visible=False
+        )
+        reordered = await writer.reorder_object(
+            db, lesson["id"], ai_record.element_id, z_index=7
+        )
+        assert hidden.type == "set_visibility"
+        assert reordered.type == "reorder_element"
+        with pytest.raises(WriteValidationError, match="student"):
+            await writer.set_visibility(
+                db, lesson["id"], student_record.element_id, visible=False
+            )
+        with pytest.raises(WriteValidationError, match="student"):
+            await writer.reorder_object(
+                db, lesson["id"], student_record.element_id, z_index=1
+            )
+        await board.create_snapshot(db, lesson["id"], force=True)
+        document = await board.reconstruct_document(db, lesson["id"])
+    element = next(
+        item for item in document["elements"] if item["element_id"] == ai_record.element_id
+    )
+    assert element["visibility"] == "hidden"
+    assert element["z_index"] == 7
+
+
 def test_board_object_contract_rejects_type_content_mismatch():
     with pytest.raises(ValidationError):
         BoardObject.model_validate(

@@ -57,6 +57,7 @@ def _segment_raw(
     speech: str = "Imagine pushing a box across the floor.",
     policy: str = "speech_and_required_board_ops",
     operations: list[dict] | None = None,
+    anchors: list[dict] | None = None,
 ) -> dict:
     return {
         "teaching_goal": "Explain the concept",
@@ -71,7 +72,7 @@ def _segment_raw(
                 "content": "Newton's Second Law",
             }
         ],
-        "anchors": [],
+        "anchors": anchors or [],
         "completion_policy": policy,
     }
 
@@ -89,6 +90,7 @@ class FakeBoard:
     def __init__(self) -> None:
         self.writes: list[tuple[str, str]] = []
         self.draws: list[tuple[str, str, dict | None]] = []
+        self.write_gate: asyncio.Event | None = None
         self._sequence = 0
 
     async def board_context(self) -> BoardContext:
@@ -105,7 +107,9 @@ class FakeBoard:
             sequence=self._sequence,
         )
 
-    async def write(self, operation, segment) -> BoardRef:
+    async def write(self, operation, segment, sync=None) -> BoardRef:
+        if self.write_gate is not None:
+            await self.write_gate.wait()
         self.writes.append((operation.operation_id, segment.id))
         return self._next()
 
@@ -158,6 +162,83 @@ class BlockingSpeechProvider:
             )
 
 
+class TimedSpeechProvider:
+    """Yields one chunk carrying real-shaped per-character timings."""
+
+    name = "timed"
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+    async def synthesize(self, request):
+        chars = tuple(self.text)
+        times = tuple((round(i * 0.1, 3), round(i * 0.1 + 0.08, 3)) for i in range(len(chars)))
+        yield SpeechChunk(
+            utterance_id=request.utterance_id,
+            segment_id=request.segment_id,
+            sequence=0,
+            audio=b"\x00\x00" * 100,
+            sample_rate=24000,
+            graph_chars=chars,
+            graph_times=times,
+            audio_duration=round(len(chars) * 0.1, 3),
+        )
+
+
+class LateTimedSpeechProvider:
+    """Blocks before delivering timings, so an interruption can cancel them."""
+
+    name = "late_timed"
+
+    def __init__(self, text: str) -> None:
+        self.text = text
+        self.release = asyncio.Event()
+
+    async def synthesize(self, request):
+        yield SpeechChunk(
+            utterance_id=request.utterance_id,
+            segment_id=request.segment_id,
+            sequence=0,
+            audio=b"\x00\x00" * 100,
+            sample_rate=24000,
+        )
+        await self.release.wait()
+        chars = tuple(self.text)
+        times = tuple((round(i * 0.1, 3), round(i * 0.1 + 0.08, 3)) for i in range(len(chars)))
+        yield SpeechChunk(
+            utterance_id=request.utterance_id,
+            segment_id=request.segment_id,
+            sequence=1,
+            audio=b"\x00\x00" * 100,
+            sample_rate=24000,
+            graph_chars=chars,
+            graph_times=times,
+            audio_duration=round(len(chars) * 0.1, 3),
+        )
+
+
+class GatedTranscriber:
+    """Slow local transcription: holds the answer until the gate opens."""
+
+    name = "gated_whisper"
+
+    def __init__(self) -> None:
+        self.gate = asyncio.Event()
+        self.requests = 0
+
+    async def transcribe(self, request):
+        from app.teaching.transcription import TranscriptionResult
+
+        self.requests += 1
+        await self.gate.wait()
+        return TranscriptionResult(
+            text="What is mass?",
+            language="en",
+            turn_id=request.turn_id,
+            provider=self.name,
+        )
+
+
 def _make(
     *,
     segment_items: list,
@@ -165,6 +246,7 @@ def _make(
     drawing_provider=None,
     speech=None,
     transcriber=None,
+    sync_sink=None,
     config: OrchestratorConfig | None = None,
     publisher: InMemoryEventPublisher | None = None,
 ):
@@ -194,6 +276,7 @@ def _make(
         publisher=publisher,
         events=EventFactory(),
         transcriber=transcriber,
+        sync_sink=sync_sink,
         config=resolved_config,
     )
     return (
@@ -394,6 +477,163 @@ async def test_audio_interruption_transcribes_locally_answers_and_resumes(tmp_pa
     transcript = publisher.of_type("student.transcript")
     assert transcript and transcript[0]["payload"]["text"] == "Why does mass matter?"
     assert publisher.of_type("tutor.answer.started")
+    assert publisher.of_type("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_speculation_runs_only_while_board_is_busy_and_is_reused():
+    orchestrator, board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="First idea."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Second idea."), "speculative_segments": []},
+        ],
+        config=OrchestratorConfig(
+            speculative_segments=1, segments_per_section=2, ack_timeout_seconds=0
+        ),
+    )
+    board.write_gate = asyncio.Event()
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(orchestrator.queued_segments), timeout=5)
+    metrics = orchestrator.generation_metrics()
+    assert metrics["speculation_attempts"] == 1
+    assert metrics["speculation_generated"] == 1
+    board.write_gate.set()
+    await orchestrator.run_until_idle()
+    metrics = orchestrator.generation_metrics()
+    assert metrics["speculation_hits"] == 1
+    assert metrics["speculation_discards"] == 0
+    # one generation for the current segment + one speculation; the second
+    # segment came from the speculative queue.
+    assert metrics["requests"] == 2
+    assert publisher.of_type("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_provider_timestamps_emit_reveal_manifest():
+    text = "Newton's second law says force equals mass times acceleration."
+    manifests: list[dict] = []
+
+    async def sink(manifest: dict) -> None:
+        manifests.append(manifest)
+
+    orchestrator, _board, _publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(
+                    speech=text,
+                    anchors=[
+                        {
+                            "anchor_id": "a1",
+                            "phrase": "force equals mass",
+                            "operation_ids": ["op1"],
+                        }
+                    ],
+                ),
+                "speculative_segments": [],
+            }
+        ],
+        speech=TimedSpeechProvider(text),
+        sync_sink=sink,
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await orchestrator.run_until_idle()
+    assert manifests, "expected a provider-timestamp reveal manifest"
+    manifest = manifests[0]
+    assert manifest["alignment_source"] == "grok_tts_timestamps"
+    assert manifest["response_id"].startswith("utt_")
+    entry = manifest["events"][0]
+    assert entry["event_id"] == "evt_1"
+    assert entry["synchronization_mode"] == "provider_timestamps"
+    assert entry["confidence"] == "high"
+    assert entry["reveal_sample"] == int(round(entry["segment_start_sample"]))
+    assert entry["reveal_sample"] > 0
+    assert entry["segment_end_sample"] >= entry["reveal_sample"]
+
+
+@pytest.mark.asyncio
+async def test_no_manifest_without_provider_timestamps():
+    manifests: list[dict] = []
+
+    async def sink(manifest: dict) -> None:
+        manifests.append(manifest)
+
+    orchestrator, _board, _publisher = _make(
+        segment_items=[{"segment": _segment_raw(), "speculative_segments": []}],
+        sync_sink=sink,
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await orchestrator.run_until_idle()
+    assert manifests == []
+
+
+@pytest.mark.asyncio
+async def test_interruption_prevents_stale_reveal_manifest():
+    text = "Mass matters when the force changes."
+    provider = LateTimedSpeechProvider(text)
+    manifests: list[dict] = []
+
+    async def sink(manifest: dict) -> None:
+        manifests.append(manifest)
+
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(
+                    speech=text,
+                    anchors=[
+                        {"anchor_id": "a1", "phrase": "Mass matters", "operation_ids": ["op1"]}
+                    ],
+                ),
+                "speculative_segments": [],
+            },
+            {"segment": _segment_raw(speech="Answer."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Continue."), "speculative_segments": []},
+        ],
+        speech=provider,
+        sync_sink=sink,
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    await orchestrator.interrupt(question="Why?")
+    provider.release.set()
+    await orchestrator.run_until_idle(timeout=15.0)
+    assert manifests == []
+
+
+@pytest.mark.asyncio
+async def test_slow_transcription_keeps_tutor_silent_but_session_responsive():
+    transcriber = GatedTranscriber()
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="A long explanation."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Mass measures inertia."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Continuing."), "speculative_segments": []},
+        ],
+        speech=BlockingSpeechProvider(block_utterances=1),
+        transcriber=transcriber,
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    turn = asyncio.create_task(
+        orchestrator.interrupt(audio=b"\x00\x00" * 1600, sample_rate=16000)
+    )
+    await _wait_for(lambda: transcriber.requests == 1)
+    # Playback was stopped before Whisper started, and no answer is fabricated
+    # while the local transcription is still running.
+    assert publisher.of_type("speech.cancelled")
+    assert publisher.of_type("tutor.interrupted") == []
+    assert publisher.of_type("tutor.answer.started") == []
+    transcriber.gate.set()
+    await turn
+    await _wait_for(lambda: bool(publisher.of_type("tutor.resumed")))
+    await orchestrator.run_until_idle(timeout=15.0)
+    assert publisher.of_type("student.transcript")[0]["payload"]["text"] == "What is mass?"
     assert publisher.of_type("lesson.completed")
 
 

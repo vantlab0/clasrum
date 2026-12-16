@@ -122,9 +122,10 @@ class RecordingBoard:
             sequence=self._sequence,
         )
 
-    async def write(self, operation, segment):
+    async def write(self, operation, segment, sync=None):
         self.writes.append(
             {
+                "operation_id": operation.operation_id,
                 "type": operation.content_type,
                 "summary": operation.content[:80],
                 "segment": segment.id,
@@ -171,6 +172,10 @@ async def main() -> int:
     settings = get_settings()
     report: dict = {"steps": {}, "providers": {}, "tts": {}}
     failures: list[str] = []
+    import resource
+
+    self_before = resource.getrusage(resource.RUSAGE_SELF)
+    children_before = resource.getrusage(resource.RUSAGE_CHILDREN)
 
     def step(name: str, ok: bool, detail: str = "") -> None:
         report["steps"][name] = {"ok": bool(ok), "detail": detail}
@@ -242,8 +247,15 @@ async def main() -> int:
     publisher = InMemoryEventPublisher()
     board = RecordingBoard()
     generator = LessonSegmentGenerator(
-        teaching_provider, speculative_segments=1
+        teaching_provider,
+        speculative_segments=int(
+            os.environ.get("CLASRUM_SPECULATION", settings.teaching_speculative_segments)
+        ),
     )
+    reveal_manifests: list[dict] = []
+
+    async def capture_manifest(manifest: dict) -> None:
+        reveal_manifests.append(manifest)
 
     deps = OrchestratorDeps(
         planner=LessonPlanner(QwenFlashProvider(settings, purpose="planning")),
@@ -255,10 +267,11 @@ async def main() -> int:
         events=EventFactory(),
         transcriber=transcriber,
         config=OrchestratorConfig(
-            speculative_segments=1,
+            speculative_segments=generator.speculative_segments,
             segments_per_section=1,
             ack_timeout_seconds=0,
         ),
+        sync_sink=capture_manifest,
     )
 
     started = time.monotonic()
@@ -286,7 +299,11 @@ async def main() -> int:
     segment_ready = publisher.of_type("lesson.segment.ready")
     segment = segment_ready[0]["payload"]["segment"] if segment_ready else {}
     tools = [op["tool"] for op in segment.get("board_operations", [])]
-    step("qwen.segment", bool(segment), f"tools={tools}")
+    step(
+        "qwen.segment",
+        bool(segment),
+        f"tools={tools} anchors={len(segment.get('anchors', []))}",
+    )
 
     # Guarantee DRAW and WRITE coverage even if the segment chose only one.
     if "draw" not in tools:
@@ -321,6 +338,16 @@ async def main() -> int:
         print("[FAIL] whisper.sample_audio_missing (run the documented ffmpeg command)")
     else:
         audio = JFK_PCM.read_bytes()
+        # Wait until the utterance's provider timings have arrived and the
+        # WRITE objects have committed: a student barge-in happens during
+        # playback, after the backend has finished streaming the utterance.
+        try:
+            await _await_for(
+                lambda: bool(publisher.of_type("speech.completed")) and bool(board.writes),
+                timeout=120,
+            )
+        except TimeoutError:
+            pass
         frame = await orchestrator.interrupt(audio=audio, sample_rate=16000)
         transcript_events = publisher.of_type("student.transcript")
         text = transcript_events[-1]["payload"]["text"] if transcript_events else ""
@@ -346,6 +373,21 @@ async def main() -> int:
 
     elapsed = time.monotonic() - started
     report["duration_seconds"] = round(elapsed, 2)
+    self_after = resource.getrusage(resource.RUSAGE_SELF)
+    children_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    report["resources"] = {
+        "max_rss_mb": round(self_after.ru_maxrss / 1024.0, 1),
+        "cpu_self_seconds": round(
+            (self_after.ru_utime + self_after.ru_stime)
+            - (self_before.ru_utime + self_before.ru_stime),
+            2,
+        ),
+        "cpu_whisper_child_seconds": round(
+            (children_after.ru_utime + children_after.ru_stime)
+            - (children_before.ru_utime + children_before.ru_stime),
+            2,
+        ),
+    }
     report["providers"] = {
         "qwen_teaching": teaching_provider.usage.to_dict(),
         "qwen_drawing": drawing_provider.usage.to_dict(),
@@ -358,6 +400,51 @@ async def main() -> int:
         },
     }
     report["generation_metrics"] = orchestrator.generation_metrics()
+    report["reveal_manifests"] = {
+        "count": len(reveal_manifests),
+        "alignment_sources": sorted(
+            {str(item.get("alignment_source")) for item in reveal_manifests}
+        ),
+        "modes": sorted(
+            {
+                str(entry.get("synchronization_mode"))
+                for item in reveal_manifests
+                for entry in item.get("events", [])
+            }
+        ),
+        "first": reveal_manifests[0]["events"][0] if reveal_manifests else None,
+    }
+    utterance_id = f"utt_{segment.get('id')}"
+    timeline = speech.timeline(utterance_id)
+    from app.teaching.text_alignment import find_phrase_span
+
+    written_op_ids = {str(item.get("operation_id")) for item in board.writes}
+    report["timestamp_diagnostics"] = {
+        "timeline_chars": len(timeline.chars) if timeline else 0,
+        "timeline_duration": round(timeline.duration, 2) if timeline else 0,
+        "speech_text_len": len(str(segment.get("speech", {}).get("text") or "")),
+        "written_operation_ids": sorted(written_op_ids),
+        "anchors": [
+            {
+                "phrase": anchor.get("phrase"),
+                "operation_ids": anchor.get("operation_ids"),
+                "references_written_op": bool(
+                    set(anchor.get("operation_ids") or []) & written_op_ids
+                ),
+                "aligns_in_speech": find_phrase_span(
+                    str(anchor.get("phrase") or ""),
+                    str(segment.get("speech", {}).get("text") or ""),
+                )
+                is not None,
+            }
+            for anchor in segment.get("anchors", [])
+        ],
+    }
+    step(
+        "board.timestamp_manifest",
+        bool(reveal_manifests),
+        f"count={len(reveal_manifests)}",
+    )
     report["board"] = {
         "writes": len(board.writes),
         "draws": len(board.draws),

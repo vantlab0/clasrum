@@ -8,6 +8,7 @@ from app.teaching.contracts import (
     MAX_OPERATIONS_PER_SEGMENT,
     LessonRoadmap,
     LessonSegment,
+    WriteOperation,
 )
 
 
@@ -184,6 +185,92 @@ def test_no_arbitrary_code_fields():
                 ],
                 anchors=[],
             )
+        )
+
+
+def test_structured_table_contract():
+    from app.teaching.contracts import TableData
+
+    table = TableData.model_validate(
+        {
+            "columns": [{"key": "q"}, {"key": "v"}],
+            "rows": [
+                {"cells": [{"text": "Mass", "header": True}, {"text": "Value", "header": True}]},
+                {"cells": [{"text": "acceleration"}, {"latex": r"a = \frac{F}{m}"}]},
+            ],
+            "header": True,
+            "caption": "Newton's second law",
+        }
+    )
+    operation = WriteOperation.model_validate(
+        {
+            "tool": "write",
+            "operation_id": "op_table",
+            "content_type": "table",
+            "table": table.model_dump(),
+            "format": "table",
+        }
+    )
+    assert operation.table is not None
+    assert operation.table.rows[1].cells[1].latex
+
+
+def test_legacy_table_text_remains_valid():
+    operation = WriteOperation.model_validate(
+        {
+            "tool": "write",
+            "operation_id": "op_table",
+            "content_type": "table",
+            "content": "Quantity | Value\nMass | 2 kg",
+            "format": "table",
+        }
+    )
+    assert operation.table is None
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        {  # row spans more columns than exist
+            "columns": [{"key": "a"}],
+            "rows": [{"cells": [{"text": "x", "colspan": 3}]}],
+        },
+        {  # empty cell
+            "columns": [{"key": "a"}],
+            "rows": [{"cells": [{"text": "  "}]}],
+        },
+        {  # latex markup injection
+            "columns": [{"key": "a"}],
+            "rows": [{"cells": [{"latex": "<script>x</script>"}]}],
+        },
+        {  # duplicate column keys
+            "columns": [{"key": "a"}, {"key": "a"}],
+            "rows": [{"cells": [{"text": "x"}]}],
+        },
+    ],
+)
+def test_invalid_structured_tables_are_rejected(table):
+    from app.teaching.contracts import TableData
+
+    with pytest.raises(ValidationError):
+        TableData.model_validate(table)
+
+
+def test_structured_table_requires_table_content_type():
+    from app.teaching.contracts import TableData
+
+    table = TableData.model_validate(
+        {"columns": [{"key": "a"}], "rows": [{"cells": [{"text": "x"}]}]}
+    )
+    with pytest.raises(ValidationError):
+        WriteOperation.model_validate(
+            {
+                "tool": "write",
+                "operation_id": "op_1",
+                "content_type": "heading",
+                "content": "not a table",
+                "table": table.model_dump(),
+            }
         )
 
 
