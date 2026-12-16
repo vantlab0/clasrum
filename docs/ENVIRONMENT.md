@@ -114,4 +114,8 @@ for the live-session gate; `BOARD_SNAPSHOT_INTERVAL_EVENTS`,
   (`whisper_cpp` rows carry local request/audio/failure/latency metrics, never
   external ASR cost); the client is never trusted to authorize paid usage, and
   live sessions remain gated server-side by the subscription check.
+- whisper.cpp runs as a child of the backend service: size the systemd
+  `MemoryMax` for the Python process **plus** the model (the template uses 1G
+  for `base.en`; increase for `small.en`/larger).
+
 
