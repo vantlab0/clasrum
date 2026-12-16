@@ -386,7 +386,7 @@ async def test_interrupt_stops_speech_preserves_board_and_resumes_lesson():
     orchestrator, board, publisher = _make(
         segment_items=[
             {"segment": _segment_raw(speech="A long explanation about forces."), "speculative_segments": []},
-            {"segment": _segment_raw(speech="Because force equals mass times acceleration."), "speculative_segments": []},
+            {"answer": "Because force equals mass times acceleration.", "requires_board_action": False},
             {"segment": _segment_raw(speech="Now let's continue with the next idea."), "speculative_segments": []},
         ],
         speech=speech,
@@ -412,12 +412,12 @@ async def test_interrupt_stops_speech_preserves_board_and_resumes_lesson():
 
 @pytest.mark.asyncio
 async def test_nested_interruption_preserves_outer_question_and_cursor():
-    speech = BlockingSpeechProvider(block_utterances=2)
+    speech = BlockingSpeechProvider(block_utterances=99)
     orchestrator, _board, publisher = _make(
         segment_items=[
             {"segment": _segment_raw(speech="First teaching point."), "speculative_segments": []},
-            {"segment": _segment_raw(speech="Answer one."), "speculative_segments": []},
-            {"segment": _segment_raw(speech="Answer two."), "speculative_segments": []},
+            {"answer": "Answer one.", "requires_board_action": False},
+            {"answer": "Answer two.", "requires_board_action": False},
         ],
         speech=speech,
         config=OrchestratorConfig(
@@ -459,7 +459,7 @@ async def test_audio_interruption_transcribes_locally_answers_and_resumes(tmp_pa
     orchestrator, _board, publisher = _make(
         segment_items=[
             {"segment": _segment_raw(speech="First teaching point."), "speculative_segments": []},
-            {"segment": _segment_raw(speech="Because inertia depends on mass."), "speculative_segments": []},
+            {"answer": "Because inertia depends on mass.", "requires_board_action": False},
             {"segment": _segment_raw(speech="Let's continue."), "speculative_segments": []},
         ],
         speech=BlockingSpeechProvider(block_utterances=1),
@@ -609,7 +609,7 @@ async def test_slow_transcription_keeps_tutor_silent_but_session_responsive():
     orchestrator, _board, publisher = _make(
         segment_items=[
             {"segment": _segment_raw(speech="A long explanation."), "speculative_segments": []},
-            {"segment": _segment_raw(speech="Mass measures inertia."), "speculative_segments": []},
+            {"answer": "Mass measures inertia.", "requires_board_action": False},
             {"segment": _segment_raw(speech="Continuing."), "speculative_segments": []},
         ],
         speech=BlockingSpeechProvider(block_utterances=1),
@@ -635,6 +635,64 @@ async def test_slow_transcription_keeps_tutor_silent_but_session_responsive():
     await orchestrator.run_until_idle(timeout=15.0)
     assert publisher.of_type("student.transcript")[0]["payload"]["text"] == "What is mass?"
     assert publisher.of_type("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_fast_answer_speaks_before_any_board_followup():
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="Teaching point."), "speculative_segments": []},
+            {"answer": "Mass measures inertia.", "requires_board_action": False},
+            {"segment": _segment_raw(speech="Continuing."), "speculative_segments": []},
+        ],
+        speech=BlockingSpeechProvider(block_utterances=1),
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    await orchestrator.interrupt(question="What is mass?")
+    await _wait_for(lambda: bool(publisher.of_type("tutor.resumed")))
+    await orchestrator.run_until_idle(timeout=15.0)
+    answers = publisher.of_type("tutor.answer.started")
+    assert len(answers) == 1
+    assert answers[0]["payload"]["requires_board_action"] is False
+    assert answers[0]["payload"]["fast_answer"] is True
+    assert orchestrator.generation_metrics()["board_followups"] == 0
+    assert publisher.of_type("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_board_followup_runs_after_fast_answer_when_required():
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="Teaching point."), "speculative_segments": []},
+            {
+                "answer": "Let me put that on the board.",
+                "requires_board_action": True,
+                "board_request": "Write F = ma with labels.",
+            },
+            {"segment": _segment_raw(speech="Here is the formula."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Continuing."), "speculative_segments": []},
+        ],
+        speech=BlockingSpeechProvider(block_utterances=1),
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    await orchestrator.interrupt(question="Why does F equal ma?")
+    await _wait_for(lambda: len(publisher.of_type("tutor.answer.started")) >= 2)
+    answers = publisher.of_type("tutor.answer.started")
+    assert answers[0]["payload"]["fast_answer"] is True
+    assert answers[0]["payload"]["requires_board_action"] is True
+    assert answers[1]["payload"]["fast_answer"] is False
+    assert answers[1]["payload"]["requires_board_action"] is True
+    await _wait_for(lambda: bool(publisher.of_type("tutor.resumed")))
+    await orchestrator.run_until_idle(timeout=15.0)
+    assert orchestrator.generation_metrics()["board_followups"] == 1
 
 
 @pytest.mark.asyncio

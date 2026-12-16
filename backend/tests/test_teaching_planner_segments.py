@@ -94,6 +94,57 @@ async def test_planner_repairs_once_then_fails():
 # -- segment normalization -------------------------------------------------
 
 
+@pytest.mark.asyncio
+async def test_spoken_answer_is_short_and_drops_unused_board_request():
+    provider = MockTeachingModelProvider(
+        [
+            {
+                "answer": "Mass measures how much inertia an object has.",
+                "requires_board_action": False,
+                "board_request": "ignored when false",
+            }
+        ]
+    )
+    spoken = await LessonSegmentGenerator(provider).generate_spoken_answer(
+        _context(student_question="What is mass?")
+    )
+    assert spoken.answer.startswith("Mass measures")
+    assert spoken.requires_board_action is False
+    assert spoken.board_request is None
+    assert provider.requests[0].purpose == "answer"
+    assert provider.requests[0].max_tokens == 700
+
+
+@pytest.mark.asyncio
+async def test_spoken_answer_requires_board_request_when_flagged():
+    provider = MockTeachingModelProvider(
+        [
+            {
+                "answer": "Let me put Newton's second law on the board.",
+                "requires_board_action": True,
+                "board_request": "Write F = ma with labels.",
+            }
+        ]
+    )
+    spoken = await LessonSegmentGenerator(provider).generate_spoken_answer(
+        _context(student_question="Show me the formula")
+    )
+    assert spoken.requires_board_action is True
+    assert spoken.board_request == "Write F = ma with labels."
+
+
+@pytest.mark.asyncio
+async def test_spoken_answer_retries_an_empty_reply():
+    provider = MockTeachingModelProvider(
+        [{"answer": "  "}, {"answer": "It is the resistance to change in motion."}]
+    )
+    spoken = await LessonSegmentGenerator(provider).generate_spoken_answer(
+        _context(student_question="What is inertia?")
+    )
+    assert spoken.answer.startswith("It is the resistance")
+    assert len(provider.requests) == 2
+
+
 def test_segment_ids_are_remapped_server_side():
     segment = normalize_segment(
         _raw_segment(),

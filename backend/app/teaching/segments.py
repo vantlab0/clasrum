@@ -30,12 +30,15 @@ from app.teaching.contracts import (
     LessonRoadmap,
     LessonSegment,
     SegmentBatch,
+    SpokenAnswer,
 )
 from app.teaching.errors import ContractValidationError, ProviderError
 from app.teaching.prompts import (
     ANSWER_SYSTEM_PROMPT,
+    FAST_ANSWER_SYSTEM_PROMPT,
     SEGMENT_SCHEMA,
     SEGMENT_SYSTEM_PROMPT,
+    SPOKEN_ANSWER_SCHEMA,
     segment_user_prompt,
 )
 from app.teaching.providers import ModelRequest, TeachingModelProvider
@@ -53,6 +56,7 @@ class GenerationMetrics:
     segments_generated: int = 0
     speculative_generated: int = 0
     validation_failures: int = 0
+    fast_answers: int = 0
 
     def to_dict(self) -> dict[str, int]:
         return {
@@ -60,6 +64,7 @@ class GenerationMetrics:
             "segments_generated": self.segments_generated,
             "speculative_generated": self.speculative_generated,
             "validation_failures": self.validation_failures,
+            "fast_answers": self.fast_answers,
         }
 
 
@@ -394,6 +399,77 @@ class LessonSegmentGenerator:
                 )
         raise ContractValidationError(
             f"segment generation failed after {self.max_attempts} attempts: {last_error}"
+        )
+
+    async def generate_spoken_answer(self, context: SegmentContext) -> SpokenAnswer:
+        """Fast interruption reply: one short model call, no segment/board work.
+
+        The answer is spoken immediately by the orchestrator; board work (if
+        requested) is a separate follow-up segment so audio never waits for it.
+        """
+        base_prompt = segment_user_prompt(
+            lesson_id=context.lesson_id,
+            roadmap=context.roadmap,
+            cursor=context.cursor,
+            recent_segments=context.recent_segments,
+            board_summary=context.board_summary,
+            student_question=context.student_question,
+            next_sequence=context.next_sequence,
+            speculative_count=0,
+        )
+        feedback = ""
+        last_error = "unknown error"
+        for attempt in range(1, self.max_attempts + 1):
+            self.metrics.requests += 1
+            try:
+                response = await self.provider.complete(
+                    ModelRequest(
+                        purpose="answer",
+                        system_prompt=FAST_ANSWER_SYSTEM_PROMPT,
+                        user_prompt=(
+                            base_prompt
+                            + "\n\nAnswer the student now. Return JSON with this shape:\n"
+                            + json.dumps(SPOKEN_ANSWER_SCHEMA)
+                            + feedback
+                        ),
+                        schema_name="spoken_answer",
+                        json_schema=SPOKEN_ANSWER_SCHEMA,
+                        temperature=0.4,
+                        max_tokens=700,
+                    )
+                )
+                raw = response.content or {}
+                answer = str(raw.get("answer") or raw.get("text") or "").strip()
+                if not answer:
+                    raise ContractValidationError("spoken answer was empty")
+                requires_board = raw.get("requires_board_action") is True
+                if requires_board:
+                    board_request = str(raw.get("board_request") or "").strip() or answer
+                else:
+                    board_request = None
+                spoken = SpokenAnswer(
+                    answer=answer[:1500],
+                    requires_board_action=requires_board,
+                    board_request=board_request[:500] if board_request else None,
+                )
+                self.metrics.fast_answers += 1
+                logger.info(
+                    "spoken_answer.ready lesson=%s chars=%d requires_board=%s attempt=%s",
+                    context.lesson_id,
+                    len(spoken.answer),
+                    spoken.requires_board_action,
+                    attempt,
+                )
+                return spoken
+            except (ContractValidationError, ProviderError) as exc:
+                last_error = exc.message
+                self.metrics.validation_failures += 1
+                feedback = (
+                    "\n\nYour previous reply was rejected: "
+                    f"{last_error[:300]}. Return corrected JSON."
+                )
+        raise ContractValidationError(
+            f"spoken answer generation failed after {self.max_attempts} attempts: {last_error}"
         )
 
     def _normalize_batch(

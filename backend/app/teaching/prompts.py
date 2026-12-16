@@ -62,6 +62,23 @@ board only if it makes the answer clearer. Then the original lesson will resume.
 Return ONLY JSON matching the segment schema.
 """
 
+FAST_ANSWER_SYSTEM_PROMPT = """\
+You are Clasrum, a warm, precise AI lecturer. A student just interrupted the live lesson
+with a question. Answer it out loud RIGHT NOW, briefly and helpfully.
+
+Rules:
+- 1-3 short spoken sentences. Plain spoken language (it is converted to speech):
+  no markdown, no bullets, no emoji, no raw LaTeX; say math in words.
+- Do NOT write a lesson segment or a script. Just answer the question.
+- Set requires_board_action to true ONLY if the answer genuinely needs something
+  written or drawn on the board (an equation, derivation, diagram, table, or a
+  concept the student says they do not understand). Otherwise false.
+- When true, board_request is a concrete instruction for the board segment
+  (what to write or draw, with the key labels), and the answer should say that
+  you are putting it on the board.
+- Return ONLY JSON: {"answer": "...", "requires_board_action": false, "board_request": null}
+"""
+
 DRAW_SYSTEM_PROMPT = """\
 You are a master teacher drawing ONE educational illustration on a digital whiteboard.
 Return ONLY a complete SVG document (no prose, no markdown fence) that starts with <svg
@@ -143,6 +160,13 @@ SEGMENT_SCHEMA: dict[str, Any] = {
         "completion_policy": "speech_and_required_board_ops",
     },
     "speculative_segments": [],
+}
+
+#: Prompt shape for the fast spoken interruption answer.
+SPOKEN_ANSWER_SCHEMA: dict[str, Any] = {
+    "answer": "1-3 spoken sentences",
+    "requires_board_action": False,
+    "board_request": None,
 }
 
 # ---------------------------------------------------------------------------
@@ -280,12 +304,14 @@ def summarize_segment_for_context(segment: LessonSegment) -> dict[str, Any]:
 __all__ = [
     "ANSWER_SYSTEM_PROMPT",
     "DRAW_SYSTEM_PROMPT",
+    "FAST_ANSWER_SYSTEM_PROMPT",
     "MAX_BOARD_SUMMARY_OBJECTS",
     "MAX_RECENT_SEGMENT_CHARS",
     "ROADMAP_SCHEMA",
     "ROADMAP_SYSTEM_PROMPT",
     "SEGMENT_SCHEMA",
     "SEGMENT_SYSTEM_PROMPT",
+    "SPOKEN_ANSWER_SCHEMA",
     "TEACHING_SYSTEM_PROMPT",
     "correction_prompt",
     "draw_user_prompt",

@@ -364,6 +364,24 @@ class SegmentBatch(TeachingModel):
         return self
 
 
+class SpokenAnswer(TeachingModel):
+    """Fast interruption reply: speech first, optional board follow-up.
+
+    ``requires_board_action`` tells the orchestrator whether a full teaching
+    segment (WRITE/DRAW) should be generated after the spoken answer.
+    """
+
+    answer: str = Field(min_length=1, max_length=1500)
+    requires_board_action: bool = False
+    board_request: str | None = Field(default=None, max_length=500)
+
+    @model_validator(mode="after")
+    def _board_request_when_needed(self) -> "SpokenAnswer":
+        if self.requires_board_action and not (self.board_request or "").strip():
+            raise ValueError("board_request is required when requires_board_action is true")
+        return self
+
+
 # ---------------------------------------------------------------------------
 # session cursor + interruption stack
 # ---------------------------------------------------------------------------
@@ -485,6 +503,7 @@ __all__ = [
     "SegmentBatch",
     "SessionPhase",
     "SpeechSpec",
+    "SpokenAnswer",
     "TableColumn",
     "TableData",
     "TableCell",

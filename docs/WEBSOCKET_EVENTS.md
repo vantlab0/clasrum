@@ -40,7 +40,7 @@ On the wire: `{"type": "<event_type>", "event": <envelope>}`.
 | `board.operation.failed` | code, error, retryable |
 | `student.transcript` | text, turn id, provider, is_final |
 | `tutor.interrupted` | depth, question, cursor, utterance id |
-| `tutor.answer.started` | question, depth, segment id |
+| `tutor.answer.started` | question, depth, segment id, `requires_board_action`, `fast_answer` |
 | `tutor.resumed` | depth, cursor, remaining depth |
 | `lesson.paused` / `lesson.resumed` | reason, cursor |
 | `lesson.completed` | cursor, sections completed |

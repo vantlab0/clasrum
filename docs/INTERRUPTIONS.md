@@ -21,11 +21,16 @@ RECOVERING (restore) → SPEAKING
    - clear speculative/queued segments;
    - **never touch completed board objects**.
 2. `audio.stop {submitted:true}` → `interrupt(audio=...)`:
-   - local Whisper transcribes the turn (`student.transcript`);
+   - Whisper transcribes the turn (`student.transcript`);
    - a frame `{id, depth, question, cursor}` is pushed on the interruption stack
      and persisted;
    - `tutor.interrupted` is emitted;
-   - an answer segment is generated and spoken (`tutor.answer.started`).
+   - a **fast spoken answer** is generated first (a short speech-only model
+     call) and sent to TTS immediately; `tutor.answer.started` carries
+     `requires_board_action` and `fast_answer: true`;
+   - only when `requires_board_action` is true is a full WRITE/DRAW segment
+     generated afterwards (`fast_answer: false`) with the student's concern
+     and the board request.
 3. When the answer settles, `resume` pops the frame and emits `tutor.resumed`;
    the lesson loop restarts from the saved cursor and regenerates the
    interrupted segment (completed board content remains).
