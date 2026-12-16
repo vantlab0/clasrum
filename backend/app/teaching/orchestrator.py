@@ -945,11 +945,16 @@ class SessionOrchestrator:
         self.cursor = self.cursor.model_copy(update={"phase": "SPEAKING"})
         # The interrupted segment is regenerated from the saved cursor; its
         # completed board objects remain untouched.
-        if self._loop_task and not self._loop_task.done():
+        loop_task = self._loop_task
+        if loop_task is not None and not loop_task.done():
             try:
-                await asyncio.wait_for(asyncio.shield(self._loop_task), timeout=2.0)
-            except (asyncio.TimeoutError, asyncio.CancelledError):
-                self._loop_task.cancel()
+                await asyncio.wait_for(asyncio.shield(loop_task), timeout=2.0)
+            except asyncio.TimeoutError:
+                loop_task.cancel()
+                await asyncio.gather(loop_task, return_exceptions=True)
+                self._loop_task = None
+            except asyncio.CancelledError:
+                self._loop_task = None
         self._start_loop()
 
     # -- pause / close ----------------------------------------------------

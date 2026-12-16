@@ -22,6 +22,7 @@ from app.teaching.contracts import (
     WriteOperation,
 )
 from app.teaching.drawing import allocate_region, region_size_for_complexity
+from app.teaching.errors import DrawingGenerationError
 from app.teaching.writing import BlackboardWriteService
 
 
@@ -166,10 +167,11 @@ class DatabaseBoardExecutor:
         return await self.board.reconstruct_document(db, self._lesson_id)
 
     async def write(self, operation: WriteOperation, segment: LessonSegment) -> BoardRef:
-        async with self.session_factory() as db:
-            record = await self.writer.execute(
-                db, self._lesson_id, operation, segment_id=segment.id
-            )
+        async with self._placement_lock:
+            async with self.session_factory() as db:
+                record = await self.writer.execute(
+                    db, self._lesson_id, operation, segment_id=segment.id
+                )
         return BoardRef.from_record(record)
 
     async def draw(
@@ -196,7 +198,7 @@ class DatabaseBoardExecutor:
                             width=width,
                             height=height,
                         )
-                    except Exception:
+                    except DrawingGenerationError:
                         # No room on the active page: a fresh page is allocated
                         # and the illustration goes there (previous pages stay
                         # intact).

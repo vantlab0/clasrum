@@ -505,19 +505,20 @@ class SegmentLessonSession:
             for provider, model, purpose, instance in self._providers:
                 usage = instance.usage
                 if usage.requests or usage.failures:
-                    await record_provider_usage(
-                        db,
-                        provider=provider,
-                        purpose=purpose,
-                        usage=usage.to_dict(),
-                        student_id=self.student_id,
-                        lesson_id=self.lesson_id,
-                        model=model,
-                    )
+                    usage_snapshot = usage.to_dict()
                     usage.requests = 0
                     usage.failures = 0
                     usage.input_tokens = 0
                     usage.output_tokens = 0
+                    await record_provider_usage(
+                        db,
+                        provider=provider,
+                        purpose=purpose,
+                        usage=usage_snapshot,
+                        student_id=self.student_id,
+                        lesson_id=self.lesson_id,
+                        model=model,
+                    )
             speech = self._speech
             if speech is not None and (speech.chunks_sent or speech.audio_seconds):
                 await record_provider_usage(
