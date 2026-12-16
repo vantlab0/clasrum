@@ -116,7 +116,7 @@ class GrokTtsProvider:
             "input": request.text,
             "voice": request.voice or self.settings.grok_tts_voice,
             "response_format": "pcm",
-            "sample_rate": request.sample_rate or self.settings.grok_tts_sample_rate,
+            "sample_rate": int(self.settings.grok_tts_sample_rate),
         }
         hints = request.delivery_hints or {}
         if isinstance(hints.get("speed"), (int, float)):
@@ -132,6 +132,7 @@ class GrokTtsProvider:
             return
         self.requests += 1
         self.usage_chars += len(request.text)
+        sample_rate = int(self.settings.grok_tts_sample_rate)
         chunk_bytes = DEFAULT_CHUNK_BYTES
         sequence = 0
         pending = b""
@@ -169,7 +170,7 @@ class GrokTtsProvider:
                                 segment_id=request.segment_id,
                                 sequence=sequence,
                                 audio=audio,
-                                sample_rate=request.sample_rate,
+                                sample_rate=sample_rate,
                             )
                             sequence += 1
             if pending:
@@ -181,7 +182,7 @@ class GrokTtsProvider:
                     segment_id=request.segment_id,
                     sequence=sequence,
                     audio=pending,
-                    sample_rate=request.sample_rate,
+                    sample_rate=sample_rate,
                 )
         except (httpx.HTTPError, asyncio.TimeoutError) as exc:
             self.failures += 1

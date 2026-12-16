@@ -318,6 +318,11 @@ class SessionOrchestrator:
                 if segment is None:
                     await self._complete_lesson()
                     return
+                if self._closed or self.phase not in _ACTIVE_PHASES:
+                    # An interruption landed while the segment was generating:
+                    # never start teaching over the student's answer. The
+                    # segment is regenerated from the cursor on resume.
+                    return
                 runtime = await self._start_segment(segment)
                 self._consecutive_generation_failures = 0
                 self._current = runtime
@@ -488,6 +493,7 @@ class SessionOrchestrator:
             delivery_hints=dict(segment.speech.delivery_hints),
         )
         chunks = 0
+        last_sample_rate = request.sample_rate
         try:
             await self._emit(
                 SPEECH_STARTED,
@@ -502,6 +508,7 @@ class SessionOrchestrator:
                 if runtime.cancelled or self._closed:
                     break
                 chunks += 1
+                last_sample_rate = chunk.sample_rate
                 await self._emit(
                     SPEECH_AUDIO_DELTA,
                     segment_id=segment.id,
@@ -516,7 +523,7 @@ class SessionOrchestrator:
                     payload={
                         "utterance_id": runtime.utterance_id,
                         "chunks": chunks,
-                        "sample_rate": request.sample_rate,
+                        "sample_rate": last_sample_rate,
                     },
                 )
         except asyncio.CancelledError:
@@ -983,17 +990,25 @@ class SessionOrchestrator:
 
     async def run_until_idle(self, timeout: float | None = 30.0) -> None:
         """Await all in-flight work (tests / graceful shutdown)."""
-        tasks: list[asyncio.Task] = []
-        for task in (self._loop_task, self._answer_task):
-            if task and not task.done():
-                tasks.append(task)
-        tasks.extend(task for task in list(self._background_tasks) if not task.done())
-        if not tasks:
-            return
-        await asyncio.wait_for(
-            asyncio.gather(*[asyncio.shield(task) for task in tasks], return_exceptions=True),
-            timeout=timeout,
-        )
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout if timeout is not None else None
+        while True:
+            tasks: list[asyncio.Task] = []
+            for task in (self._loop_task, self._answer_task):
+                if task and not task.done():
+                    tasks.append(task)
+            tasks.extend(task for task in list(self._background_tasks) if not task.done())
+            if not tasks:
+                return
+            remaining = None if deadline is None else max(0.0, deadline - loop.time())
+            if remaining == 0.0:
+                raise asyncio.TimeoutError
+            await asyncio.wait_for(
+                asyncio.gather(
+                    *[asyncio.shield(task) for task in tasks], return_exceptions=True
+                ),
+                timeout=remaining,
+            )
 
     # -- snapshots / recovery --------------------------------------------
     def snapshot(self) -> dict[str, Any]:
@@ -1067,6 +1082,13 @@ class SessionOrchestrator:
                 "queue_length": len(self._queue),
             },
         )
+        if self.interruption_stack:
+            # An interruption was open when the process stopped: continue
+            # answering the most recent question instead of silently dropping it.
+            self.phase = Phase.ANSWERING
+            parent = self.interruption_stack[-1]
+            self._answer_task = self._track(asyncio.create_task(self._answer(parent)))
+            return
         self._start_loop()
 
 

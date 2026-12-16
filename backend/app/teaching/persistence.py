@@ -339,8 +339,8 @@ async def record_provider_usage(
     detail: dict[str, Any] | None = None,
 ) -> ProviderUsageRecord:
     row = ProviderUsageRecord(
-        student_id=student_id,
-        lesson_id=lesson_id,
+        student_id=student_id or None,
+        lesson_id=lesson_id or None,
         provider=provider,
         model=model,
         purpose=purpose,

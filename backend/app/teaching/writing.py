@@ -12,6 +12,7 @@ exactly like the legacy board path -- never erasure.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 from typing import Any
@@ -19,6 +20,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.board.layout import BlackboardLayoutManager, LayoutNoSpaceError, board_layout_lock
+from app.board.svg_sanitizer import validate_svg
 from app.board.service import (
     EVENT_CLEAR,
     EVENT_ERASE_ELEMENT,
@@ -268,18 +270,23 @@ class BlackboardWriteService:
         It publishes through the normal board event path, so Flutter renders
         the illustration immediately on receipt.
         """
+        try:
+            info = validate_svg(result.svg_content)
+        except ValueError as exc:
+            raise WriteValidationError(f"refusing to persist unsafe SVG: {exc}") from None
+        content_hash = hashlib.sha256(info.svg.encode("utf-8")).hexdigest()
         document = await self.board.reconstruct_document(db, lesson_id)
         active_page = int(document.get("active_page") or 0)
         payload = {
-            "svg": result.svg_content,
+            "svg": info.svg,
             "title": operation.concept[:200],
             "format": "svg",
             "complete": True,
             "request_id": operation.operation_id,
             "operation_id": operation.operation_id,
             "segment_id": segment_id,
-            "content_hash": result.content_hash,
-            "view_box": result.view_box,
+            "content_hash": content_hash,
+            "view_box": info.view_box,
             "region": dict(region),
             "position": {"x": float(region.get("x", 0.0)), "y": float(region.get("y", 0.0))},
             "size": {"w": float(region.get("w", 0.0)), "h": float(region.get("h", 0.0))},

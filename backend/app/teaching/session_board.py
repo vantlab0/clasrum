@@ -7,6 +7,7 @@ placement/persistence to :class:`BlackboardWriteService` and returns a small
 """
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from typing import Any, AsyncContextManager, Callable, Protocol, runtime_checkable
 
@@ -115,6 +116,11 @@ class DatabaseBoardExecutor:
         self.board = board
         self.writer = writer
         self.session_factory = session_factory
+        # DRAW requests can run concurrently within one segment; placement and
+        # commit must be serialized so two illustrations can never be assigned
+        # the same free region (the hub is a per-process singleton, like the
+        # existing board layout lock).
+        self._placement_lock = asyncio.Lock()
 
     async def board_context(self) -> BoardContext:
         async with self.session_factory() as db:
@@ -174,39 +180,41 @@ class DatabaseBoardExecutor:
         region: dict[str, float] | None = None,
     ) -> BoardRef:
         width, height = _region_size(operation.complexity)
-        async with self.session_factory() as db:
-            document = await self._document(db)
-            elements = [
-                element
-                for element in document.get("elements", [])
-                if element.get("removed_at_sequence") is None
-            ]
-            if region is None:
-                try:
-                    region = allocate_region(
-                        existing_objects=elements,
-                        preferred=operation.preferred_region,
-                        width=width,
-                        height=height,
-                    )
-                except Exception:
-                    # No room on the active page: a fresh page is allocated and
-                    # the illustration goes there (previous pages stay intact).
-                    await self.writer.create_page(db, self._lesson_id)
-                    region = allocate_region(
-                        existing_objects=[],
-                        preferred=operation.preferred_region,
-                        width=width,
-                        height=height,
-                    )
-            record = await self.writer.append_svg_illustration(
-                db,
-                self._lesson_id,
-                result,
-                operation,
-                segment_id=segment.id,
-                region=region,
-            )
+        async with self._placement_lock:
+            async with self.session_factory() as db:
+                document = await self._document(db)
+                elements = [
+                    element
+                    for element in document.get("elements", [])
+                    if element.get("removed_at_sequence") is None
+                ]
+                if region is None:
+                    try:
+                        region = allocate_region(
+                            existing_objects=elements,
+                            preferred=operation.preferred_region,
+                            width=width,
+                            height=height,
+                        )
+                    except Exception:
+                        # No room on the active page: a fresh page is allocated
+                        # and the illustration goes there (previous pages stay
+                        # intact).
+                        await self.writer.create_page(db, self._lesson_id)
+                        region = allocate_region(
+                            existing_objects=[],
+                            preferred=operation.preferred_region,
+                            width=width,
+                            height=height,
+                        )
+                record = await self.writer.append_svg_illustration(
+                    db,
+                    self._lesson_id,
+                    result,
+                    operation,
+                    segment_id=segment.id,
+                    region=region,
+                )
         return BoardRef.from_record(record)
 
 
