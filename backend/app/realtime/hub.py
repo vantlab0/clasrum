@@ -1092,6 +1092,20 @@ class LessonRealtimeHub:
         except Exception:  # pragma: no cover
             logger.warning("lesson event publish failed lesson=%s", lesson_id, exc_info=True)
 
+    async def publish_board_snapshot(
+        self, lesson_id: str, envelope: dict[str, Any]
+    ) -> None:
+        """Push a fresh board snapshot to the live socket (best effort)."""
+        socket = await self._active_socket(lesson_id)
+        if socket is None:
+            return
+        try:
+            await socket.websocket.send_json(
+                {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope}
+            )
+        except Exception:  # pragma: no cover - transport teardown
+            logger.warning("board snapshot publish failed lesson=%s", lesson_id, exc_info=True)
+
     # -- connection lifecycle --------------------------------------------
 
     async def connect(

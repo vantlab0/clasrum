@@ -603,3 +603,150 @@ class KvConfig(IdMixin, TimestampMixin, Base):
 
     key: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
     value: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+
+
+# ---------------------------------------------------------------------------
+# Segment-based teaching engine (Qwen 3.7 Flash + Grok TTS + ASR)
+#
+# Every row is lesson-scoped; the lesson's student_id remains the ownership
+# root.  JSON columns hold validated contract objects (never raw model text),
+# and board operation rows reference the authoritative board event.
+# ---------------------------------------------------------------------------
+
+
+class LessonRoadmapRow(IdMixin, TimestampMixin, Base):
+    __tablename__ = "lesson_roadmaps"
+    __table_args__ = (
+        UniqueConstraint("lesson_id", "version", name="uq_roadmap_lesson_version"),
+        Index("ix_roadmap_lesson", "lesson_id"),
+    )
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    topic: Mapped[str] = mapped_column(String(500), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="ready", nullable=False)
+    roadmap: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+class LessonSegmentRow(IdMixin, TimestampMixin, Base):
+    __tablename__ = "lesson_segments"
+    __table_args__ = (
+        Index("ix_segment_lesson_sequence", "lesson_id", "sequence"),
+        Index("ix_segment_lesson_status", "lesson_id", "status"),
+    )
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    roadmap_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lesson_roadmaps.id", ondelete="SET NULL"), nullable=True
+    )
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="generated", nullable=False)
+    speculative: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    context_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    segment: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    generation_status: Mapped[str] = mapped_column(String(24), default="ready", nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LessonSegmentOperationRow(IdMixin, TimestampMixin, Base):
+    __tablename__ = "lesson_segment_operations"
+    __table_args__ = (
+        UniqueConstraint("operation_id", name="uq_segment_operation_id"),
+        Index("ix_segment_op_segment", "segment_id"),
+    )
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    segment_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lesson_segments.id", ondelete="CASCADE"), nullable=False
+    )
+    operation_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    tool: Mapped[str] = mapped_column(String(16), nullable=False)  # write | draw
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    board_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    board_sequence: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LessonSpeechUtteranceRow(IdMixin, TimestampMixin, Base):
+    __tablename__ = "lesson_speech_utterances"
+    __table_args__ = (
+        UniqueConstraint("utterance_id", name="uq_speech_utterance_id"),
+        Index("ix_speech_lesson_segment", "lesson_id", "segment_id"),
+    )
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    segment_id: Mapped[str] = mapped_column(String(36), nullable=False)
+    utterance_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    provider: Mapped[str] = mapped_column(String(32), default="grok_tts", nullable=False)
+    voice: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    status: Mapped[str] = mapped_column(String(24), default="pending", nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    chunk_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    audio_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class LessonInterruptionFrameRow(IdMixin, TimestampMixin, Base):
+    __tablename__ = "lesson_interruption_frames"
+    __table_args__ = (Index("ix_interruption_lesson_status", "lesson_id", "status"),)
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    frame_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    depth: Mapped[int] = mapped_column(Integer, nullable=False)
+    question: Mapped[str] = mapped_column(Text, nullable=False)
+    answer_segment_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    cursor: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="open", nullable=False)
+
+
+class LessonTeachingSessionRow(IdMixin, TimestampMixin, Base):
+    """Resumable orchestrator state (lesson cursor + interruption stack)."""
+
+    __tablename__ = "lesson_teaching_sessions"
+    __table_args__ = (UniqueConstraint("lesson_id", name="uq_teaching_session_lesson"),)
+
+    lesson_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    phase: Mapped[str] = mapped_column(String(24), default="PLANNING", nullable=False)
+    cursor: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    last_event_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="active", nullable=False)
+
+
+class ProviderUsageRecord(IdMixin, TimestampMixin, Base):
+    """Per-call provider usage for cost tracking and future wallet enforcement."""
+
+    __tablename__ = "provider_usage_records"
+    __table_args__ = (
+        Index("ix_usage_lesson_provider", "lesson_id", "provider"),
+        Index("ix_usage_student_created", "student_id", "created_at"),
+    )
+
+    student_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    lesson_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="SET NULL"), nullable=True
+    )
+    provider: Mapped[str] = mapped_column(String(32), nullable=False)
+    model: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    purpose: Mapped[str] = mapped_column(String(32), default="teaching", nullable=False)
+    input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    audio_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    requests: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

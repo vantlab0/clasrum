@@ -63,7 +63,19 @@ async def lessons_ws(
 
     Auth is via the ``token`` query param (browsers cannot set WS headers).
     Ownership is resolved server-side; the client never supplies a student id.
+
+    Two engines share this one transport:
+    * ``TEACHING_ENGINE=segment`` -> Session Orchestrator (Qwen 3.7 Flash,
+      Grok TTS, ASR) in :mod:`app.realtime.segment_session`;
+    * otherwise the legacy Qwen Realtime hub.
     """
+    settings = __import__("app.config", fromlist=["get_settings"]).get_settings()
+    if settings.teaching_engine == "segment":
+        from app.realtime.segment_session import run_segment_lesson_socket
+
+        await run_segment_lesson_socket(websocket, lesson_id, token)
+        return
+
     hub = get_hub()
 
     # Authenticate + resolve ownership before accepting the socket, so a failed
