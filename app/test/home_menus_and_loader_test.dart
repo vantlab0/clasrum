@@ -7,9 +7,10 @@ import 'package:pwony/core/widgets/translucent_popup.dart';
 /// Regression guards for:
 /// * the connecting loader staying up until the first AI response
 ///   (live_screen.dart cannot be driven without a real socket/device);
-/// * the home card three-dot menu and the bottom-nav hamburger menu
-///   being anchored popups positioned above their buttons, with Delete
-///   last and destructive-red (shared anchored popup is widget-tested).
+/// * the home card three-dot menu being an anchored popup positioned above
+///   its button (clamped to the screen, flipped below when there is no room)
+///   with Rename / Delete / Share in that order (shared popup widget is
+///   widget-tested separately).
 void main() {
   final liveScreen =
       File('lib/features/live/live_screen.dart').readAsStringSync();
@@ -20,19 +21,21 @@ void main() {
   test('loader clears only on first AI response, not on session.ready', () {
     expect(liveScreen, contains('void _markFirstAiResponse()'));
     // First tutor audio delta clears the loader...
-    final audioCase = liveScreen.indexOf('case RealtimeMessageType.audioDelta:');
-    final audioMark =
-        liveScreen.indexOf('_markFirstAiResponse()', audioCase);
-    final nextCase = liveScreen.indexOf('case RealtimeMessageType.', audioCase + 10);
+    final audioCase =
+        liveScreen.indexOf('case RealtimeMessageType.audioDelta:');
+    final audioMark = liveScreen.indexOf('_markFirstAiResponse()', audioCase);
+    final nextCase =
+        liveScreen.indexOf('case RealtimeMessageType.', audioCase + 10);
     expect(audioMark, greaterThan(audioCase));
     expect(audioMark, lessThan(nextCase));
     // ...and so does the first live board event.
-    final boardCase = liveScreen.indexOf('case RealtimeMessageType.boardEvent:');
+    final boardCase =
+        liveScreen.indexOf('case RealtimeMessageType.boardEvent:');
     expect(liveScreen.indexOf('_markFirstAiResponse()', boardCase),
         lessThan(boardCase + 200));
     // The connected state must keep the loader until then.
-    final connectedAt =
-        liveScreen.indexOf('case ConnectionState.connected:', liveScreen.indexOf('void _syncConnectionUi'));
+    final connectedAt = liveScreen.indexOf('case ConnectionState.connected:',
+        liveScreen.indexOf('void _syncConnectionUi'));
     final interruptedAt =
         liveScreen.indexOf('case ConnectionState.interrupted:', connectedAt);
     final connectedBody = liveScreen.substring(connectedAt, interruptedAt);
@@ -42,21 +45,26 @@ void main() {
     expect(liveScreen, contains('if (_loaderActive && _error == null)'));
   });
 
-  test('home card menu is anchored at the three-dot button, Delete last/red', () {
-    expect(homeScreen, contains('showTranslucentMenuAnchored<_SessionMenuAction>'));
-    expect(homeScreen, contains('builder: (buttonContext) => InkWell('));
-    expect(homeScreen, contains('_showSessionMenu(buttonContext)'));
-    final menuAt = homeScreen.indexOf('showTranslucentMenuAnchored<_SessionMenuAction>');
+  test('home card menu is anchored at the three-dot button', () {
+    expect(homeScreen,
+        contains('Future<void> _showSessionMenu(BuildContext context)'));
+    expect(homeScreen, contains('showGeneralDialog<_SessionMenuAction>'));
+    expect(homeScreen, contains('_SessionPopupMenu('));
+    expect(homeScreen, contains('onTap: () => _showSessionMenu(context)'));
+    final menuAt = homeScreen.indexOf('class _SessionPopupMenu');
     expect(menuAt, greaterThan(0));
-    final menuBody = homeScreen.substring(menuAt, menuAt + 700);
-    final deleteAt = menuBody.indexOf("label: 'Delete'");
-    final shareAt = menuBody.indexOf("label: 'Share'");
-    final renameAt = menuBody.indexOf("label: 'Rename'");
-    expect(deleteAt, greaterThan(shareAt), reason: 'Delete is the last item');
-    expect(shareAt, greaterThan(renameAt));
-    expect(homeScreen, contains('destructive: true'));
-    // The old centered-above-card custom popup is gone.
-    expect(homeScreen, isNot(contains('_SessionPopupMenu')));
+    final menuBody = homeScreen.substring(menuAt, menuAt + 1600);
+    final renameAt = menuBody.indexOf('_SessionMenuAction.rename');
+    final deleteAt = menuBody.indexOf('_SessionMenuAction.delete');
+    final shareAt = menuBody.indexOf('_SessionMenuAction.share');
+    expect(renameAt, greaterThan(0));
+    expect(deleteAt, greaterThan(renameAt));
+    expect(shareAt, greaterThan(deleteAt));
+    // Anchored above the button, clamped to the screen, flipped below if needed.
+    expect(homeScreen, contains('buttonOrigin.dy - menuHeight - 8'));
+    expect(
+        homeScreen, contains('clamp(10.0, screen.width - menuWidth - 10.0)'));
+    expect(homeScreen, contains('buttonOrigin.dy + box.size.height + 8'));
   });
 
   test('hamburger menu anchors above the bottom-nav button', () {
@@ -77,8 +85,7 @@ void main() {
             child: Builder(
               builder: (buttonContext) => ElevatedButton(
                 onPressed: () async {
-                  final value =
-                      await showTranslucentMenuAnchored<String>(
+                  final value = await showTranslucentMenuAnchored<String>(
                     context: buttonContext,
                     items: const <TranslucentMenuItem>[
                       TranslucentMenuItem(label: 'Rename', value: 'rename'),

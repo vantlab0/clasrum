@@ -50,7 +50,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(MinGptChatScreen), findsOneWidget);
     expect(
-      find.ancestor(of: find.byType(MinGptChatScreen), matching: find.byType(BottomSheet)),
+      find.ancestor(
+          of: find.byType(MinGptChatScreen),
+          matching: find.byType(BottomSheet)),
       findsNothing,
     );
     expect(find.byType(Scaffold), findsWidgets); // full-screen Scaffold
@@ -71,17 +73,25 @@ void main() {
 
     // The orb opens a sheet menu, whose actions open their own sheets.
     await tester.tap(find.byWidgetPredicate(
-      (widget) => widget is Semantics && widget.properties.label == 'Open features',
+      (widget) =>
+          widget is Semantics && widget.properties.label == 'Open features',
     ));
     await tester.pumpAndSettle();
-    expect(find.text('Explore'), findsOneWidget);
-    expect(find.text('Discover Videos'), findsOneWidget);
+    for (final label in <String>[
+      'Flashcards',
+      'Discover Videos',
+      'Test Yourself'
+    ]) {
+      expect(find.text(label), findsOneWidget, reason: label);
+    }
 
     await tester.tap(find.text('Flashcards'));
     await tester.pumpAndSettle();
     expect(find.byType(FlashcardsScreen), findsOneWidget);
     expect(
-      find.ancestor(of: find.byType(FlashcardsScreen), matching: find.byType(BottomSheet)),
+      find.ancestor(
+          of: find.byType(FlashcardsScreen),
+          matching: find.byType(BottomSheet)),
       findsOneWidget,
     );
     expect(find.text('TOPIC'), findsOneWidget);
@@ -112,10 +122,12 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('Profile screen still reachable (route preserved)', (tester) async {
+  testWidgets('Profile screen still reachable (route preserved)',
+      (tester) async {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
-    final config = AppConfig(apiBaseUrl: 'http://localhost', supabaseUrl: '', supabaseAnonKey: '');
+    final config = AppConfig(
+        apiBaseUrl: 'http://localhost', supabaseUrl: '', supabaseAnonKey: '');
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.dark(),
       home: ProfileScreen(config: config, storage: storage),
