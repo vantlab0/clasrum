@@ -765,3 +765,189 @@ State: no heavy external state framework; `ChangeNotifier`/`ValueNotifier` +
   in §4 exists in the registry and every event type in §3 is handled by the
   Flutter document reducer list exported from Dart (kept as a checked-in JSON
   fixture `docs/contracts/event_types.json`; Flutter test reads it).
+
+---
+
+## 12. Segment teaching engine (`TEACHING_ENGINE=segment`)
+
+Authority for the motivation: `docs/adr/0001-segment-based-teaching.md`.
+Implementation: `backend/app/teaching/`. Example payloads:
+`docs/contracts/lesson_segment.example.json`,
+`docs/contracts/drawing_request.example.json`,
+`docs/contracts/write_request.example.json`,
+`docs/contracts/teaching_event.example.json`,
+`docs/contracts/board_object.example.json`.
+
+### 12.1 LessonSegment
+
+The teaching model emits progressive segments instead of a whole lesson script.
+A segment is validated by `app.teaching.contracts.LessonSegment`:
+
+| field | rule |
+|---|---|
+| `id`, `lesson_id` | backend-assigned ids, 1–64 chars `[A-Za-z0-9][A-Za-z0-9_.:-]*` |
+| `sequence` | ≥ 1, backend-owned lesson position |
+| `teaching_goal` | 1–300 chars |
+| `speech` | `{text 1–4000, language, delivery_hints}`; hints are flat primitives only |
+| `board_operations` | 0–8 items, discriminated by `tool` ∈ {`write`,`draw`}; ≤3 draws; unique operation ids |
+| `anchors` | ≤8 `{anchor_id, phrase ≤160, operation_ids, mode}`; every referenced op must exist |
+| `completion_policy` | `speech_and_required_board_ops` (default) \| `speech_only` \| `board_ops_only` \| `manual` |
+| `speculative` | true only for future queued segments |
+| `context_hash` | fingerprint that invalidates speculation when the lesson context changes |
+
+Model-proposed ids are local references; `normalize_segment` remaps them to
+server ids and rewrites anchors/triggers. A segment containing any third tool,
+SVG, primitive geometry, code or unknown field is rejected before execution.
+
+Speculative generation: the current segment is mandatory, up to two future
+segments are optional. A speculative segment is used only if its
+`context_hash` matches the current context; otherwise it is dropped.
+
+### 12.2 DRAW (visual teaching tool)
+
+```json
+{
+  "tool": "draw",
+  "operation_id": "op_...",
+  "concept": "Newton's second law of motion",
+  "drawing_instruction": "Illustrate a box being pushed horizontally with an applied force arrow.",
+  "visual_style": "educational_freehand",
+  "complexity": "simple|medium|detailed",
+  "labels": ["Applied force", "Mass", "Acceleration"],
+  "preferred_region": "auto|top|center|left|right|bottom",
+  "required": true
+}
+```
+
+DRAW never carries `svg`, `points`, `path`, `commands` or renderer code. The
+orchestrator dispatches it to `SvgDrawingService`, which makes an independent
+Qwen 3.7 Flash request and returns a validated SVG. Placement is decided by
+the backend (`allocate_region` + `BlackboardLayoutManager`), never by the model.
+
+Validation (`app/board/svg_sanitizer.py`): SVG namespace root; allow-listed
+elements/attributes only; no script, `foreignObject`, `image`, `use`, `iframe`,
+`style`, animation, event handlers, `href`/`src`, external `url()`, DTD/entities,
+unsafe CSS, unbounded dimensions, >600 elements, >400 path commands per path,
+>4000 total, >2000 text chars, or >150 KiB. Failure gets exactly one controlled
+correction request; then `board.operation.failed` (recoverable) and teaching
+continues.
+
+### 12.3 WRITE (textual/mathematical teaching tool)
+
+```json
+{
+  "tool": "write",
+  "operation_id": "op_...",
+  "content_type": "heading|subheading|definition|explanation|bullet_list|numbered_steps|equation|chemical_equation|formula|variables|derivation|example|table|note|label",
+  "content": "F = ma",
+  "format": "plain|markdown|latex|table",
+  "style": {"font_size": 38, "emphasis": "normal", "alignment": "left"},
+  "placement": {"preferred_region": "auto"},
+  "trigger": {"type": "immediate|speech_anchor", "anchor_id": "anc_..."},
+  "required": true
+}
+```
+
+WRITE maps to existing native board events: `write_heading`, `write_text`,
+`write_definition`, `write_bullet_list`, `write_equation`. Content is bounded
+(5000 chars; LaTeX 1200 chars and no angle brackets). Tables render as aligned
+monospace text in this version. Placement uses the backend layout engine; a
+full page allocates a persisted fresh page (`clear` with `page_transition`),
+never erasure. `speech_anchor` triggers carry the anchor for client-side
+reveal; the backend still commits the event immediately so it is never lost.
+
+### 12.4 Board object contract
+
+```
+{id, page_id, type: text|equation|svg_illustration|annotation,
+ owner: ai|student|system, source_event_id, segment_id, z_index,
+ bounds:{x,y,w,h normalized}, content: discriminated union,
+ animation:{mode: draw|fade|none, duration_ms}, revision, visibility}
+```
+
+Closed content unions: `TextContent`, `EquationContent`,
+`SvgIllustrationContent` (validated SVG + hash + viewBox), `AnnotationContent`
+(student-only normalized points). `bounds` must fit the board; `type` must
+match `content.kind`; AI may never own an annotation.
+
+Internal board management (never exposed as teaching tools): erase AI object,
+clear AI layer, highlight, move, resize/update, create page, restore snapshot,
+visibility, reorder. Erase/clear refuse student-owned material.
+
+### 12.5 Teaching event envelope
+
+Every teaching event:
+
+```json
+{
+  "event_id": "tev_<server-generated>",
+  "schema_version": "1.0",
+  "event_type": "board.svg.ready",
+  "lesson_id": "...",
+  "segment_id": "... | null",
+  "operation_id": "... | null",
+  "sequence": 12,
+  "timestamp": "2026-12-16T10:00:00.000Z",
+  "payload": {}
+}
+```
+
+Ids and `sequence` (strictly increasing per lesson) are always backend-owned.
+Event types:
+
+`lesson.plan.ready`, `lesson.segment.ready`, `lesson.segment.started`,
+`lesson.paused`, `lesson.resumed`, `lesson.completed`,
+`speech.started`, `speech.audio.delta`, `speech.completed`, `speech.cancelled`,
+`board.operation.pending`, `board.write`, `board.svg.ready`,
+`board.operation.completed`, `board.operation.failed`,
+`student.transcript`, `tutor.interrupted`, `tutor.answer.started`,
+`tutor.resumed`, `session.recovering`, `session.restored`.
+
+On the wire each event is one JSON text frame:
+`{"type": "<event_type>", "event": <envelope>}` on the existing lesson socket.
+Board mutations additionally arrive as ordinary `board.event` frames (the SVG
+itself rides the board event; `board.svg.ready` carries only the reference,
+sequence and content hash to avoid payload inflation).
+
+### 12.6 Client → server additions
+
+| type | payload | meaning |
+|---|---|---|
+| `board.operation.ack` | `{operation_id, event_id, sequence, status: rendered\|failed, error?}` | client rendered a segment-engine board operation |
+| `teaching.pause` | `{reason?}` | persist cursor and stop the tutor |
+| `teaching.resume` | `{}` | resume from the persisted cursor |
+
+Student speech continues to use the existing binary PCM16 frames plus
+`audio.start` / `audio.stop`; `audio.stop {submitted:true}` triggers ASR and the
+interruption answer. `session.interrupt` silences the tutor immediately while
+keeping the interruption stack.
+
+### 12.7 Orchestrator state machine
+
+`PLANNING → SPEAKING → (LISTENING → INTERRUPTING → ANSWERING → RESUMING) →
+SPEAKING … → PAUSED | COMPLETED`; `RECOVERING` on restore. Nested
+interruptions push frames; a frame stores the question and lesson cursor and is
+only popped by `resume`. A nested answer never loses the outer question.
+
+### 12.8 Persistence
+
+Additive tables (Alembic `0011_segment_teaching`): `lesson_roadmaps`,
+`lesson_segments`, `lesson_segment_operations`, `lesson_speech_utterances`,
+`lesson_interruption_frames`, `lesson_teaching_sessions`,
+`provider_usage_records`. All are lesson-scoped; SVG payloads stay in the board
+event/snapshot log (one copy, referenced by hash), so they survive restarts and
+reconnection.
+
+### 12.9 Provider configuration
+
+`TEACHING_ENGINE`, `TEACHING_MODEL`, `TEACHING_BASE_URL`, `TEACHING_API_KEY`,
+`TEACHING_TIMEOUT_SECONDS`, `TEACHING_MAX_RETRIES`,
+`TEACHING_MAX_CONCURRENCY`, `DRAWING_MAX_CONCURRENCY`,
+`DRAWING_TIMEOUT_SECONDS`, `DRAWING_MAX_CORRECTION_ATTEMPTS`,
+`DRAWING_CACHE_SIZE`, `TEACHING_SPECULATIVE_SEGMENTS`,
+`TEACHING_CONTEXT_RECENT_SEGMENTS`, `SPEECH_PROVIDER`, `GROK_TTS_API_KEY`,
+`GROK_TTS_BASE_URL`, `GROK_TTS_MODEL`, `GROK_TTS_VOICE`,
+`GROK_TTS_SAMPLE_RATE`, `ASR_PROVIDER`, `ASR_API_KEY`, `ASR_BASE_URL`,
+`ASR_MODEL`. Keys fall back to `QWEN_API_KEY` / `NOTES_API_KEY` where noted in
+`docs/ENVIRONMENT.md`.
+

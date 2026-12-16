@@ -1,132 +1,164 @@
 # Architecture
 
-This document explains **why** the system is shaped the way it is. The wire-level
-rules live in [`CONTRACTS.md`](CONTRACTS.md).
+This document explains **why** the system is shaped the way it is. Wire-level
+rules live in [`CONTRACTS.md`](CONTRACTS.md); the segment-teaching contracts are
+summarized in §12 there and detailed in [`TEACHING_ENGINE.md`](TEACHING_ENGINE.md).
+
+The codebase is mid-migration between two engines:
+
+| engine | selector | status |
+|---|---|---|
+| Legacy realtime tutor (Qwen Realtime owns teaching) | `TEACHING_ENGINE=qwen_realtime` (default) | working, retained |
+| Segment teaching engine (Qwen 3.7 Flash + Grok TTS + ASR + Session Orchestrator) | `TEACHING_ENGINE=segment` | implemented and tested with mocks; enable per environment |
+
+Both engines share the same authenticated lesson WebSocket, the same board
+event log and the same Flutter renderer. There is no second transport and no
+second board implementation.
 
 ## 1. Components and responsibility boundaries
 
 | component | owns | never does |
 |---|---|---|
-| Flutter app | all rendering, audio device I/O, navigation, local board document, animations | server state, prompt logic, direct Qwen access |
-| FastAPI backend | auth/ownership, lesson lifecycle, Qwen session custody, tool validation, persistence, notes pipeline | drawing decisions, UI layout |
-| Qwen Realtime | natural teaching conversation, when/what to write, lesson tool intent | persistence, direct DB/widget access |
-| LangGraph | authoritative pedagogical state, concept progression, long-term memory | speaking, board geometry |
+| Flutter app | rendering (text, LaTeX, SVG, drawing plans), audio device I/O, microphone capture, local board document, animations, acknowledgements | server state, prompt logic, direct AI access, id/sequence allocation |
+| FastAPI backend | auth/ownership, lesson lifecycle, provider custody, contract validation, persistence, orchestration, billing | UI layout, executing model-authored code |
+| Qwen 3.7 Flash (teaching) | roadmap, LessonSegments, explanations, student answers, DRAW/WRITE intent | geometry, ids, persistence, direct board mutation |
+| Qwen 3.7 Flash (drawing) | one SVG illustration per DRAW request | teaching, speech, board placement |
+| Session Orchestrator | lesson cursor, segment queue, speech/board task coordination, interruption stack, completion policy | rendering, provider transport details |
+| Grok TTS (`SpeechProvider`) | tutor audio chunks | teaching decisions |
+| ASR (`SpeechRecognitionProvider`) | student speech → text | lesson progression |
+| BoardService | append-only board event log, sequence allocation, snapshots, document reduction | teaching decisions |
+| LangGraph (legacy path) | pedagogical checkpoint state in the legacy engine | speaking, drawing, board geometry |
 
-The teacher model is intentionally *not* the source of truth. All model output
-that changes state passes through a validated, persisted boundary. This keeps
-the classroom recoverable, auditable and safe.
+Principle: **the teaching model is never the source of truth.** All model output
+that changes state passes through a validated, persisted boundary.
 
-## 2. Lesson start sequence
+## 2. Segment teaching flow
 
 ```
-Flutter            FastAPI                 LangGraph              Qwen
-  │ POST /lessons    │                        │                    │
-  ├─────────────────►│ create lesson row      │                    │
-  │                  ├── retrieve memory ────►│                    │
-  │                  ├── plan + init state ──►│ checkpoint(thread=lesson_id)
-  │◄── LessonDetail ─┤                        │                    │
-  │ WS connect       │                        │                    │
-  ├─────────────────►│ auth + ownership       │                    │
-  │                  ├── open session ────────┼───────────────────►│ session.update
-  │                  │                        │   (instructions + 28 tools)
-  │◄─ session.ready ─┤ (board snapshot, transcript cursor)           │
-  │                  │◄──────────── audio + transcript + tool calls ┘
-  │◄─ audio.delta ───┤◄── tool call ─ registry.validate ─ BoardService
-  │◄─ board.event ───┤      persist(event, sequence) + publish
-  │                  ├── tool result ───────────────────────────────►│
-  │                  │◄──────────────── continuation ────────────────┘
+Flutter                FastAPI                          Qwen 3.7 Flash
+  │ WS connect          │                                    │
+  ├────────────────────►│ auth + ownership + billing gate     │
+  │◄─ session.ready ────┤ (board snapshot, cursor, audio cfg) │
+  │                     │                                    │
+  │                     │ Session Orchestrator               │
+  │                     ├── roadmap request ────────────────►│
+  │                     │◄──────────────── roadmap JSON ─────┤
+  │◄ lesson.plan.ready ─┤                                    │
+  │                     ├── segment request ────────────────►│
+  │                     │◄──── LessonSegment (speech+WRITE/DRAW)
+  │◄ segment.ready ─────┤                                    │
+  │                     │                                    │
+  │                     ├── Grok TTS (speech task) ──► audio.delta
+  │                     ├── WRITE → BoardService ────► board.event
+  │                     ├── DRAW → drawing request ─────────►│ (independent)
+  │                     │◄──────────────── SVG ──────────────┤
+  │                     │   validate → board.event (svg_illustration)
+  │◄ board.svg.ready ───┤                                    │
+  │◄ board.event ───────┤                                    │
+  │ ack ───────────────►│                                    │
+  │                     │ completion policy satisfied        │
+  │                     └── next segment (speculative queue)  │
+  │                     │                                    │
+  │ student speaks      │                                    │
+  │ audio ─────────────►│ ASR → interrupt state machine      │
+  │◄ tutor.interrupted ─┤ (speech cancelled immediately)      │
+  │                     ├── answer segment ─────────────────►│
+  │◄ tutor.answer.started                                    │
+  │◄ tutor.resumed ─────┤ resume from saved lesson cursor     │
 ```
 
 Key properties:
-* The WS is opened **after** the lesson row and LangGraph state exist, so a
-  mid-connect failure leaves a resumable lesson rather than an orphan session.
-* The board snapshot is sent in `session.ready`, then events; the client never
-  has to fetch to render the first chalk stroke.
-* Tool results are returned to Qwen so it can continue the same spoken response;
-  the board update does not delay the audio pipe.
 
-## 3. Audio path
+* Speech and drawing are independent asyncio tasks. Neither awaits the other.
+* A DRAW result is delivered the moment it validates, even if its speech
+  anchor has passed or the lesson has advanced (`speech_only`).
+* The orchestrator, not the model, assigns segment/operation ids, sequence
+  numbers, board placement and page identity.
+* Interruption cancels speech and speculative work, never completed board
+  objects.
 
-Client captures 16 kHz mono PCM16 and sends raw binary frames over the same WS.
-Backend base64-appends them to the Qwen session (`input_audio_buffer.append`).
-Tutor audio arrives as 24 kHz PCM16 deltas, is relayed as `audio.delta` JSON
-(base64) and played by the Flutter PCM sink. Transcription comes from Qwen's
-audio-transcript events (tutor) and from student-input transcript events where
-available; both are persisted with monotonic per-lesson sequence numbers.
+## 3. Legacy realtime flow (retained)
 
-Nothing in the audio path waits for painting. The blackboard animation scheduler
-is driven by the Flutter frame pipeline and owns its own queue.
+When `TEACHING_ENGINE=qwen_realtime`, `LessonRealtimeHub` keeps the previous
+behaviour: Qwen Realtime handles conversation, tool calls and native audio, with
+LangGraph checkpointing the pedagogical state. The legacy hub is documented by
+`docs/CONTRACTS.md` §6. It remains available so production is never sacrificed
+for architectural cleanliness.
 
 ## 4. Board model
 
 `BoardDocument` is the durable state: `elements {id → element}` plus
 `revision`/`last_sequence`. Every mutation is an append-only
 `lesson_board_events` row with a stable `event_id` and per-session `sequence`
-allocated inside a transaction. Snapshots (structured JSON, no images) are
+allocated inside a transaction. Snapshots (structured JSON, never images) are
 written every 40 events (configurable) or on pause/end, keeping the last 5.
 
 Reconstruction: latest snapshot (`document`, `last_sequence`) + events with
 `sequence > last_sequence`. Flutter's reducer is pure and idempotent, so replay,
 reconnect and duplicate delivery converge to the same document.
 
-Positions are normalized `[0,1]` so one document renders correctly on a phone,
-tablet or foldable. `BoardTransform` is the only place normalized coordinates
-become pixels.
+Positions are normalized `[0,1]`; `BoardTransform` is the only place normalized
+coordinates become pixels.
 
-## 5. Teaching loop and memory
+### Board objects
 
-LangGraph runs `thread_id = lesson_id`:
+On top of the event log, the segment engine uses a unified object contract
+(`app/board/objects.py`, CONTRACTS §13):
 
-```
-retrieve_memory → (plan_lesson | load_plan) → teach_step
-      ↑                                           │
-      │                                     record_answer
-      │                                           │
-      └── evaluate_and_advance ◄── assessment evidence
-                    │
-             persist_observations → finalize_lesson
-```
+| type | owner | content | rendered by |
+|---|---|---|---|
+| `text` | ai/system | bounded text + style | native chalk text |
+| `equation` | ai/system | LaTeX | `flutter_math_fork` |
+| `svg_illustration` | ai/system | validated SVG + hash + viewBox | `flutter_svg`/`vector_graphics` |
+| `annotation` | student only | normalized freehand points | board painter |
 
-* **Active state** (concept, plan, completed/pending, remaining time,
-  understanding, recommended action) lives in the checkpointed graph state.
-* **Long-term memory** lives in the LangGraph Store, mirrored into queryable
-  relational tables (`student_concept_mastery`,
-  `student_learning_observations`). Mastery only moves on evidence: a checked
-  answer, an explicit revisit, or an assessment — never "the student heard it".
-* **Session archive** (transcript, board events, notes, assessments) is
-  independent of the graph so it survives state pruning and is directly
-  queryable by the Notes experience.
-* On start, memory is compressed into a bounded prompt-safe summary (previous
-  difficulties for the requested subject, mastered concepts, preferences) and
-  injected into the teacher instructions. On finish, meaningful observations and
-  mastery updates are written, then the checkpoint is finalised.
+The content unions are closed (`extra="forbid"`), so no executable rendering
+instructions can enter the document. Student annotations are isolated by
+ownership: AI management operations refuse to erase them.
+
+## 5. Teaching memory and continuity
+
+* The **lesson cursor** (`LessonCursor`: roadmap section, segment sequence,
+  phase, pending question) is the resume position. It is persisted in
+  `lesson_teaching_sessions` with the orchestrator snapshot and open
+  `lesson_interruption_frames`.
+- **Long-term memory** remains the existing student mastery/observation store
+  (legacy graph path) and is summarized into a bounded prompt context.
+- **Session archive** (transcripts, board events, notes) is independent of the
+  engine so it survives state pruning and engine switches.
 
 ## 6. Reliability model
 
 | failure | behaviour |
 |---|---|
-| WS drop | client reconnects with backoff; `session.ready` → `board.backfill(after_sequence)`; lesson marked `paused`, checkpoint intact |
-| backend restart | lesson rows + board events + LangGraph Postgres checkpoints survive; a new WS resumes the same thread |
-| duplicate event | unique `event_id`/`(lesson, sequence)` constraints; client reducer ignores `sequence <= applied` |
-| out-of-order event | client buffers gaps and requests backfill; server always emits strictly increasing sequence |
-| invalid tool call | rejected with `{ok:false, ...}`; zero DB mutations; Qwen retries or continues |
-| Qwen outage | `qwen_unavailable` error with `retryable`; client shows a retryable error, no offline fallback |
-| audio glitch | playback queue independent of board/transcript; UI shows teacher state, never blocks |
-| two clients same lesson | newest socket takes the lease; old socket is closed `4001` after `session.interrupted` |
+| WS drop | client reconnects with backoff; `session.ready` carries the board snapshot; `board.backfill` replays the gap; teaching session row keeps the cursor |
+| backend restart | lesson rows, board events/snapshots, teaching session snapshot and interruption frames survive; the orchestrator restores and emits `session.recovering`/`session.restored` |
+| duplicate board event | unique `event_id`/`(lesson, sequence)`; client reducer ignores `sequence <= applied` |
+| out-of-order event | client buffers gaps and requests backfill; server emits strictly increasing sequence |
+| invalid model output | contract validation rejects it; one bounded repair; nothing executes or renders |
+| invalid/unsafe SVG | sanitizer rejects; one controlled correction; then `board.operation.failed` and teaching continues |
+| drawing timeout / outage | DRAW fails independently; speech and WRITE continue; recoverable error event |
+| TTS outage | `speech.cancelled` with provider error; board teaching continues (honest degradation) |
+| ASR outage | interruption still stops the tutor; the question falls back to an explicit "no transcript" prompt |
+| duplicate teaching event | backend-owned event ids + per-lesson sequence; client acknowledges idempotently |
+| two clients same lesson | segment engine lease: newest socket takes over; old gets `session.interrupted` + close 4001 |
+| billing exhausted | `billing.exhausted` + close 4021 (server-side gate, never client-trusted) |
 
 ## 7. Ownership and deletion
 
 `lessons.student_id` is the ownership root. Every read/write path resolves the
-lesson and compares `lesson.student_id` to the JWT subject — IDs from the client
+lesson and compares `lesson.student_id` to the JWT subject; client-supplied ids
 are never trusted. `DELETE /api/v1/me/data` cascades lessons → transcripts →
-board events/snapshots → notes/assessments and calls the graph service to delete
-LangGraph thread checkpoints and Store namespaces.
+board events/snapshots → notes/assessments and the new teaching tables
+(roadmaps, segments, operations, utterances, interruption frames, sessions,
+provider usage via `ON DELETE CASCADE`/`SET NULL`).
 
 ## 8. Deliberate non-goals
 
-* No LangChain (`langgraph` used directly).
+* No second WebSocket transport for teaching events.
 * No WebView/HTML/canvas board, no screenshots or image-based board.
-* No duplicate lesson-state copies: relational rows are indexes/archives, the
-  LangGraph checkpoint is authoritative for teaching state, and board
-  events/snapshots are authoritative for the board.
+* No model-authored executable code, widget trees or arbitrary SVG attributes.
+* No duplicate lesson-state copies: board events/snapshots are authoritative
+  for the board; the teaching session snapshot is authoritative for the
+  segment cursor.
 * No automatic structured notes without explicit student consent.

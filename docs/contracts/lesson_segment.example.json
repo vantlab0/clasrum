@@ -1,0 +1,49 @@
+{
+  "id": "seg_5f0c2d1e9b8a4c6d8e0f1a2b",
+  "lesson_id": "4f2a1c9e-7b3d-4e5f-8a90-1b2c3d4e5f60",
+  "sequence": 1,
+  "teaching_goal": "Introduce Newton's second law",
+  "speech": {
+    "text": "Imagine pushing a box across the floor. The harder you push, the faster it speeds up.",
+    "language": "en",
+    "delivery_hints": {"pace": "natural", "pause_after_ms": 250}
+  },
+  "board_operations": [
+    {
+      "tool": "write",
+      "operation_id": "op_7d1e5a9c3b2f4d6e8a0b1c2d",
+      "content_type": "heading",
+      "content": "Newton's Second Law",
+      "format": "plain",
+      "style": {"font_size": 30, "emphasis": "strong", "alignment": "left", "color_role": null},
+      "placement": {"preferred_region": "top", "page_id": null},
+      "trigger": {"type": "speech_anchor", "anchor_id": "anc_1a2b3c4d5e6f7a8b9c0d1e2f"},
+      "required": true
+    },
+    {
+      "tool": "draw",
+      "operation_id": "op_9c8b7a6f5e4d3c2b1a0f9e8d",
+      "concept": "A box being pushed horizontally",
+      "drawing_instruction": "A box on a floor with a horizontal applied-force arrow and labels for mass and acceleration.",
+      "visual_style": "educational_freehand",
+      "complexity": "medium",
+      "labels": ["Applied force", "Mass", "Acceleration"],
+      "preferred_region": "auto",
+      "required": true
+    }
+  ],
+  "anchors": [
+    {
+      "anchor_id": "anc_1a2b3c4d5e6f7a8b9c0d1e2f",
+      "phrase": "Imagine pushing a box",
+      "operation_ids": [
+        "op_7d1e5a9c3b2f4d6e8a0b1c2d",
+        "op_9c8b7a6f5e4d3c2b1a0f9e8d"
+      ],
+      "mode": "phrase"
+    }
+  ],
+  "completion_policy": "speech_and_required_board_ops",
+  "speculative": false,
+  "context_hash": "4c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d"
+}

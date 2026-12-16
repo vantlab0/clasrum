@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "description": "Canonical teaching event types (CONTRACTS §12.5). Keep in sync with app.teaching.events.TEACHING_EVENT_TYPES; a backend test enforces it.",
+  "event_types": [
+    "lesson.plan.ready",
+    "lesson.segment.ready",
+    "lesson.segment.started",
+    "lesson.paused",
+    "lesson.resumed",
+    "lesson.completed",
+    "speech.started",
+    "speech.audio.delta",
+    "speech.completed",
+    "speech.cancelled",
+    "board.operation.pending",
+    "board.write",
+    "board.svg.ready",
+    "board.operation.completed",
+    "board.operation.failed",
+    "student.transcript",
+    "tutor.interrupted",
+    "tutor.answer.started",
+    "tutor.resumed",
+    "session.recovering",
+    "session.restored"
+  ]
+}
