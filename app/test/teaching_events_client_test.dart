@@ -27,7 +27,8 @@ void main() {
         'session.recovering',
         'session.restored',
       ]) {
-        expect(RealtimeClient.parseType(type), RealtimeMessageType.teachingEvent,
+        expect(
+            RealtimeClient.parseType(type), RealtimeMessageType.teachingEvent,
             reason: type);
       }
     });
@@ -48,7 +49,12 @@ void main() {
             'timestamp': '2026-12-16T00:00:00.000Z',
             'payload': <String, dynamic>{
               'tool': 'draw',
-              'region': <String, dynamic>{'x': 0.5, 'y': 0.5, 'w': 0.4, 'h': 0.3},
+              'region': <String, dynamic>{
+                'x': 0.5,
+                'y': 0.5,
+                'w': 0.4,
+                'h': 0.3
+              },
             },
           },
         },
@@ -59,7 +65,8 @@ void main() {
       expect(message.teachingOperationId, 'op_1');
       expect(message.teachingSegmentId, 'seg_1');
       expect(message.teachingEventPayload['tool'], 'draw');
-      expect(message.teachingEventPayload['region'], isA<Map>());
+      expect(
+          message.teachingEventPayload['region'], isA<Map<String, dynamic>>());
     });
 
     test('board operation acknowledgement carries backend-owned ids only', () {

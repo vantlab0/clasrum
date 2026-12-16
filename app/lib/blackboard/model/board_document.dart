@@ -268,7 +268,9 @@ class BoardDocument {
   final Map<int, String> _pageIds;
 
   bool isOnActivePage(BoardElement element) =>
-      element.isVisible && element.pageIndex == activePage;
+      element.isVisible &&
+      !element.isHidden &&
+      element.pageIndex == activePage;
 
   /// Page id for [pageIndex] (defaults to `page_<index>`).
   String pageIdFor(int pageIndex) => _pageIds[pageIndex] ?? 'page_$pageIndex';
@@ -353,18 +355,25 @@ class BoardDocument {
     visible.sort((a, b) {
       final byLevel = a.value.level.compareTo(b.value.level);
       if (byLevel != 0) return byLevel;
+      final byZ = a.value.zIndex.compareTo(b.value.zIndex);
+      if (byZ != 0) return byZ;
       return a.key.compareTo(b.key);
     });
     return visible.map((entry) => entry.value).toList(growable: false);
   }
 
-  /// Elements for one render layer in paint order (insertion order).
+  /// Elements for one render layer in paint order (z-index, then insertion).
   List<BoardElement> elementsForLayer(int layer) {
     final result = <BoardElement>[];
     for (final element in _elements.values) {
       if (isOnActivePage(element) && element.level == layer)
         result.add(element);
     }
+    result.sort((a, b) {
+      final byZ = a.zIndex.compareTo(b.zIndex);
+      if (byZ != 0) return byZ;
+      return a.createdSequence.compareTo(b.createdSequence);
+    });
     return result;
   }
 
@@ -481,6 +490,7 @@ class BoardDocument {
       case BoardEventType.writeHeading:
       case BoardEventType.writeDefinition:
       case BoardEventType.writeBulletList:
+      case BoardEventType.writeTable:
       case BoardEventType.writeEquation:
       case BoardEventType.drawLine:
       case BoardEventType.drawShape:
@@ -527,6 +537,12 @@ class BoardDocument {
         break;
       case BoardEventType.moveElement:
         _applyMove(builder, event);
+        break;
+      case BoardEventType.setVisibility:
+        _applySetVisibility(builder, event);
+        break;
+      case BoardEventType.reorderElement:
+        _applyReorder(builder, event);
         break;
       case BoardEventType.viewportFocus:
         // Viewport focus is a rendering concern, not document content.
@@ -854,7 +870,8 @@ class BoardDocument {
     if (!existing.kind.isTextual &&
         existing.kind != BoardEventType.writeHeading &&
         existing.kind != BoardEventType.writeDefinition &&
-        existing.kind != BoardEventType.writeBulletList) {
+        existing.kind != BoardEventType.writeBulletList &&
+        existing.kind != BoardEventType.writeTable) {
       builder.warn('update_text: target $id is not a text element');
       return;
     }
@@ -868,6 +885,13 @@ class BoardDocument {
       'align',
       'font_scale',
       'max_width',
+      'caption',
+      'table',
+      'columns',
+      'rows',
+      'header',
+      'row_count',
+      'column_count',
     ]) {
       if (event.payload.containsKey(key)) merged[key] = event.payload[key];
     }
@@ -883,6 +907,47 @@ class BoardDocument {
           ? (event.payload['color']?.toString() ?? existing.color)
           : existing.color,
       size: BoardSize.tryParse(merged['size']) ?? existing.size,
+      updatedSequence: event.sequence,
+    );
+  }
+
+  static void _applySetVisibility(
+    _DocumentBuilder builder,
+    BoardEvent event,
+  ) {
+    final id = event.elementId;
+    final existing = id == null ? null : builder.elements[id];
+    if (existing == null) {
+      builder.warn('set_visibility: unknown target ${id ?? '-'}');
+      return;
+    }
+    final visible = event.payload['visible'] != false;
+    final merged = Map<String, dynamic>.of(existing.payload)
+      ..['visible'] = visible;
+    builder.elements[id!] = existing.copyWith(
+      payload: Map<String, dynamic>.unmodifiable(merged),
+      visibility: visible ? 'visible' : 'hidden',
+      updatedSequence: event.sequence,
+    );
+  }
+
+  static void _applyReorder(
+    _DocumentBuilder builder,
+    BoardEvent event,
+  ) {
+    final id = event.elementId;
+    final existing = id == null ? null : builder.elements[id];
+    if (existing == null) {
+      builder.warn('reorder_element: unknown target ${id ?? '-'}');
+      return;
+    }
+    final raw = asDouble(event.payload['z_index'])?.round() ?? 0;
+    final zIndex = raw.clamp(-100, 10000);
+    final merged = Map<String, dynamic>.of(existing.payload)
+      ..['z_index'] = zIndex;
+    builder.elements[id!] = existing.copyWith(
+      payload: Map<String, dynamic>.unmodifiable(merged),
+      zIndex: zIndex,
       updatedSequence: event.sequence,
     );
   }

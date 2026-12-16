@@ -1,5 +1,6 @@
 import 'board_event.dart';
 import 'board_geometry.dart';
+import 'board_table.dart';
 import 'board_text_segments.dart';
 
 /// Immutable board element DTO (CONTRACTS §5).
@@ -24,6 +25,8 @@ class BoardElement {
     required this.createdSequence,
     this.updatedSequence,
     this.removedAtSequence,
+    this.visibility = 'visible',
+    this.zIndex = 0,
     this.animation = const <String, dynamic>{},
   });
 
@@ -60,6 +63,8 @@ class BoardElement {
       createdSequence: asDouble(json['created_sequence'])?.round() ?? 0,
       updatedSequence: asDouble(json['updated_sequence'])?.round(),
       removedAtSequence: asDouble(json['removed_at_sequence'])?.round(),
+      visibility: _str(json['visibility'] ?? rawPayload['visibility']) ?? 'visible',
+      zIndex: asDouble(json['z_index'] ?? rawPayload['z_index'])?.round() ?? 0,
       animation: Map<String, dynamic>.unmodifiable(
         _map(json['animation']) ?? const <String, dynamic>{},
       ),
@@ -89,6 +94,15 @@ class BoardElement {
   final int? updatedSequence;
   final int? removedAtSequence;
 
+  /// AI/system visibility (`visible` | `hidden`). Hidden objects stay in the
+  /// document for replay but are not painted or hit-tested.
+  final String visibility;
+
+  /// Paint-order rank within the element's layer (higher paints later).
+  final int zIndex;
+
+  bool get isHidden => visibility == 'hidden';
+
   /// Optional animation metadata from the backend (e.g. `duration_ms`).
   final Map<String, dynamic> animation;
 
@@ -115,6 +129,11 @@ class BoardElement {
   bool get isVisible => removedAtSequence == null;
 
   bool get isTextual => kind.isTextual;
+
+  bool get isTable => kind == BoardEventType.writeTable;
+
+  /// Structured table content parsed from the `write_table` payload.
+  BoardTableData? get table => isTable ? BoardTableData.fromPayload(payload) : null;
 
   bool get isEquation =>
       type == BoardEventType.writeEquation.wireName ||
@@ -198,6 +217,8 @@ class BoardElement {
     bool clearUpdatedSequence = false,
     int? removedAtSequence,
     bool clearRemovedAtSequence = false,
+    String? visibility,
+    int? zIndex,
     Map<String, dynamic>? animation,
   }) {
     return BoardElement(
@@ -219,6 +240,8 @@ class BoardElement {
       removedAtSequence: clearRemovedAtSequence
           ? null
           : (removedAtSequence ?? this.removedAtSequence),
+      visibility: visibility ?? this.visibility,
+      zIndex: zIndex ?? this.zIndex,
       animation: animation ?? this.animation,
     );
   }
@@ -251,6 +274,8 @@ class BoardElement {
       pageIndex:
           (asDouble(payload['page_index'])?.round() ?? 0).clamp(0, 100000),
       createdSequence: sequence,
+      visibility: _str(payload['visibility']) ?? 'visible',
+      zIndex: asDouble(payload['z_index'])?.round() ?? 0,
     );
   }
 
@@ -269,6 +294,8 @@ class BoardElement {
         'created_sequence': createdSequence,
         if (updatedSequence != null) 'updated_sequence': updatedSequence,
         if (removedAtSequence != null) 'removed_at_sequence': removedAtSequence,
+        'visibility': visibility,
+        'z_index': zIndex,
         if (animation.isNotEmpty) 'animation': animation,
       };
 

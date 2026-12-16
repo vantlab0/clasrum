@@ -57,4 +57,34 @@ void main() {
     expect(player.isSetup, isFalse);
     expect(player.debugEpoch, epoch);
   });
+
+  test('native channel contract carries PCM16 format, threshold and release',
+      () async {
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter_pcm_sound/methods'),
+      (call) async {
+        calls.add(call);
+        return null;
+      },
+    );
+    final player = io_player.AiPcmPlayer();
+    addTearDown(player.release);
+    await player.setup(sampleRate: 24000, feedThresholdFrames: 7200);
+    await player.feed(Int16List.fromList(<int>[1, 2, 3, 4]));
+    await player.stop();
+    await player.release();
+
+    final setupCalls = calls.where((call) => call.method == 'setup').toList();
+    expect(setupCalls, isNotEmpty);
+    expect(setupCalls.first.arguments['sample_rate'], 24000);
+    expect(setupCalls.first.arguments['num_channels'], 1);
+    final threshold = calls.firstWhere((call) => call.method == 'setFeedThreshold');
+    expect(threshold.arguments['feed_threshold'], 7200);
+    final feed = calls.firstWhere((call) => call.method == 'feed');
+    expect((feed.arguments['buffer'] as List<int>).length, 8); // 4 samples * 2 bytes
+    // stop() releases and re-setups; release() releases again.
+    expect(calls.where((call) => call.method == 'release').length, 2);
+  });
 }

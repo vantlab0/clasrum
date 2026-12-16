@@ -11,6 +11,7 @@ import 'model/board_element.dart';
 import 'model/board_event.dart';
 import 'model/board_geometry.dart';
 import 'model/board_metrics.dart';
+import 'model/board_table.dart';
 import 'model/board_text_segments.dart';
 import 'model/board_transform.dart';
 import 'model/chalk_palette.dart';
@@ -391,7 +392,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   Widget build(BuildContext context) {
     final document = widget.controller.document;
     final equations =
-        document.elementsInPaintOrder.where((e) => e.isLatex || e.hasRichText);
+        document.elementsInPaintOrder.where((e) => e.isLatex || e.hasRichText || e.isTable);
     return IgnorePointer(
       child: Stack(
         clipBehavior: Clip.hardEdge,
@@ -403,6 +404,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   }
 
   Widget _equation(BoardElement element) {
+    if (element.isTable) return _table(element);
     if (element.hasRichText) {
       final segments = element.textSegments;
       final hasMath = segments.any((s) => s.isMath);
@@ -494,6 +496,138 @@ class _LatexOverlayState extends State<_LatexOverlay> {
           ),
         ),
       ),
+    );
+  }
+
+  /// Structured table (`write_table`): native Flutter table with chalk text and
+  /// LaTeX cells. Wide tables scale down inside their reserved board rect.
+  Widget _table(BoardElement element) {
+    final data = element.table;
+    if (data == null || !data.isValid) return const SizedBox.shrink();
+    final position = widget.controller.animations.resolvedPosition(
+      element.elementId,
+      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+    );
+    final estimated = BoardBoundsEstimator.estimate(element);
+    final width = element.size?.w ?? estimated?.w ?? 0.6;
+    final height = element.size?.h ?? estimated?.h ?? 0.28;
+    final rect = Rect.fromLTWH(
+      widget.transform.sx(position.x),
+      widget.transform.sy(position.y),
+      math.max(24.0, width * widget.transform.width * widget.transform.viewportScale),
+      math.max(20.0, height * widget.transform.height * widget.transform.viewportScale),
+    );
+    final progress =
+        widget.controller.animations.progress(element.elementId).clamp(0.0, 1.0);
+    final color = ChalkPalette.resolve(element.color);
+    final fontSize = widget.transform.fontPixels(0.024).clamp(8.0, 40.0);
+    widget.controller.renderCache.bounds.put(
+      element.elementId,
+      widget.transform.normalizedRect(rect),
+    );
+    final flexTotal =
+        data.columns.fold<double>(0.0, (sum, column) => sum + column.flex);
+    final intrinsicWidth = math.max(rect.width, flexTotal * 110.0);
+
+    return Positioned.fromRect(
+      rect: rect,
+      child: ClipRect(
+        clipper: _ProgressiveRevealClipper(progress),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: intrinsicWidth,
+            child: _tableView(data, fontSize, color),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _tableView(BoardTableData data, double fontSize, Color color) {
+    TableRow buildRow(int index, BoardTableRow row) {
+      final isHeader = data.header && index == 0;
+      return TableRow(
+        children: <Widget>[
+          for (final cell in row.cells)
+            Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: data.padding,
+                vertical: data.padding * 0.6,
+              ),
+              child: Align(
+                alignment: switch (cell.alignment ?? 'left') {
+                  'center' => Alignment.center,
+                  'right' => Alignment.centerRight,
+                  _ => Alignment.centerLeft,
+                },
+                child: cell.hasLatex
+                    ? _mathWidget(cell.latex!, fontSize, color)
+                    : Text(
+                        cell.text,
+                        softWrap: true,
+                        style: TextStyle(
+                          fontFamily: ChalkFonts.script,
+                          fontFamilyFallback: ChalkFonts.fallback,
+                          fontSize: fontSize,
+                          height: 1.25,
+                          fontWeight: isHeader || cell.header
+                              ? FontWeight.w700
+                              : FontWeight.w400,
+                          color: color,
+                          decoration:
+                              isHeader ? TextDecoration.underline : null,
+                          decorationColor: color,
+                        ),
+                      ),
+              ),
+            ),
+        ],
+      );
+    }
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        if (data.caption != null && data.caption!.trim().isNotEmpty)
+          Padding(
+            padding: EdgeInsets.only(
+              left: data.padding,
+              right: data.padding,
+              bottom: data.padding * 0.5,
+            ),
+            child: Text(
+              data.caption!,
+              style: TextStyle(
+                fontFamily: ChalkFonts.script,
+                fontFamilyFallback: ChalkFonts.fallback,
+                fontSize: fontSize * 0.9,
+                fontStyle: FontStyle.italic,
+                color: ChalkPalette.withOpacity(color, 0.8),
+              ),
+            ),
+          ),
+        Table(
+          border: data.border
+              ? TableBorder.all(
+                  color: ChalkPalette.withOpacity(color, 0.35),
+                  width: 1,
+                )
+              : null,
+          defaultColumnWidth: const FlexColumnWidth(),
+          columnWidths: <int, TableColumnWidth>{
+            for (var index = 0; index < data.columns.length; index++)
+              index: FlexColumnWidth(data.columns[index].flex),
+          },
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+          children: <TableRow>[
+            for (var index = 0; index < data.rows.length; index++)
+              buildRow(index, data.rows[index]),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1079,6 +1213,10 @@ class _BoardPainter extends CustomPainter {
           _paintEquationElement(
               canvas, element, resolvedPosition, progress, color);
           break;
+        case BoardEventType.writeTable:
+          // Structured table: painted by the widget overlay (native text +
+          // LaTeX cells), never as canvas geometry.
+          break;
         case BoardEventType.highlightEquation:
           _paintHighlightEquation(
               canvas, element, resolvedPosition, progress, color);
@@ -1141,6 +1279,8 @@ class _BoardPainter extends CustomPainter {
         case BoardEventType.eraseElement:
         case BoardEventType.clear:
         case BoardEventType.moveElement:
+        case BoardEventType.setVisibility:
+        case BoardEventType.reorderElement:
           break;
         case BoardEventType.extendDrawPlan:
           // Batch extension updates an existing draw_plan; nothing extra to paint.

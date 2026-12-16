@@ -370,6 +370,8 @@ class BoardAnimationScheduler {
         return const Duration(milliseconds: 1300);
       case BoardEventType.writeBulletList:
         return const Duration(milliseconds: 1400);
+      case BoardEventType.writeTable:
+        return const Duration(milliseconds: 900);
       case BoardEventType.updateText:
         return const Duration(milliseconds: 430);
       case BoardEventType.writeEquation:
@@ -408,6 +410,9 @@ class BoardAnimationScheduler {
         return const Duration(milliseconds: 640);
       case BoardEventType.moveElement:
         return const Duration(milliseconds: 430);
+      case BoardEventType.setVisibility:
+      case BoardEventType.reorderElement:
+        return Duration.zero;
       case BoardEventType.erase:
       case BoardEventType.eraseElement:
         return const Duration(milliseconds: 240);

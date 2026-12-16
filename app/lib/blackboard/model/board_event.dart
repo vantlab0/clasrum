@@ -1,4 +1,5 @@
 import 'board_geometry.dart';
+import 'board_table.dart';
 import 'drawing_plan.dart';
 
 /// The 22 board event types from CONTRACTS §3 plus an `unknown` sentinel so a
@@ -8,6 +9,7 @@ enum BoardEventType {
   writeHeading('write_heading'),
   writeDefinition('write_definition'),
   writeBulletList('write_bullet_list'),
+  writeTable('write_table'),
   updateText('update_text'),
   writeEquation('write_equation'),
   updateEquation('update_equation'),
@@ -29,6 +31,8 @@ enum BoardEventType {
   highlight('highlight'),
   clear('clear'),
   moveElement('move_element'),
+  setVisibility('set_visibility'),
+  reorderElement('reorder_element'),
   viewportFocus('viewport_focus'),
   unknown('unknown');
 
@@ -47,6 +51,7 @@ enum BoardEventType {
       case BoardEventType.writeHeading:
       case BoardEventType.writeDefinition:
       case BoardEventType.writeBulletList:
+      case BoardEventType.writeTable:
       case BoardEventType.updateText:
         return 2;
       case BoardEventType.writeEquation:
@@ -273,6 +278,20 @@ class WriteBulletListPayload extends BoardPayload {
 }
 
 /// Typed payload for `write_equation`.
+class WriteTablePayload extends BoardPayload {
+  WriteTablePayload(super.raw);
+
+  BoardTableData get table => BoardTableData.fromPayload(raw);
+
+  @override
+  bool get isValid => table.isValid;
+
+  @override
+  List<String> get warnings => <String>[
+        if (!table.isValid) 'write_table has no usable columns/rows',
+      ];
+}
+
 class EquationPayload extends BoardPayload {
   EquationPayload(super.raw)
       : latex = _str(raw['latex']),
@@ -1241,6 +1260,8 @@ class BoardEvent {
         return WriteDefinitionPayload(raw);
       case BoardEventType.writeBulletList:
         return WriteBulletListPayload(raw);
+      case BoardEventType.writeTable:
+        return WriteTablePayload(raw);
       case BoardEventType.writeEquation:
         return EquationPayload(raw);
       case BoardEventType.updateEquation:
@@ -1281,6 +1302,9 @@ class BoardEvent {
         return EmptyPayload(raw);
       case BoardEventType.moveElement:
         return MoveElementPayload(raw);
+      case BoardEventType.setVisibility:
+      case BoardEventType.reorderElement:
+        return EmptyPayload(raw);
       default:
         return UnknownPayload(raw);
     }
@@ -1515,6 +1539,7 @@ const List<String> kBoardEventWireTypes = <String>[
   'write_heading',
   'write_definition',
   'write_bullet_list',
+  'write_table',
   'update_text',
   'write_equation',
   'update_equation',
@@ -1536,5 +1561,7 @@ const List<String> kBoardEventWireTypes = <String>[
   'highlight',
   'clear',
   'move_element',
+  'set_visibility',
+  'reorder_element',
   'viewport_focus',
 ];

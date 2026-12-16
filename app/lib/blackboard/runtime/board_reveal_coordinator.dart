@@ -531,6 +531,7 @@ class BoardRevealCoordinator {
       event.kind == BoardEventType.writeHeading ||
       event.kind == BoardEventType.writeDefinition ||
       event.kind == BoardEventType.writeBulletList ||
+      event.kind == BoardEventType.writeTable ||
       event.kind == BoardEventType.updateText ||
       event.kind == BoardEventType.writeEquation ||
       event.kind == BoardEventType.updateEquation ||
