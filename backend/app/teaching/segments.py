@@ -34,6 +34,7 @@ from app.teaching.contracts import (
 from app.teaching.errors import ContractValidationError, ProviderError
 from app.teaching.prompts import (
     ANSWER_SYSTEM_PROMPT,
+    SEGMENT_SCHEMA,
     SEGMENT_SYSTEM_PROMPT,
     segment_user_prompt,
 )
@@ -269,6 +270,7 @@ class LessonSegmentGenerator:
                         )
                         + feedback,
                         schema_name="lesson_segment_batch",
+                        json_schema=SEGMENT_SCHEMA,
                         temperature=0.5 if context.student_question else 0.4,
                         max_tokens=4096,
                     )

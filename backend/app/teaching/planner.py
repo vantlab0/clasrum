@@ -20,7 +20,7 @@ from app.teaching.contracts import (
     RoadmapSection,
 )
 from app.teaching.errors import ContractValidationError, ProviderError
-from app.teaching.prompts import ROADMAP_SYSTEM_PROMPT, roadmap_user_prompt
+from app.teaching.prompts import ROADMAP_SCHEMA, ROADMAP_SYSTEM_PROMPT, roadmap_user_prompt
 from app.teaching.providers import ModelRequest, TeachingModelProvider
 
 logger = logging.getLogger(__name__)
@@ -120,6 +120,7 @@ class LessonPlanner:
                         )
                         + feedback,
                         schema_name="lesson_roadmap",
+                        json_schema=ROADMAP_SCHEMA,
                         temperature=0.3,
                         max_tokens=2400,
                     )
