@@ -33,6 +33,7 @@ from app.board.service import (
     EVENT_WRITE_DEFINITION,
     EVENT_WRITE_EQUATION,
     EVENT_WRITE_HEADING,
+    EVENT_WRITE_TABLE,
     EVENT_WRITE_TEXT,
     BoardEventRecord,
     BoardService,
@@ -105,6 +106,22 @@ def _payload_for(operation: WriteOperation) -> tuple[str, dict[str, Any]]:
             "latex": latex,
             "color": color,
             "font_scale": _font_scale(style.font_size),
+        }
+    if operation.content_type == "table" and operation.table is not None:
+        table = operation.table
+        return EVENT_WRITE_TABLE, {
+            "columns": [column.model_dump() for column in table.columns],
+            "rows": [row.model_dump() for row in table.rows],
+            "header": table.header,
+            "caption": table.caption,
+            # Size hints for the layout engine (not the structured rows).
+            "row_count": len(table.rows),
+            "column_count": len(table.columns),
+            "style": {
+                "font_size": style.font_size,
+                "alignment": style.alignment,
+            },
+            "color": color,
         }
     if operation.content_type in {"bullet_list", "numbered_steps"}:
         items = _split_items(content)
@@ -190,6 +207,7 @@ class BlackboardWriteService:
         operation: WriteOperation,
         *,
         segment_id: str | None = None,
+        sync: dict[str, Any] | None = None,
     ) -> BoardEventRecord:
         """Validate, place and persist one WRITE operation.
 
@@ -208,14 +226,22 @@ class BlackboardWriteService:
             active_page = await self._ensure_page(db, lesson_id, document)
             manager = BlackboardLayoutManager(document)
             try:
-                payload = manager.place_text(payload)
+                payload = (
+                    manager.place_payload(payload, kind="table")
+                    if event_type == EVENT_WRITE_TABLE
+                    else manager.place_text(payload)
+                )
             except LayoutNoSpaceError:
                 original = dict(payload)
                 to_page = active_page + 1
                 try:
-                    BlackboardLayoutManager(
+                    fresh = BlackboardLayoutManager(
                         {"elements": [], "active_page": to_page}
-                    ).place_text(dict(original))
+                    )
+                    if event_type == EVENT_WRITE_TABLE:
+                        fresh.place_payload(dict(original), kind="table")
+                    else:
+                        fresh.place_text(dict(original))
                 except LayoutNoSpaceError:
                     raise WriteValidationError(
                         "board content does not fit even on a fresh page; "
@@ -226,7 +252,12 @@ class BlackboardWriteService:
                 )
                 document = await self.board.reconstruct_document(db, lesson_id)
                 active_page = int(document.get("active_page") or to_page)
-                payload = BlackboardLayoutManager(document).place_text(original)
+                manager = BlackboardLayoutManager(document)
+                payload = (
+                    manager.place_payload(original, kind="table")
+                    if event_type == EVENT_WRITE_TABLE
+                    else manager.place_text(original)
+                )
             payload["page_index"] = active_page
             payload["page_id"] = f"page_{active_page}"
 
@@ -239,6 +270,7 @@ class BlackboardWriteService:
                     source=BoardEventSource.SEGMENT_AI,
                     animate=True,
                     event_id=f"seg_{segment_id or 'x'}_{operation.operation_id}",
+                    sync=sync,
                 )
             except BoardValidationError as exc:
                 raise WriteValidationError(exc.message, details={"code": exc.code}) from exc
@@ -306,15 +338,30 @@ class BlackboardWriteService:
         except BoardValidationError as exc:
             raise WriteValidationError(exc.message, details={"code": exc.code}) from exc
 
-    async def erase_ai_object(
-        self, db: AsyncSession, lesson_id: str, element_id: str
-    ) -> BoardEventRecord:
-        """Erase one AI-owned object; student annotations are refused."""
+    async def _element_owner(self, db: AsyncSession, lesson_id: str, element_id: str) -> str:
+        """Owner of the creating board event (``student`` ink is protected)."""
         from sqlalchemy import select
 
         from app.board.service import NEW_ELEMENT_EVENTS
         from app.db.models import LessonBoardEvent
 
+        rows = (
+            await db.execute(
+                select(LessonBoardEvent)
+                .where(
+                    LessonBoardEvent.lesson_id == lesson_id,
+                    LessonBoardEvent.element_id == element_id,
+                    LessonBoardEvent.type.in_(tuple(NEW_ELEMENT_EVENTS)),
+                )
+                .order_by(LessonBoardEvent.sequence)
+            )
+        ).scalars().all()
+        return str(rows[0].source) if rows else ""
+
+    async def erase_ai_object(
+        self, db: AsyncSession, lesson_id: str, element_id: str
+    ) -> BoardEventRecord:
+        """Erase one AI-owned object; student annotations are refused."""
         document = await self.board.reconstruct_document(db, lesson_id)
         element = next(
             (
@@ -327,25 +374,45 @@ class BlackboardWriteService:
         )
         if element is None:
             raise WriteValidationError(f"object {element_id!r} does not exist")
-        rows = (
-            await db.execute(
-                select(LessonBoardEvent)
-                .where(
-                    LessonBoardEvent.lesson_id == lesson_id,
-                    LessonBoardEvent.element_id == element_id,
-                    LessonBoardEvent.type.in_(tuple(NEW_ELEMENT_EVENTS)),
-                )
-                .order_by(LessonBoardEvent.sequence)
-            )
-        ).scalars().all()
-        owner = str(rows[0].source) if rows else ""
-        if owner == BoardEventSource.STUDENT:
+        if await self._element_owner(db, lesson_id, element_id) == BoardEventSource.STUDENT:
             raise WriteValidationError("AI board management may never erase student annotations")
         return await self.board.append_event(
             db,
             lesson_id,
             EVENT_ERASE_ELEMENT,
             {},
+            element_id=element_id,
+            source=BoardEventSource.SEGMENT_AI,
+            animate=False,
+        )
+
+    async def set_visibility(
+        self, db: AsyncSession, lesson_id: str, element_id: str, *, visible: bool
+    ) -> BoardEventRecord:
+        """Show/hide one AI-owned object (never student ink)."""
+        if await self._element_owner(db, lesson_id, element_id) == BoardEventSource.STUDENT:
+            raise WriteValidationError("AI board management may never hide student annotations")
+        return await self.board.append_event(
+            db,
+            lesson_id,
+            "set_visibility",
+            {"visible": bool(visible)},
+            element_id=element_id,
+            source=BoardEventSource.SEGMENT_AI,
+            animate=False,
+        )
+
+    async def reorder_object(
+        self, db: AsyncSession, lesson_id: str, element_id: str, *, z_index: int
+    ) -> BoardEventRecord:
+        """Persistently change paint order of one AI-owned object."""
+        if await self._element_owner(db, lesson_id, element_id) == BoardEventSource.STUDENT:
+            raise WriteValidationError("AI board management may never reorder student annotations")
+        return await self.board.append_event(
+            db,
+            lesson_id,
+            "reorder_element",
+            {"z_index": max(-100, min(10000, int(z_index)))},
             element_id=element_id,
             source=BoardEventSource.SEGMENT_AI,
             animate=False,

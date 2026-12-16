@@ -57,6 +57,7 @@ EVENT_WRITE_TEXT = "write_text"
 EVENT_WRITE_HEADING = "write_heading"
 EVENT_WRITE_DEFINITION = "write_definition"
 EVENT_WRITE_BULLET_LIST = "write_bullet_list"
+EVENT_WRITE_TABLE = "write_table"
 EVENT_UPDATE_TEXT = "update_text"
 EVENT_WRITE_EQUATION = "write_equation"
 EVENT_UPDATE_EQUATION = "update_equation"
@@ -75,6 +76,8 @@ EVENT_ERASE_ELEMENT = "erase_element"
 EVENT_HIGHLIGHT = "highlight"
 EVENT_CLEAR = "clear"
 EVENT_MOVE_ELEMENT = "move_element"
+EVENT_SET_VISIBILITY = "set_visibility"
+EVENT_REORDER_ELEMENT = "reorder_element"
 EVENT_DRAW_PLAN = "draw_plan"  # Phase 4: generative AI drawing plan
 EVENT_EXTEND_DRAW_PLAN = "extend_draw_plan"  # Progressive batch extension of a draw_plan
 EVENT_SVG_ILLUSTRATION = "svg_illustration"  # Sanitized SVG illustration from the text model
@@ -91,6 +94,7 @@ BOARD_EVENT_TYPES: frozenset[str] = frozenset(
         EVENT_WRITE_HEADING,
         EVENT_WRITE_DEFINITION,
         EVENT_WRITE_BULLET_LIST,
+        EVENT_WRITE_TABLE,
         EVENT_UPDATE_TEXT,
         EVENT_WRITE_EQUATION,
         EVENT_UPDATE_EQUATION,
@@ -109,6 +113,8 @@ BOARD_EVENT_TYPES: frozenset[str] = frozenset(
         EVENT_HIGHLIGHT,
         EVENT_CLEAR,
         EVENT_MOVE_ELEMENT,
+        EVENT_SET_VISIBILITY,
+        EVENT_REORDER_ELEMENT,
         EVENT_DRAW_PLAN,
         EVENT_EXTEND_DRAW_PLAN,
         EVENT_SVG_ILLUSTRATION,
@@ -122,6 +128,7 @@ NEW_ELEMENT_EVENTS: frozenset[str] = frozenset(
         EVENT_WRITE_HEADING,
         EVENT_WRITE_DEFINITION,
         EVENT_WRITE_BULLET_LIST,
+        EVENT_WRITE_TABLE,
         EVENT_WRITE_EQUATION,
         EVENT_DRAW_LINE,
         EVENT_DRAW_SHAPE,
@@ -146,6 +153,8 @@ TARGET_ELEMENT_EVENTS: frozenset[str] = frozenset(
         EVENT_HIGHLIGHT_EQUATION,
         EVENT_ERASE_ELEMENT,
         EVENT_MOVE_ELEMENT,
+        EVENT_SET_VISIBILITY,
+        EVENT_REORDER_ELEMENT,
         EVENT_EXTEND_DRAW_PLAN,
     }
 )
@@ -161,6 +170,7 @@ ELEMENT_LEVELS: dict[str, int] = {
     EVENT_WRITE_HEADING: 2,
     EVENT_WRITE_DEFINITION: 2,
     EVENT_WRITE_BULLET_LIST: 2,
+    EVENT_WRITE_TABLE: 2,
     EVENT_UPDATE_TEXT: 2,
     EVENT_MOVE_ELEMENT: 2,
     EVENT_WRITE_EQUATION: 3,
@@ -190,6 +200,7 @@ TEXT_ELEMENT_TYPES: frozenset[str] = frozenset(
         EVENT_WRITE_HEADING,
         EVENT_WRITE_DEFINITION,
         EVENT_WRITE_BULLET_LIST,
+        EVENT_WRITE_TABLE,
     }
 )
 
@@ -594,6 +605,22 @@ def apply_event_to_document(
                 new_position = dict(position)
             target["position"] = new_position
             target["payload"]["position"] = new_position
+            target["updated_sequence"] = sequence
+    elif event_type == EVENT_SET_VISIBILITY:
+        if target is not None:
+            visible = payload.get("visible", True)
+            target["visibility"] = "visible" if visible else "hidden"
+            target["payload"]["visible"] = bool(visible)
+            target["updated_sequence"] = sequence
+    elif event_type == EVENT_REORDER_ELEMENT:
+        if target is not None:
+            try:
+                z_index = int(payload.get("z_index", 0))
+            except (TypeError, ValueError):
+                z_index = 0
+            z_index = max(-100, min(10000, z_index))
+            target["z_index"] = z_index
+            target["payload"]["z_index"] = z_index
             target["updated_sequence"] = sequence
     elif event_type == EVENT_HIGHLIGHT_EQUATION:
         if target is not None:

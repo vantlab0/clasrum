@@ -169,6 +169,10 @@ class SegmentLessonSession:
             {"type": "audio.truncated", "response_id": utterance_id, "reason": "interrupted"}
         )
 
+    async def _send_sync_manifest(self, manifest: dict[str, Any]) -> None:
+        """Deliver a provider-timestamp board reveal manifest to the client."""
+        await self._send({"type": "board.sync", **manifest})
+
     # -- lifecycle --------------------------------------------------------
     async def run(self, token: str | None) -> None:
         await self.websocket.accept()
@@ -303,6 +307,7 @@ class SegmentLessonSession:
             ),
             audio_sink=self._send_audio_chunk,
             interrupt_sink=self._flush_playback,
+            sync_sink=self._send_sync_manifest,
         )
 
     async def _start_teaching(self) -> None:

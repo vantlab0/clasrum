@@ -61,6 +61,12 @@ class SpeechChunk:
     audio: bytes
     sample_rate: int
     audio_format: str = "pcm16"
+    #: Optional provider timestamp metadata for the characters covered by this
+    #: chunk. ``graph_chars[i]`` is spoken during ``graph_times[i]`` (seconds
+    #: from the start of the utterance). Only real provider data is ever set.
+    graph_chars: tuple[str, ...] = ()
+    graph_times: tuple[tuple[float, float], ...] = ()
+    audio_duration: float | None = None
 
     def to_audio_delta(self) -> dict[str, Any]:
         """Wire payload compatible with the existing Flutter audio pipeline."""
@@ -71,6 +77,134 @@ class SpeechChunk:
             "response_id": self.utterance_id,
             "segment_id": self.segment_id,
         }
+
+
+class SpeechTimeline:
+    """Character-level provider timing for one utterance.
+
+    Merge is defensive: the provider may repeat a prefix, send the whole
+    document at once, or send malformed lengths. Bad data is discarded and
+    counted -- it is never interpolated and presented as provider timing.
+    """
+
+    def __init__(self, text: str) -> None:
+        self.text = text or ""
+        self.chars: list[str] = []
+        self.times: list[tuple[float, float]] = []
+        self.duration: float = 0.0
+        self.malformed: int = 0
+        self.updates: int = 0
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.chars) and len(self.chars) >= len(self.text)
+
+    def _valid(self, chars: list[str], times: list[tuple[float, float]]) -> bool:
+        if len(chars) != len(times) or not chars:
+            return False
+        previous_end = -1.0
+        for start, end in times:
+            if start < 0 or end < start or start + 1e-6 < previous_end:
+                return False
+            previous_end = end
+        return True
+
+    def note_duration(self, duration: float | None) -> None:
+        if duration is not None and duration > 0:
+            self.duration = max(self.duration, float(duration))
+
+    def merge(
+        self,
+        chars: list[str] | tuple[str, ...],
+        times: list[tuple[float, float]] | tuple[tuple[float, float], ...],
+        *,
+        duration: float | None = None,
+    ) -> bool:
+        chars_list = [str(char) for char in chars]
+        times_list = [(float(start), float(end)) for start, end in times]
+        self.note_duration(duration)
+        if not self._valid(chars_list, times_list):
+            self.malformed += 1
+            return False
+        incoming = "".join(chars_list)
+        if not incoming:
+            self.malformed += 1
+            return False
+        if not self.chars:
+            target = 0
+        else:
+            existing = "".join(self.chars)
+            if self.text.startswith(incoming, len(existing)):
+                # Normal provider behaviour: the next timing frame continues
+                # exactly where the previous one stopped.
+                target = len(existing)
+            elif incoming.startswith(existing):
+                target = 0
+            elif existing.startswith(incoming):
+                target = 0
+            else:
+                target = self.text.find(incoming)
+                if target < 0:
+                    # Try the longest common prefix to salvage a partial update.
+                    common = 0
+                    for a, b in zip(existing, incoming):
+                        if a != b:
+                            break
+                        common += 1
+                    if common < 4:
+                        self.malformed += 1
+                        return False
+                    target = 0
+                    chars_list = chars_list[:common]
+                    times_list = times_list[:common]
+        merged_chars = list(self.chars)
+        merged_times = list(self.times)
+        for offset, (char, timing) in enumerate(zip(chars_list, times_list)):
+            index = target + offset
+            while len(merged_chars) <= index:
+                merged_chars.append("")
+                merged_times.append((0.0, 0.0))
+            merged_chars[index] = char
+            merged_times[index] = timing
+        self.chars = merged_chars
+        self.times = merged_times
+        self.updates += 1
+        if duration is not None and duration > 0:
+            self.duration = max(self.duration, max(end for _, end in self.times))
+        return True
+
+    def time_for_char(self, index: int) -> tuple[float, float] | None:
+        if index < 0 or index >= len(self.times):
+            return None
+        start, end = self.times[index]
+        if end <= 0 and start <= 0:
+            return None
+        return start, end
+
+    def time_for_span(self, start: int, end: int) -> tuple[float, float] | None:
+        if start < 0 or end <= start or start >= len(self.times):
+            return None
+        covered = self.times[start:min(end, len(self.times))]
+        if not covered:
+            return None
+        return covered[0][0], max(item[1] for item in covered)
+
+
+def parse_graph_times(raw: Any) -> list[tuple[float, float]]:
+    """Accept ``[{start,end}]`` or ``[[start,end]]`` (the live API uses lists)."""
+    parsed: list[tuple[float, float]] = []
+    if not isinstance(raw, list):
+        return parsed
+    for item in raw:
+        try:
+            if isinstance(item, dict):
+                parsed.append((float(item["start"]), float(item["end"])))
+            elif isinstance(item, (list, tuple)) and len(item) == 2:
+                parsed.append((float(item[0]), float(item[1])))
+        except (KeyError, TypeError, ValueError):
+            return []
+    return parsed
+
 
 
 @runtime_checkable
@@ -131,6 +265,7 @@ class GrokTtsProvider:
                 "language": request.language or "en",
                 "codec": "pcm",
                 "sample_rate": int(self.settings.grok_tts_sample_rate),
+                "with_timestamps": "true",
             }
         )
         return f"{base}/tts?{query}"
@@ -145,6 +280,8 @@ class GrokTtsProvider:
                 "sample_rate": int(self.settings.grok_tts_sample_rate),
             },
             "text_normalization": True,
+            # Real per-character provider timings for board reveal alignment.
+            "with_timestamps": True,
         }
         hints = request.delivery_hints or {}
         if isinstance(hints.get("speed"), (int, float)):
@@ -201,6 +338,9 @@ class GrokTtsProvider:
                     raw = await asyncio.wait_for(
                         ws.recv(), timeout=float(self.settings.grok_tts_timeout_seconds)
                     )
+                    graph_chars: tuple[str, ...] = ()
+                    graph_times: tuple[tuple[float, float], ...] = ()
+                    duration: Any = None
                     if isinstance(raw, (bytes, bytearray)):
                         audio = bytes(raw)
                     else:
@@ -225,9 +365,20 @@ class GrokTtsProvider:
                             audio = base64.b64decode(str(data.get("delta") or ""))
                         except (TypeError, ValueError):
                             continue
+                        timestamps = data.get("audio_timestamps")
+                        if isinstance(timestamps, dict):
+                            graph_chars = tuple(
+                                str(c) for c in (timestamps.get("graph_chars") or [])
+                            )
+                            graph_times = tuple(
+                                parse_graph_times(timestamps.get("graph_times"))
+                            )
+                        else:
+                            graph_chars, graph_times = (), ()
+                        duration = data.get("audio_duration")
                     if len(audio) % 2:
                         audio = audio[:-1]
-                    if not audio:
+                    if not audio and not graph_chars:
                         continue
                     yield SpeechChunk(
                         utterance_id=request.utterance_id,
@@ -235,6 +386,9 @@ class GrokTtsProvider:
                         sequence=sequence,
                         audio=audio,
                         sample_rate=sample_rate,
+                        graph_chars=graph_chars,
+                        graph_times=graph_times,
+                        audio_duration=float(duration) if duration else None,
                     )
                     sequence += 1
         except asyncio.TimeoutError as exc:
@@ -277,8 +431,7 @@ class GrokTtsProvider:
                     content_type = response.headers.get("content-type", "")
                     if "json" in content_type.lower():
                         # Documented envelope: {audio: base64, content_type,
-                        # duration, audio_timestamps?}. Timestamps are kept out
-                        # of the chunk stream for now.
+                        # duration, audio_timestamps?}.
                         payload = await response.aread()
                         try:
                             data = json.loads(payload)
@@ -288,6 +441,18 @@ class GrokTtsProvider:
                             raise SpeechProviderError(
                                 f"Grok TTS returned an invalid JSON envelope: {exc}"
                             ) from None
+                        timestamps = data.get("audio_timestamps")
+                        graph_chars: tuple[str, ...] = ()
+                        graph_times: tuple[tuple[float, float], ...] = ()
+                        if isinstance(timestamps, dict):
+                            graph_chars = tuple(
+                                str(c) for c in (timestamps.get("graph_chars") or [])
+                            )
+                            graph_times = tuple(
+                                parse_graph_times(timestamps.get("graph_times"))
+                            )
+                        duration = data.get("duration")
+                        first = True
                         for offset in range(0, len(audio), chunk_bytes):
                             yield SpeechChunk(
                                 utterance_id=request.utterance_id,
@@ -295,8 +460,12 @@ class GrokTtsProvider:
                                 sequence=sequence,
                                 audio=audio[offset : offset + chunk_bytes],
                                 sample_rate=sample_rate,
+                                graph_chars=graph_chars if first else (),
+                                graph_times=graph_times if first else (),
+                                audio_duration=float(duration) if first and duration else None,
                             )
                             sequence += 1
+                            first = False
                         return
                     async for raw in response.aiter_bytes():
                         if not raw:
@@ -382,6 +551,7 @@ class SpeechCoordinator:
         self._cancelled: set[str] = set()
         self._last_sequence: dict[str, int] = {}
         self._completed: set[str] = set()
+        self._timelines: dict[str, SpeechTimeline] = {}
         self._lock = asyncio.Lock()
         # Usage accounting (persisted to provider_usage_records).
         self.chunks_sent = 0
@@ -406,6 +576,9 @@ class SpeechCoordinator:
     def completed(self, utterance_id: str) -> bool:
         return utterance_id in self._completed
 
+    def timeline(self, utterance_id: str) -> SpeechTimeline | None:
+        return self._timelines.get(utterance_id)
+
     async def stream(
         self, request: SpeechSynthesisRequest
     ) -> AsyncIterator[SpeechChunk]:
@@ -416,10 +589,24 @@ class SpeechCoordinator:
         immediately instead of waiting for garbage collection.
         """
         provider_stream = self.provider.synthesize(request)
+        timeline = self._timelines.setdefault(
+            request.utterance_id, SpeechTimeline(request.text)
+        )
         try:
             async for chunk in provider_stream:
                 if chunk.utterance_id in self._cancelled:
                     raise SpeechCancelled(f"utterance {chunk.utterance_id} was cancelled")
+                if chunk.graph_chars:
+                    timeline.merge(
+                        chunk.graph_chars,
+                        chunk.graph_times,
+                        duration=chunk.audio_duration,
+                    )
+                else:
+                    timeline.note_duration(chunk.audio_duration)
+                if not chunk.audio:
+                    # Timing-only provider frame: merged above, nothing to play.
+                    continue
                 async with self._lock:
                     previous = self._last_sequence.get(chunk.utterance_id, -1)
                     if chunk.sequence <= previous:
@@ -440,6 +627,7 @@ class SpeechCoordinator:
         self._cancelled.clear()
         self._last_sequence.clear()
         self._completed.clear()
+        self._timelines.clear()
         self.chunks_sent = 0
         self.audio_seconds = 0.0
 
@@ -459,6 +647,8 @@ __all__ = [
     "SpeechCoordinator",
     "SpeechProvider",
     "SpeechSynthesisRequest",
+    "SpeechTimeline",
     "build_speech_provider",
+    "parse_graph_times",
     "_pcm_silence",
 ]

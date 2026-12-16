@@ -762,8 +762,15 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
             config=config,
         )
     if kind in {"table", "comparison_table", "data_table"}:
+        def _count(value: Any, default: int) -> int:
+            try:
+                return max(1, int(value))
+            except (TypeError, ValueError):
+                return default
+
         return estimate_table_size(
-            int((payload or {}).get("rows") or 4), int((payload or {}).get("columns") or 3)
+            _count((payload or {}).get("row_count") or (payload or {}).get("rows"), 4),
+            _count((payload or {}).get("column_count") or (payload or {}).get("columns"), 3),
         )
     mapping = {
         "add_node": "node",

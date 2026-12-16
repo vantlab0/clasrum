@@ -56,7 +56,12 @@ class BoardExecutor(Protocol):
     async def board_summary(self) -> list[dict[str, Any]]:
         ...
 
-    async def write(self, operation: WriteOperation, segment: LessonSegment) -> BoardRef:
+    async def write(
+        self,
+        operation: WriteOperation,
+        segment: LessonSegment,
+        sync: dict[str, Any] | None = None,
+    ) -> BoardRef:
         ...
 
     async def draw(
@@ -166,11 +171,16 @@ class DatabaseBoardExecutor:
     async def _document(self, db: AsyncSession) -> dict[str, Any]:
         return await self.board.reconstruct_document(db, self._lesson_id)
 
-    async def write(self, operation: WriteOperation, segment: LessonSegment) -> BoardRef:
+    async def write(
+        self,
+        operation: WriteOperation,
+        segment: LessonSegment,
+        sync: dict[str, Any] | None = None,
+    ) -> BoardRef:
         async with self._placement_lock:
             async with self.session_factory() as db:
                 record = await self.writer.execute(
-                    db, self._lesson_id, operation, segment_id=segment.id
+                    db, self._lesson_id, operation, segment_id=segment.id, sync=sync
                 )
         return BoardRef.from_record(record)
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass, field
 from enum import Enum
@@ -76,6 +77,7 @@ from app.teaching.speech import (
     SpeechCoordinator,
     SpeechSynthesisRequest,
 )
+from app.teaching.text_alignment import anchor_phrases_for_operation, find_phrase_span, tokenize
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +108,7 @@ class LessonSetup:
 
 @dataclass
 class OrchestratorConfig:
-    speculative_segments: int = 2
+    speculative_segments: int = 0
     auto_advance: bool = True
     ack_timeout_seconds: float = 15.0
     segments_per_section: int = 2
@@ -127,6 +129,8 @@ class OrchestratorDeps:
     config: OrchestratorConfig = field(default_factory=OrchestratorConfig)
     #: Optional sink for synthesized chunks (the WS bridge sends audio.delta).
     audio_sink: Callable[[SpeechChunk], Awaitable[None]] | None = None
+    #: Optional sink for provider-timestamp reveal manifests (board.sync).
+    sync_sink: Callable[[dict[str, Any]], Awaitable[None]] | None = None
     #: Optional hook to flush client playback on interruption.
     interrupt_sink: Callable[[str], Awaitable[None]] | None = None
 
@@ -141,6 +145,10 @@ class SegmentRuntime:
     op_tasks: dict[str, asyncio.Task] = field(default_factory=dict)
     completed_ops: set[str] = field(default_factory=set)
     failed_ops: set[str] = field(default_factory=set)
+    board_refs: dict[str, Any] = field(default_factory=dict)
+    revealed_ops: set[str] = field(default_factory=set)
+    anchor_search_from: dict[str, int] = field(default_factory=dict)
+    sample_rate: int = 24000
     cancelled: bool = False
     speech_event: asyncio.Event = field(default_factory=asyncio.Event)
     settled_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -186,8 +194,19 @@ class SessionOrchestrator:
         self._closed = False
         self._interruption_generation = 0
         self._consecutive_generation_failures = 0
-        self._speculation_used = 0
-        self._speculation_discarded = 0
+        self._speculation_task: asyncio.Task | None = None
+        self._speculation_attempts = 0
+        self._speculation_generated = 0
+        self._speculation_hits = 0
+        self._speculation_invalidations = 0
+        self._speculation_discards = 0
+        self._speculation_latency_ms = 0.0
+        self._generation_latency_ms = 0.0
+        self._speculation_input_tokens = 0
+        self._speculation_output_tokens = 0
+        self._first_audio_latency_ms = 0.0
+        self._speech_latency_ms = 0.0
+        self._draw_latency_ms = 0.0
         self._completed_operation_ids: set[str] = set()
         self._pending_operation_ids: set[str] = set()
 
@@ -376,6 +395,9 @@ class SessionOrchestrator:
         self.phase = Phase.COMPLETED
         self.cursor = self.cursor.model_copy(update={"phase": "COMPLETED"})
         self._queue.clear()
+        if self._speculation_task is not None and not self._speculation_task.done():
+            self._speculation_task.cancel()
+            self._speculation_invalidations += 1
         await self._emit(
             LESSON_COMPLETED,
             payload={
@@ -424,12 +446,12 @@ class SessionOrchestrator:
                     )
                 ).context_hash()
                 if self.deps.segment_generator.is_speculation_valid(candidate, context_hash):
-                    self._speculation_used += 1
+                    self._speculation_hits += 1
                     self.cursor = self.cursor.model_copy(
                         update={"segment_sequence": candidate.sequence}
                     )
                     return candidate
-                self._speculation_discarded += 1
+                self._speculation_discards += 1
                 logger.info(
                     "segment.speculation_invalidated lesson=%s seq=%s",
                     self.lesson_id,
@@ -437,8 +459,15 @@ class SessionOrchestrator:
                 )
             if self._section_finished():
                 return None
+            if self._speculation_task is not None and not self._speculation_task.done():
+                # A segment is needed now; never run two generations for the
+                # same slot. Cancel the speculation instead of waiting for it.
+                self._speculation_task.cancel()
+                self._speculation_invalidations += 1
             context = await self._segment_context()
+            started = time.monotonic()
             batch: SegmentBatch = await self.deps.segment_generator.generate(context)
+            self._generation_latency_ms += (time.monotonic() - started) * 1000.0
             self._queue.extend(batch.speculative_segments)
             self.cursor = self.cursor.model_copy(
                 update={"segment_sequence": batch.segment.sequence}
@@ -501,6 +530,7 @@ class SessionOrchestrator:
         )
         chunks = 0
         last_sample_rate = request.sample_rate
+        speech_started = time.monotonic()
         try:
             await self._emit(
                 SPEECH_STARTED,
@@ -515,7 +545,10 @@ class SessionOrchestrator:
                 if runtime.cancelled or self._closed:
                     break
                 chunks += 1
+                if chunks == 1:
+                    self._first_audio_latency_ms += (time.monotonic() - speech_started) * 1000.0
                 last_sample_rate = chunk.sample_rate
+                runtime.sample_rate = chunk.sample_rate
                 await self._emit(
                     SPEECH_AUDIO_DELTA,
                     segment_id=segment.id,
@@ -523,6 +556,8 @@ class SessionOrchestrator:
                 )
                 if self.deps.audio_sink is not None:
                     await self.deps.audio_sink(chunk)
+                await self._maybe_emit_reveals(runtime)
+            await self._maybe_emit_reveals(runtime)
             if not runtime.cancelled:
                 await self._emit(
                     SPEECH_COMPLETED,
@@ -555,6 +590,7 @@ class SessionOrchestrator:
                 },
             )
         finally:
+            self._speech_latency_ms += (time.monotonic() - speech_started) * 1000.0
             runtime.speech_event.set()
 
     async def _execute_operation(self, runtime: SegmentRuntime, operation: Any) -> None:
@@ -599,7 +635,9 @@ class SessionOrchestrator:
                     labels=list(operation.labels),
                     board_context=context,
                 )
+                draw_started = time.monotonic()
                 result = await self.deps.drawing.generate(request)
+                self._draw_latency_ms += (time.monotonic() - draw_started) * 1000.0
                 ack_future = self._register_ack(op_id)
                 ref = await self.deps.board.draw(result, operation, segment, region)
                 self._pending_operation_ids.discard(op_id)
@@ -629,7 +667,18 @@ class SessionOrchestrator:
                     },
                 )
                 ack_future = self._register_ack(op_id)
-                ref = await self.deps.board.write(operation, segment)
+                phrases = anchor_phrases_for_operation(segment, op_id)
+                sync_meta = (
+                    {
+                        "response_id": runtime.utterance_id,
+                        "anchor_phrase": phrases[0],
+                        "synchronization_mode": "provider_timestamps",
+                    }
+                    if phrases
+                    else None
+                )
+                ref = await self.deps.board.write(operation, segment, sync_meta)
+                runtime.board_refs[op_id] = ref
                 self._pending_operation_ids.discard(op_id)
                 await self._emit(
                     BOARD_WRITE,
@@ -640,6 +689,7 @@ class SessionOrchestrator:
                         "content_type": operation.content_type,
                     },
                 )
+                await self._maybe_emit_reveals(runtime)
             else:  # pragma: no cover - discriminated union guarantees this
                 raise WriteValidationError("unsupported board operation")
 
@@ -708,11 +758,86 @@ class SessionOrchestrator:
             logger.debug("board context unavailable", exc_info=True)
             return BoardContext()
 
+    async def _maybe_emit_reveals(self, runtime: SegmentRuntime) -> None:
+        """Emit provider-timestamp reveal manifests for committed WRITE ops.
+
+        Called when a WRITE object commits and whenever speech timing metadata
+        arrives.  Only real Grok timings are used; with no timeline, no anchor
+        match or an interrupted runtime nothing is emitted and the client keeps
+        its deterministic fallback.
+        """
+        if runtime.cancelled or self._closed or self.deps.sync_sink is None:
+            return
+        timeline = self.deps.speech.timeline(runtime.utterance_id)
+        if timeline is None or not timeline.times:
+            return
+        for operation in runtime.segment.board_operations:
+            if not isinstance(operation, WriteOperation):
+                continue
+            if operation.operation_id in runtime.revealed_ops:
+                continue
+            ref = runtime.board_refs.get(operation.operation_id)
+            if ref is None:
+                continue
+            for phrase in anchor_phrases_for_operation(runtime.segment, operation.operation_id):
+                search_from = runtime.anchor_search_from.get(runtime.utterance_id, 0)
+                alignment = find_phrase_span(
+                    phrase,
+                    runtime.segment.speech.text,
+                    search_from_char=search_from,
+                )
+                if alignment is None:
+                    continue
+                timing = timeline.time_for_span(alignment.char_start, alignment.char_end)
+                if timing is None:
+                    # The characters are not covered by provider timings yet;
+                    # wait for a later update instead of inventing a time.
+                    continue
+                runtime.anchor_search_from[runtime.utterance_id] = alignment.char_end
+                start, end = timing
+                rate = max(1, int(runtime.sample_rate))
+                duration = timeline.duration or max(
+                    (item[1] for item in timeline.times), default=end
+                )
+                manifest = {
+                    "response_id": runtime.utterance_id,
+                    "total_words": len(tokenize(runtime.segment.speech.text)),
+                    "total_samples": int(round(duration * rate)),
+                    "alignment_source": "grok_tts_timestamps",
+                    "events": [
+                        {
+                            "event_id": ref.event_id,
+                            "sequence": ref.sequence,
+                            "anchor_phrase": phrase,
+                            "anchor_type": "phrase",
+                            "anchor_word_index": alignment.word_index,
+                            "reveal_sample": int(round(start * rate)),
+                            "segment_start_sample": int(round(start * rate)),
+                            "segment_end_sample": int(round(end * rate)),
+                            "synchronization_mode": "provider_timestamps",
+                            "confidence": alignment.confidence,
+                        }
+                    ],
+                }
+                try:
+                    await self.deps.sync_sink(manifest)
+                except Exception:  # pragma: no cover - transport teardown
+                    logger.warning(
+                        "board reveal manifest publish failed lesson=%s op=%s",
+                        self.lesson_id,
+                        operation.operation_id,
+                        exc_info=True,
+                    )
+                    return
+                runtime.revealed_ops.add(operation.operation_id)
+                break
+
     async def _monitor(self, runtime: SegmentRuntime) -> None:
         policy = runtime.segment.completion_policy
         try:
             if policy in {"speech_and_required_board_ops", "speech_only"}:
                 await runtime.speech_event.wait()
+                self._schedule_speculation(runtime)
             if policy in {"speech_and_required_board_ops", "board_ops_only"}:
                 required = [
                     runtime.op_tasks[op_id]
@@ -723,6 +848,83 @@ class SessionOrchestrator:
                     await asyncio.gather(*required, return_exceptions=True)
         finally:
             runtime.settled_event.set()
+
+    def _schedule_speculation(self, runtime: SegmentRuntime) -> None:
+        """Speculate one future segment only while board ops are still busy.
+
+        Speech is already done, so this can never delay the current teaching
+        utterance; if the board work finished first there is no idle window and
+        speculation is skipped entirely.
+        """
+        if self._closed or self.config.speculative_segments <= 0 or self._queue:
+            return
+        if self._speculation_task is not None and not self._speculation_task.done():
+            return
+        pending = [
+            op_id for op_id in runtime.required_op_ids() if not runtime.op_tasks[op_id].done()
+        ]
+        if not pending:
+            return
+        self._speculation_task = self._track(
+            asyncio.create_task(self._maybe_speculate(runtime))
+        )
+
+    async def _maybe_speculate(self, runtime: SegmentRuntime) -> None:
+        target_sequence = runtime.segment.sequence + 1
+        generation = self._interruption_generation
+        started = time.monotonic()
+        self._speculation_attempts += 1
+        provider = getattr(self.deps.segment_generator, "provider", None)
+        usage = getattr(provider, "usage", None)
+        before_input = int(getattr(usage, "input_tokens", 0) or 0)
+        before_output = int(getattr(usage, "output_tokens", 0) or 0)
+        try:
+            context = await self._segment_context(
+                speculative_count=0, next_sequence=target_sequence
+            )
+            batch = await self.deps.segment_generator.generate(context)
+        except (TeachingError, asyncio.CancelledError) as exc:
+            self._speculation_latency_ms += (time.monotonic() - started) * 1000.0
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return
+        finally:
+            if usage is not None:
+                self._speculation_input_tokens += max(
+                    0, int(usage.input_tokens) - before_input
+                )
+                self._speculation_output_tokens += max(
+                    0, int(usage.output_tokens) - before_output
+                )
+        self._speculation_latency_ms += (time.monotonic() - started) * 1000.0
+        candidate = batch.segment.model_copy(update={"speculative": True})
+        current_hash = (
+            await self._segment_context(speculative_count=0, next_sequence=target_sequence)
+        ).context_hash()
+        stale = (
+            self._closed
+            or generation != self._interruption_generation
+            or self.phase is not Phase.SPEAKING
+            or candidate.context_hash != current_hash
+            or bool(self._queue)
+            or self.cursor.segment_sequence >= target_sequence
+        )
+        if stale:
+            self._speculation_discards += 1
+            logger.info(
+                "segment.speculation_discarded lesson=%s seq=%s",
+                self.lesson_id,
+                target_sequence,
+            )
+            return
+        self._queue.append(candidate)
+        self._speculation_generated += 1
+        logger.info(
+            "segment.speculation_ready lesson=%s seq=%s latency_ms=%.0f",
+            self.lesson_id,
+            target_sequence,
+            (time.monotonic() - started) * 1000.0,
+        )
 
     # -- acknowledgements -------------------------------------------------
     def _register_ack(self, operation_id: str) -> asyncio.Future[BoardAcknowledgement]:
@@ -835,6 +1037,9 @@ class SessionOrchestrator:
         # Speculative and queued work is stale now; completed board objects
         # and already-running DRAW tasks are deliberately preserved.
         self._queue.clear()
+        if self._speculation_task is not None and not self._speculation_task.done():
+            self._speculation_task.cancel()
+            self._speculation_invalidations += 1
 
         resolved_question = (question or "").strip()
         if audio and self.deps.transcriber is not None:
@@ -1044,11 +1249,30 @@ class SessionOrchestrator:
             "last_event_sequence": self.last_event_sequence,
         }
 
-    def generation_metrics(self) -> dict[str, int]:
+    def generation_metrics(self) -> dict[str, int | float]:
         """Cost instrumentation: generation + speculation efficiency."""
-        metrics = self.deps.segment_generator.metrics.to_dict()
-        metrics["speculative_used"] = self._speculation_used
-        metrics["speculative_discarded"] = self._speculation_discarded
+        metrics: dict[str, int | float] = dict(
+            self.deps.segment_generator.metrics.to_dict()
+        )
+        metrics.update(
+            {
+                "speculation_attempts": self._speculation_attempts,
+                "speculation_generated": self._speculation_generated,
+                "speculation_hits": self._speculation_hits,
+                "speculation_invalidations": self._speculation_invalidations,
+                "speculation_discards": self._speculation_discards,
+                "speculation_latency_ms": round(self._speculation_latency_ms, 1),
+                "generation_latency_ms": round(self._generation_latency_ms, 1),
+                "speculation_input_tokens": self._speculation_input_tokens,
+                "speculation_output_tokens": self._speculation_output_tokens,
+                "first_audio_latency_ms": round(self._first_audio_latency_ms, 1),
+                "speech_latency_ms": round(self._speech_latency_ms, 1),
+                "draw_latency_ms": round(self._draw_latency_ms, 1),
+                # Backwards-compatible names used by earlier reports.
+                "speculative_used": self._speculation_hits,
+                "speculative_discarded": self._speculation_discards,
+            }
+        )
         return metrics
 
     @classmethod
@@ -1079,8 +1303,30 @@ class SessionOrchestrator:
         instance._completed_operation_ids = set(snapshot.get("completed_operations") or [])
         instance._pending_operation_ids = set(snapshot.get("pending_operations") or [])
         generation = snapshot.get("generation_metrics") or {}
-        instance._speculation_used = int(generation.get("speculative_used") or 0)
-        instance._speculation_discarded = int(generation.get("speculative_discarded") or 0)
+        instance._speculation_hits = int(generation.get("speculative_used") or 0)
+        instance._speculation_discards = int(generation.get("speculative_discarded") or 0)
+        instance._speculation_attempts = int(generation.get("speculation_attempts") or 0)
+        instance._speculation_generated = int(generation.get("speculation_generated") or 0)
+        instance._speculation_invalidations = int(
+            generation.get("speculation_invalidations") or 0
+        )
+        instance._speculation_latency_ms = float(
+            generation.get("speculation_latency_ms") or 0.0
+        )
+        instance._generation_latency_ms = float(
+            generation.get("generation_latency_ms") or 0.0
+        )
+        instance._speculation_input_tokens = int(
+            generation.get("speculation_input_tokens") or 0
+        )
+        instance._speculation_output_tokens = int(
+            generation.get("speculation_output_tokens") or 0
+        )
+        instance._first_audio_latency_ms = float(
+            generation.get("first_audio_latency_ms") or 0.0
+        )
+        instance._speech_latency_ms = float(generation.get("speech_latency_ms") or 0.0)
+        instance._draw_latency_ms = float(generation.get("draw_latency_ms") or 0.0)
         instance.last_event_sequence = int(snapshot.get("last_event_sequence") or 0)
         instance.deps.events.sequencer.observe(lesson_id, instance.last_event_sequence)
         raw_phase = str(snapshot.get("phase") or "PAUSED")

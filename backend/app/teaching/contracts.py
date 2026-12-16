@@ -135,6 +135,60 @@ class WriteStyle(TeachingModel):
     color_role: str | None = Field(default=None, max_length=32)
 
 
+class TableColumn(TeachingModel):
+    """One structured table column (backend/renderer decides final width)."""
+
+    key: str = Field(min_length=1, max_length=32, pattern=r"^[A-Za-z0-9_.:-]+$")
+    label: str | None = Field(default=None, max_length=60)
+    width_flex: float = Field(default=1.0, ge=0.25, le=4.0)
+    alignment: Literal["left", "center", "right"] = "left"
+
+
+class TableCell(TeachingModel):
+    """A cell holds plain text, LaTeX, or both (text as the accessible label)."""
+
+    text: str = Field(default="", max_length=500)
+    latex: str | None = Field(default=None, max_length=300)
+    header: bool = False
+    colspan: int = Field(default=1, ge=1, le=4)
+    alignment: Literal["left", "center", "right"] | None = None
+
+    @model_validator(mode="after")
+    def _has_content(self) -> "TableCell":
+        if not self.text.strip() and not (self.latex or "").strip():
+            raise ValueError("table cell must contain text or latex")
+        if self.latex and ("<" in self.latex or ">" in self.latex):
+            raise ValueError("table cell latex must not contain angle brackets")
+        return self
+
+
+class TableRow(TeachingModel):
+    cells: list[TableCell] = Field(min_length=1, max_length=8)
+
+
+class TableData(TeachingModel):
+    """Structured table content rendered natively by Flutter."""
+
+    columns: list[TableColumn] = Field(min_length=1, max_length=6)
+    rows: list[TableRow] = Field(min_length=1, max_length=30)
+    header: bool = True
+    caption: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _rows_fit_columns(self) -> "TableData":
+        keys = [column.key for column in self.columns]
+        if len(set(keys)) != len(keys):
+            raise ValueError("table column keys must be unique")
+        limit = len(self.columns)
+        for index, row in enumerate(self.rows):
+            spanned = sum(cell.colspan for cell in row.cells)
+            if spanned > limit:
+                raise ValueError(
+                    f"table row {index} spans {spanned} columns but the table has {limit}"
+                )
+        return self
+
+
 class Placement(TeachingModel):
     preferred_region: PreferredRegion = "auto"
     page_id: IdStr | None = None
@@ -157,8 +211,9 @@ class WriteOperation(TeachingModel):
     tool: Literal["write"] = "write"
     operation_id: IdStr
     content_type: ContentType
-    content: str = Field(min_length=1, max_length=MAX_WRITE_CONTENT_CHARS)
+    content: str = Field(default="", max_length=MAX_WRITE_CONTENT_CHARS)
     format: Literal["plain", "markdown", "latex", "table"] = "plain"
+    table: TableData | None = None
     style: WriteStyle = Field(default_factory=WriteStyle)
     placement: Placement = Field(default_factory=Placement)
     trigger: WriteTrigger = Field(default_factory=WriteTrigger)
@@ -166,6 +221,12 @@ class WriteOperation(TeachingModel):
 
     @model_validator(mode="after")
     def _validate_content(self) -> "WriteOperation":
+        if not self.content.strip() and self.table is None:
+            raise ValueError("write operation requires content or structured table data")
+        if self.content_type == "table" and self.table is None and not self.content.strip():
+            raise ValueError("table content type requires table data or text content")
+        if self.table is not None and self.content_type != "table":
+            raise ValueError("structured table data requires content_type='table'")
         if self.format == "latex":
             if len(self.content) > MAX_LATEX_CHARS:
                 raise ValueError(f"latex content exceeds {MAX_LATEX_CHARS} characters")
@@ -174,8 +235,8 @@ class WriteOperation(TeachingModel):
         if self.content_type in {"equation", "chemical_equation", "formula", "derivation"}:
             if self.format not in {"latex", "plain"}:
                 raise ValueError("mathematical content must use latex or plain format")
-        if self.content_type == "table" and self.format != "table":
-            raise ValueError("table content must use the table format")
+        if self.content_type == "table" and self.table is None and self.format != "table":
+            raise ValueError("legacy table content must use the table format")
         return self
 
 
@@ -424,6 +485,10 @@ __all__ = [
     "SegmentBatch",
     "SessionPhase",
     "SpeechSpec",
+    "TableColumn",
+    "TableData",
+    "TableCell",
+    "TableRow",
     "VisualStyle",
     "WriteOperation",
     "WriteStyle",

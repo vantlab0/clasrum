@@ -159,7 +159,7 @@ class Settings(BaseSettings):
     drawing_max_correction_attempts: int = 1
     drawing_cache_size: int = 64
     # Speculative segment generation (current + up to N future segments).
-    teaching_speculative_segments: int = 2
+    teaching_speculative_segments: int = 0
     teaching_context_recent_segments: int = 4
 
     # --- Tutor speech (Grok TTS) ------------------------------------------
