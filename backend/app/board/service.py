@@ -937,7 +937,12 @@ class BoardService:
             )
         if not isinstance(payload, dict):
             raise BoardValidationError("invalid_arguments", "payload must be an object")
-        source = source if source in {s for s in (BoardEventSource.QWEN_TOOL, BoardEventSource.SYSTEM, BoardEventSource.STUDENT)} else BoardEventSource.SYSTEM
+        source = source if source in {
+            BoardEventSource.QWEN_TOOL,
+            BoardEventSource.SYSTEM,
+            BoardEventSource.STUDENT,
+            BoardEventSource.SEGMENT_AI,
+        } else BoardEventSource.SYSTEM
 
         event_id = event_id or self.new_event_id()
 

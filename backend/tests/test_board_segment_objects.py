@@ -1,0 +1,194 @@
+"""Unified board objects + structured WRITE service on the real board engine."""
+from __future__ import annotations
+
+import pytest
+from pydantic import ValidationError
+
+from app.board.objects import (
+    BoardManagementOperation,
+    BoardObject,
+    SvgIllustrationContent,
+)
+from app.board.service import BoardService
+from app.db.constants import BoardEventSource
+from app.db.session import session_scope
+from app.teaching.contracts import DrawOperation, DrawingResult, WriteOperation
+from app.teaching.errors import WriteValidationError
+from app.teaching.writing import BlackboardWriteService
+
+VALID_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+    '<rect x="10" y="10" width="200" height="100" fill="#2979FF"/>'
+    "</svg>"
+)
+
+
+def _write(**overrides) -> WriteOperation:
+    data = {
+        "tool": "write",
+        "operation_id": "op_write_1",
+        "content_type": "heading",
+        "content": "Newton's Second Law",
+    }
+    data.update(overrides)
+    return WriteOperation.model_validate(data)
+
+
+def _draw() -> DrawOperation:
+    return DrawOperation.model_validate(
+        {
+            "tool": "draw",
+            "operation_id": "op_draw_1",
+            "concept": "A box pushed horizontally",
+            "drawing_instruction": "A box with a force arrow.",
+            "labels": ["Applied force"],
+        }
+    )
+
+
+def _drawing_result() -> DrawingResult:
+    return DrawingResult(
+        drawing_id="op_draw_1",
+        svg_content=VALID_SVG,
+        view_box="0 0 800 500",
+        element_count=2,
+        content_hash="a" * 64,
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_service_places_and_persists_structured_content(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    async with session_scope() as db:
+        heading = await writer.execute(
+            db, lesson["id"], _write(), segment_id="seg_1"
+        )
+        equation = await writer.execute(
+            db,
+            lesson["id"],
+            _write(
+                operation_id="op_write_2",
+                content_type="equation",
+                content="F = ma",
+                format="latex",
+            ),
+            segment_id="seg_1",
+        )
+        document = await board.reconstruct_document(db, lesson["id"])
+
+    assert heading.type == "write_heading"
+    assert equation.type == "write_equation"
+    assert heading.payload["operation_id"] == "op_write_1"
+    assert heading.payload["segment_id"] == "seg_1"
+    assert heading.payload["page_id"] == "page_0"
+    assert len(document["elements"]) == 2
+    assert document["elements"][1]["payload"]["latex"] == "F = ma"
+
+
+@pytest.mark.asyncio
+async def test_svg_illustration_is_one_independent_board_object(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    async with session_scope() as db:
+        record = await writer.append_svg_illustration(
+            db,
+            lesson["id"],
+            _drawing_result(),
+            _draw(),
+            segment_id="seg_1",
+            region={"x": 0.5, "y": 0.5, "w": 0.4, "h": 0.3},
+        )
+        document = await board.reconstruct_document(db, lesson["id"])
+    assert record.type == "svg_illustration"
+    element = document["elements"][0]
+    assert element["payload"]["svg"].startswith("<svg")
+    assert element["payload"]["operation_id"] == "op_draw_1"
+    assert element["payload"]["region"] == {"x": 0.5, "y": 0.5, "w": 0.4, "h": 0.3}
+
+
+@pytest.mark.asyncio
+async def test_ai_management_erases_ai_objects_but_never_student_ink(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    async with session_scope() as db:
+        ai_record = await writer.execute(
+            db, lesson["id"], _write(), segment_id="seg_1"
+        )
+        student_record = await board.append_event(
+            db,
+            lesson["id"],
+            "write_text",
+            {"text": "student note", "style": "body", "position": {"x": 0.1, "y": 0.8}},
+            source=BoardEventSource.STUDENT,
+        )
+        erased = await writer.erase_ai_object(db, lesson["id"], ai_record.element_id)
+        assert erased.type == "erase_element"
+        with pytest.raises(WriteValidationError, match="student"):
+            await writer.erase_ai_object(db, lesson["id"], student_record.element_id)
+
+
+def test_board_object_contract_rejects_type_content_mismatch():
+    with pytest.raises(ValidationError):
+        BoardObject.model_validate(
+            {
+                "id": "obj_1",
+                "page_id": "page_0",
+                "type": "equation",
+                "owner": "ai",
+                "source_event_id": "evt_1",
+                "bounds": {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.2},
+                "content": SvgIllustrationContent(
+                    svg_content=VALID_SVG, content_hash="a" * 64
+                ).model_dump(),
+            }
+        )
+
+
+def test_board_object_contract_rejects_ai_annotation():
+    with pytest.raises(ValidationError):
+        BoardObject.model_validate(
+            {
+                "id": "obj_1",
+                "page_id": "page_0",
+                "type": "annotation",
+                "owner": "ai",
+                "source_event_id": "evt_1",
+                "bounds": {"x": 0.1, "y": 0.1, "w": 0.4, "h": 0.2},
+                "content": {
+                    "kind": "annotation",
+                    "points": [[0.1, 0.1], [0.2, 0.2]],
+                },
+            }
+        )
+
+
+def test_board_object_bounds_must_fit_board():
+    with pytest.raises(ValidationError):
+        BoardObject.model_validate(
+            {
+                "id": "obj_1",
+                "page_id": "page_0",
+                "type": "text",
+                "owner": "ai",
+                "source_event_id": "evt_1",
+                "bounds": {"x": 0.8, "y": 0.1, "w": 0.4, "h": 0.2},
+                "content": {"kind": "text", "text": "hello"},
+            }
+        )
+
+
+def test_management_erase_requires_scope():
+    with pytest.raises(ValidationError):
+        BoardManagementOperation.model_validate(
+            {"operation": "erase_object", "lesson_id": "lesson_1"}
+        )

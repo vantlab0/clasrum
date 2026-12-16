@@ -138,6 +138,46 @@ class Settings(BaseSettings):
     board_director_api_key: str = ""  # falls back to effective_notes_api_key / qwen_api_key
     board_director_timeout_seconds: float = 90.0
 
+    # --- Segment-based teaching engine ------------------------------------
+    # "qwen_realtime" keeps the existing realtime tutor; "segment" runs the
+    # Session Orchestrator (Qwen 3.7 Flash + Grok TTS + ASR) on the same
+    # authenticated lesson WebSocket. Default stays legacy until the segment
+    # engine is enabled per environment.
+    teaching_engine: str = "qwen_realtime"
+    # Qwen 3.7 Flash is the primary teaching intelligence: roadmap + segment
+    # generation, student-question answering and SVG illustration authoring.
+    teaching_model: str = "qwen3.7-flash"
+    teaching_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+    teaching_api_key: str = ""  # falls back to notes/qwen key
+    teaching_timeout_seconds: float = 90.0
+    teaching_max_retries: int = 2
+    teaching_max_concurrency: int = 4
+    # DRAW runs as an independent request; its own concurrency limit keeps one
+    # slow illustration from starving teaching requests.
+    drawing_max_concurrency: int = 2
+    drawing_timeout_seconds: float = 120.0
+    drawing_max_correction_attempts: int = 1
+    drawing_cache_size: int = 64
+    # Speculative segment generation (current + up to N future segments).
+    teaching_speculative_segments: int = 2
+    teaching_context_recent_segments: int = 4
+
+    # --- Tutor speech (Grok TTS) ------------------------------------------
+    speech_provider: str = "grok"
+    grok_tts_api_key: str = ""
+    grok_tts_base_url: str = "https://api.x.ai/v1"
+    grok_tts_model: str = "grok-tts"
+    grok_tts_voice: str = "ara"
+    grok_tts_timeout_seconds: float = 60.0
+    grok_tts_sample_rate: int = 24000
+
+    # --- Student speech recognition (ASR) ---------------------------------
+    asr_provider: str = "qwen"
+    asr_api_key: str = ""  # falls back to qwen key
+    asr_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+    asr_model: str = "qwen3-asr-flash"
+    asr_timeout_seconds: float = 60.0
+
     # --- YouTube Data API (video discovery) -------------------------------
     # Optional. Without a key the endpoint returns an honest empty result
     # instead of raising AttributeError.
@@ -167,6 +207,14 @@ class Settings(BaseSettings):
     @property
     def effective_board_director_api_key(self) -> str:
         return self.board_director_api_key or self.effective_notes_api_key
+
+    @property
+    def effective_teaching_api_key(self) -> str:
+        return self.teaching_api_key or self.effective_notes_api_key
+
+    @property
+    def effective_asr_api_key(self) -> str:
+        return self.asr_api_key or self.qwen_api_key
 
     @property
     def qwen_configured(self) -> bool:

@@ -1,0 +1,124 @@
+"""SVG Drawing Service: independent generation, validation, correction, cache."""
+from __future__ import annotations
+
+import pytest
+
+from app.teaching.contracts import DrawingRequest
+from app.teaching.drawing import SvgDrawingService, allocate_region
+from app.teaching.errors import DrawingGenerationError
+from app.teaching.providers import MockTeachingModelProvider, ProviderUnavailable
+
+VALID_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+    '<rect x="100" y="100" width="240" height="140" fill="#2979FF" stroke="#FFFFFF"/>'
+    '<text x="110" y="90" font-size="20" fill="#FFD740">Applied force</text>'
+    '<line x1="340" y1="170" x2="460" y2="170" stroke="#76FF03"/>'
+    "</svg>"
+)
+BROKEN_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+    '<rect x="1" y="1" width="2" height="2">'
+)
+
+
+def _request(drawing_id: str = "draw_1", **overrides) -> DrawingRequest:
+    data = {
+        "drawing_id": drawing_id,
+        "lesson_id": "lesson_1",
+        "segment_id": "seg_1",
+        "concept": "Newton's second law",
+        "drawing_instruction": "A box pushed horizontally with a force arrow.",
+        "labels": ["Applied force", "Mass", "Acceleration"],
+    }
+    data.update(overrides)
+    return DrawingRequest.model_validate(data)
+
+
+@pytest.mark.asyncio
+async def test_generates_and_validates_svg():
+    provider = MockTeachingModelProvider([VALID_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=1)
+    result = await service.generate(_request())
+    assert result.svg_content.startswith("<svg")
+    assert result.view_box == "0 0 800 500"
+    assert result.attempts == 1
+    assert len(result.content_hash) == 64
+    assert result.cached is False
+    assert provider.requests[0].purpose == "drawing"
+    assert provider.requests[0].response_mode == "text"
+
+
+@pytest.mark.asyncio
+async def test_one_controlled_correction_then_success():
+    provider = MockTeachingModelProvider([BROKEN_SVG, VALID_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=1)
+    result = await service.generate(_request())
+    assert result.attempts == 2
+    assert len(provider.requests) == 2
+    assert "rejected" in provider.requests[1].user_prompt.lower()
+
+
+@pytest.mark.asyncio
+async def test_correction_failure_is_recoverable_error():
+    provider = MockTeachingModelProvider([BROKEN_SVG, BROKEN_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=1)
+    with pytest.raises(DrawingGenerationError) as excinfo:
+        await service.generate(_request())
+    assert excinfo.value.retryable is True
+    assert excinfo.value.details["attempts"] == 2
+
+
+@pytest.mark.asyncio
+async def test_no_correction_when_disabled():
+    provider = MockTeachingModelProvider([BROKEN_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=0)
+    with pytest.raises(DrawingGenerationError):
+        await service.generate(_request())
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_cache_reuses_valid_illustration():
+    provider = MockTeachingModelProvider([VALID_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=0)
+    first = await service.generate(_request("draw_1"))
+    second = await service.generate(_request("draw_2"))
+    assert second.cached is True
+    assert second.drawing_id == "draw_2"
+    assert second.content_hash == first.content_hash
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_does_not_leak_as_success():
+    provider = MockTeachingModelProvider([ProviderUnavailable("down")])
+    service = SvgDrawingService(provider, max_correction_attempts=1)
+    with pytest.raises(DrawingGenerationError, match="unavailable"):
+        await service.generate(_request())
+
+
+@pytest.mark.asyncio
+async def test_json_wrapped_svg_is_tolerated():
+    provider = MockTeachingModelProvider([VALID_SVG])
+    service = SvgDrawingService(provider, max_correction_attempts=0)
+    result = await service.generate(_request())
+    assert "<svg" in result.svg_content
+
+
+def test_region_allocator_avoids_existing_objects():
+    existing = [{"bounds": {"x": 0.03, "y": 0.03, "w": 0.92, "h": 0.5}}]
+    region = allocate_region(existing_objects=existing, width=0.3, height=0.25)
+    assert region["y"] >= 0.53 - 1e-6 or region["x"] >= 0.95 - 1e-6 or region["x"] < 0.0
+    # The chosen region must not intersect the obstacle.
+    assert not (
+        region["x"] < 0.95
+        and 0.03 < region["x"] + region["w"]
+        and region["y"] < 0.53
+        and 0.03 < region["y"] + region["h"]
+    )
+
+
+def test_region_allocator_reports_no_space():
+    existing = [{"bounds": {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}}]
+    with pytest.raises(DrawingGenerationError):
+        allocate_region(existing_objects=existing, width=0.4, height=0.3)

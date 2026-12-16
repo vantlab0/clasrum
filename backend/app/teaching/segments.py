@@ -1,0 +1,350 @@
+"""Progressive LessonSegment generation with strict normalization.
+
+The model proposes; the backend owns identity and ordering.  Every generated
+segment is normalized before validation:
+
+* ``lesson_id``, ``sequence``, segment/operation/anchor ids are assigned
+  server-side (model ids are treated as local references and remapped);
+* DRAW operations may never carry SVG or primitive drawing instructions;
+* anchors may only reference operations that exist in the same segment;
+* speculative segments are explicitly marked and tagged with the context hash
+  that produced them, so stale speculation can be discarded.
+
+Only the current segment is required; up to two speculative future segments are
+optional and always cancellable.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+from pydantic import ValidationError
+
+from app.teaching.contracts import (
+    MAX_OPERATIONS_PER_SEGMENT,
+    LessonCursor,
+    LessonRoadmap,
+    LessonSegment,
+    SegmentBatch,
+)
+from app.teaching.errors import ContractValidationError, ProviderError
+from app.teaching.prompts import (
+    ANSWER_SYSTEM_PROMPT,
+    SEGMENT_SYSTEM_PROMPT,
+    segment_user_prompt,
+)
+from app.teaching.providers import ModelRequest, TeachingModelProvider
+
+logger = logging.getLogger(__name__)
+
+MAX_SEGMENT_ATTEMPTS = 2
+
+
+@dataclass(frozen=True)
+class SegmentContext:
+    lesson_id: str
+    roadmap: LessonRoadmap
+    cursor: LessonCursor
+    next_sequence: int
+    recent_segments: list[dict[str, Any]] = field(default_factory=list)
+    board_summary: list[dict[str, Any]] = field(default_factory=list)
+    student_question: str | None = None
+    speculative_count: int = 0
+
+    def context_hash(self) -> str:
+        """Fingerprint of everything that makes speculation valid."""
+        material = {
+            "roadmap": self.roadmap.id,
+            "section": self.cursor.roadmap_section_index,
+            "sequence": self.next_sequence,
+            "question": (self.student_question or "").strip().lower(),
+            "goal": self.roadmap.sections[
+                min(self.cursor.roadmap_section_index, len(self.roadmap.sections) - 1)
+            ].title,
+        }
+        encoded = json.dumps(material, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:24]}"
+
+
+def _normalize_speech(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        return {"text": raw, "language": "en", "delivery_hints": {}}
+    if not isinstance(raw, dict):
+        raise ContractValidationError("segment.speech must be an object or string")
+    hints = raw.get("delivery_hints") or {}
+    if not isinstance(hints, dict):
+        hints = {}
+    clean_hints = {
+        str(key): value
+        for key, value in hints.items()
+        if isinstance(value, (str, int, float, bool))
+    }
+    return {
+        "text": str(raw.get("text") or "").strip(),
+        "language": str(raw.get("language") or "en")[:16],
+        "delivery_hints": clean_hints,
+    }
+
+
+def _normalize_operation(raw: Any, index: int) -> tuple[dict[str, Any], str | None, str]:
+    if not isinstance(raw, dict):
+        raise ContractValidationError(f"board operation {index} must be an object")
+    tool = str(raw.get("tool") or "").strip().lower()
+    if tool not in {"write", "draw"}:
+        raise ContractValidationError(
+            f"board operation {index} uses unsupported tool {tool!r}; only write and draw exist"
+        )
+    local_id = str(raw.get("operation_id") or raw.get("id") or f"op{index + 1}")
+    data = {key: value for key, value in raw.items() if key not in {"id"}}
+    data["tool"] = tool
+    data["operation_id"] = _new_id("op")
+    if tool == "draw":
+        for forbidden in ("svg", "svg_content", "svg_tags", "path", "points", "commands", "code"):
+            if forbidden in data:
+                raise ContractValidationError(
+                    f"DRAW operation {local_id!r} must not contain {forbidden!r}; "
+                    "the drawing service generates SVG from concept + instruction only"
+                )
+        data.setdefault("visual_style", "educational_freehand")
+        data.setdefault("complexity", "medium")
+        labels = data.get("labels")
+        data["labels"] = [str(label)[:80] for label in labels][:12] if isinstance(labels, list) else []
+        data.setdefault("preferred_region", "auto")
+    else:
+        data.setdefault("format", "plain")
+        data.setdefault("content_type", "explanation")
+        data.setdefault("style", {})
+        data.setdefault("placement", {})
+        data.setdefault("trigger", {"type": "immediate"})
+    return data, local_id, tool
+
+
+def normalize_segment(
+    raw: dict[str, Any],
+    *,
+    lesson_id: str,
+    sequence: int,
+    speculative: bool,
+    context_hash: str,
+) -> LessonSegment:
+    """Coerce one model segment into the trusted contract."""
+    if not isinstance(raw, dict):
+        raise ContractValidationError("segment must be a JSON object")
+    speech = _normalize_speech(raw.get("speech"))
+    if not speech["text"]:
+        raise ContractValidationError("segment.speech.text must not be empty")
+
+    operations_raw = raw.get("board_operations") or []
+    if not isinstance(operations_raw, list):
+        raise ContractValidationError("segment.board_operations must be a list")
+    if len(operations_raw) > MAX_OPERATIONS_PER_SEGMENT:
+        raise ContractValidationError(
+            f"segment has {len(operations_raw)} board operations; maximum is "
+            f"{MAX_OPERATIONS_PER_SEGMENT}"
+        )
+
+    operations: list[dict[str, Any]] = []
+    id_map: dict[str, str] = {}
+    seen_draws: set[str] = set()
+    for index, item in enumerate(operations_raw):
+        data, local_id, tool = _normalize_operation(item, index)
+        if tool == "draw":
+            concept_key = str(data.get("concept") or "").strip().lower()
+            if concept_key and concept_key in seen_draws:
+                # The same illustration twice in one segment is never useful.
+                continue
+            seen_draws.add(concept_key)
+        id_map[local_id] = data["operation_id"]
+        operations.append(data)
+
+    anchors_raw = raw.get("anchors") or []
+    anchors: list[dict[str, Any]] = []
+    anchor_id_map: dict[str, str] = {}
+    if isinstance(anchors_raw, list):
+        for index, item in enumerate(anchors_raw):
+            if not isinstance(item, dict):
+                continue
+            local_anchor_id = str(item.get("anchor_id") or item.get("id") or f"a{index + 1}")
+            operation_ids = [
+                id_map[str(op_id)]
+                for op_id in (item.get("operation_ids") or [])
+                if str(op_id) in id_map
+            ]
+            phrase = str(item.get("phrase") or "").strip()
+            if not phrase or not operation_ids:
+                continue
+            anchor_id = _new_id("anc")
+            anchor_id_map[local_anchor_id] = anchor_id
+            anchors.append(
+                {
+                    "anchor_id": anchor_id,
+                    "phrase": phrase[:160],
+                    "operation_ids": operation_ids,
+                    "mode": "sequence" if item.get("mode") == "sequence" else "phrase",
+                }
+            )
+
+    # Write triggers may reference anchors; unknown anchors degrade to immediate
+    # rather than losing the board content.
+    for operation in operations:
+        if operation["tool"] != "write":
+            continue
+        trigger = operation.get("trigger")
+        if isinstance(trigger, dict) and trigger.get("type") == "speech_anchor":
+            mapped = anchor_id_map.get(str(trigger.get("anchor_id") or ""))
+            if mapped:
+                operation["trigger"] = {"type": "speech_anchor", "anchor_id": mapped}
+            else:
+                operation["trigger"] = {"type": "immediate"}
+
+    candidate = {
+        "id": _new_id("seg"),
+        "lesson_id": lesson_id,
+        "sequence": sequence,
+        "teaching_goal": str(raw.get("teaching_goal") or "").strip()[:300]
+        or speech["text"][:120],
+        "speech": speech,
+        "board_operations": operations,
+        "anchors": anchors,
+        "completion_policy": str(
+            raw.get("completion_policy") or "speech_and_required_board_ops"
+        ),
+        "speculative": speculative,
+        "context_hash": context_hash,
+    }
+    try:
+        return LessonSegment.model_validate(candidate)
+    except ValidationError as exc:
+        first = exc.errors()[0] if exc.errors() else {}
+        location = ".".join(str(part) for part in first.get("loc", ()))
+        raise ContractValidationError(
+            f"invalid segment at {location or 'segment'}: {first.get('msg', 'validation failed')}"
+        ) from None
+
+
+class LessonSegmentGenerator:
+    """Generates the current segment plus bounded speculative follow-ups."""
+
+    def __init__(
+        self,
+        provider: TeachingModelProvider,
+        *,
+        speculative_segments: int = 2,
+        max_attempts: int = MAX_SEGMENT_ATTEMPTS,
+    ) -> None:
+        self.provider = provider
+        self.speculative_segments = max(0, min(2, int(speculative_segments)))
+        self.max_attempts = max(1, int(max_attempts))
+
+    async def generate(self, context: SegmentContext) -> SegmentBatch:
+        context_hash = context.context_hash()
+        system_prompt = ANSWER_SYSTEM_PROMPT if context.student_question else SEGMENT_SYSTEM_PROMPT
+        feedback = ""
+        last_error: str = "unknown error"
+        for attempt in range(1, self.max_attempts + 1):
+            try:
+                response = await self.provider.complete(
+                    ModelRequest(
+                        purpose="answer" if context.student_question else "teaching",
+                        system_prompt=system_prompt,
+                        user_prompt=segment_user_prompt(
+                            lesson_id=context.lesson_id,
+                            roadmap=context.roadmap,
+                            cursor=context.cursor,
+                            recent_segments=context.recent_segments,
+                            board_summary=context.board_summary,
+                            student_question=context.student_question,
+                            next_sequence=context.next_sequence,
+                            speculative_count=min(
+                                self.speculative_segments, context.speculative_count
+                            ),
+                        )
+                        + feedback,
+                        schema_name="lesson_segment_batch",
+                        temperature=0.5 if context.student_question else 0.4,
+                        max_tokens=4096,
+                    )
+                )
+                batch = self._normalize_batch(response.content, context, context_hash)
+                logger.info(
+                    "segment.ready lesson=%s seq=%s ops=%s speculative=%s attempt=%s",
+                    context.lesson_id,
+                    batch.segment.sequence,
+                    len(batch.segment.board_operations),
+                    len(batch.speculative_segments),
+                    attempt,
+                )
+                return batch
+            except (ContractValidationError, ProviderError) as exc:
+                last_error = exc.message
+                feedback = (
+                    "\n\nYour previous segment was rejected: "
+                    f"{last_error[:400]}. Return corrected JSON."
+                )
+                logger.info(
+                    "segment.invalid lesson=%s attempt=%s error=%s",
+                    context.lesson_id,
+                    attempt,
+                    last_error[:200],
+                )
+        raise ContractValidationError(
+            f"segment generation failed after {self.max_attempts} attempts: {last_error}"
+        )
+
+    def _normalize_batch(
+        self, raw: dict[str, Any], context: SegmentContext, context_hash: str
+    ) -> SegmentBatch:
+        segment_raw = raw.get("segment") if isinstance(raw.get("segment"), dict) else raw
+        segment = normalize_segment(
+            segment_raw,
+            lesson_id=context.lesson_id,
+            sequence=context.next_sequence,
+            speculative=False,
+            context_hash=context_hash,
+        )
+        speculative: list[LessonSegment] = []
+        raw_speculative = raw.get("speculative_segments") or []
+        if isinstance(raw_speculative, list):
+            for offset, item in enumerate(
+                raw_speculative[: min(self.speculative_segments, context.speculative_count)],
+                start=1,
+            ):
+                try:
+                    speculative.append(
+                        normalize_segment(
+                            item,
+                            lesson_id=context.lesson_id,
+                            sequence=context.next_sequence + offset,
+                            speculative=True,
+                            context_hash=context_hash,
+                        )
+                    )
+                except ContractValidationError as exc:
+                    # A bad speculative segment is never worth failing the
+                    # current one: drop it and keep teaching.
+                    logger.info(
+                        "segment.speculative_dropped lesson=%s error=%s",
+                        context.lesson_id,
+                        exc.message[:200],
+                    )
+        return SegmentBatch(segment=segment, speculative_segments=speculative)
+
+    @staticmethod
+    def is_speculation_valid(segment: LessonSegment, context_hash: str) -> bool:
+        return segment.speculative and segment.context_hash == context_hash
+
+
+__all__ = [
+    "LessonSegmentGenerator",
+    "MAX_SEGMENT_ATTEMPTS",
+    "SegmentContext",
+    "normalize_segment",
+]

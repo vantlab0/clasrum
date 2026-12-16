@@ -1,0 +1,361 @@
+"""Session Orchestrator: concurrency, interruption stack, ack and recovery."""
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from app.teaching.contracts import BoardAcknowledgement, BoardContext, LessonRoadmap
+from app.teaching.drawing import SvgDrawingService
+from app.teaching.events import EventFactory, InMemoryEventPublisher
+from app.teaching.orchestrator import (
+    LessonSetup,
+    OrchestratorConfig,
+    OrchestratorDeps,
+    SessionOrchestrator,
+)
+from app.teaching.planner import LessonPlanner
+from app.teaching.providers import (
+    MockTeachingModelProvider,
+    ModelRequest,
+    ModelResponse,
+    ModelUsage,
+)
+from app.teaching.segments import LessonSegmentGenerator
+from app.teaching.session_board import BoardRef
+from app.teaching.speech import (
+    MockSpeechProvider,
+    SpeechChunk,
+    SpeechCoordinator,
+)
+
+VALID_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+    '<rect x="100" y="100" width="200" height="120" fill="#2979FF"/>'
+    '<text x="110" y="90" font-size="20" fill="#FFD740">Force</text>'
+    "</svg>"
+)
+
+
+def _roadmap(sections: int = 1) -> LessonRoadmap:
+    return LessonRoadmap.model_validate(
+        {
+            "id": "roadmap_1",
+            "lesson_id": "lesson_1",
+            "topic": "Newton's laws",
+            "sections": [
+                {"id": f"s{index + 1}", "title": f"Section {index + 1}"}
+                for index in range(sections)
+            ],
+        }
+    )
+
+
+def _segment_raw(
+    *,
+    speech: str = "Imagine pushing a box across the floor.",
+    policy: str = "speech_and_required_board_ops",
+    operations: list[dict] | None = None,
+) -> dict:
+    return {
+        "teaching_goal": "Explain the concept",
+        "speech": {"text": speech, "language": "en"},
+        "board_operations": operations
+        if operations is not None
+        else [
+            {
+                "tool": "write",
+                "operation_id": "op1",
+                "content_type": "heading",
+                "content": "Newton's Second Law",
+            }
+        ],
+        "anchors": [],
+        "completion_policy": policy,
+    }
+
+
+DRAW_OP = {
+    "tool": "draw",
+    "operation_id": "op_draw",
+    "concept": "A box pushed horizontally",
+    "drawing_instruction": "Box with an applied-force arrow.",
+    "labels": ["Applied force"],
+}
+
+
+class FakeBoard:
+    def __init__(self) -> None:
+        self.writes: list[tuple[str, str]] = []
+        self.draws: list[tuple[str, str, dict | None]] = []
+        self._sequence = 0
+
+    async def board_context(self) -> BoardContext:
+        return BoardContext()
+
+    async def board_summary(self) -> list[dict]:
+        return []
+
+    def _next(self) -> BoardRef:
+        self._sequence += 1
+        return BoardRef(
+            event_id=f"evt_{self._sequence}",
+            element_id=f"el_{self._sequence}",
+            sequence=self._sequence,
+        )
+
+    async def write(self, operation, segment) -> BoardRef:
+        self.writes.append((operation.operation_id, segment.id))
+        return self._next()
+
+    async def draw(self, result, operation, segment, region=None) -> BoardRef:
+        self.draws.append((operation.operation_id, segment.id, region))
+        return self._next()
+
+
+class GatedDrawingProvider:
+    name = "gated"
+    model = "gated"
+
+    def __init__(self, gate: asyncio.Event) -> None:
+        self.gate = gate
+        self.requests: list[ModelRequest] = []
+
+    async def complete(self, request: ModelRequest) -> ModelResponse:
+        self.requests.append(request)
+        await self.gate.wait()
+        return ModelResponse(
+            content={},
+            raw_text=VALID_SVG,
+            provider=self.name,
+            model=self.model,
+            usage=ModelUsage(requests=1),
+        )
+
+
+class BlockingSpeechProvider:
+    """Blocks the first utterance's second chunk until released."""
+
+    name = "blocking"
+
+    def __init__(self, block_utterances: int = 1) -> None:
+        self.block_utterances = block_utterances
+        self.calls = 0
+        self.release = asyncio.Event()
+
+    async def synthesize(self, request):
+        self.calls += 1
+        for sequence in range(2):
+            if self.calls <= self.block_utterances and sequence == 1:
+                await self.release.wait()
+            yield SpeechChunk(
+                utterance_id=request.utterance_id,
+                segment_id=request.segment_id,
+                sequence=sequence,
+                audio=b"\x00\x00" * 100,
+                sample_rate=request.sample_rate,
+            )
+
+
+def _make(
+    *,
+    segment_items: list,
+    drawing_items: list | None = None,
+    speech=None,
+    config: OrchestratorConfig | None = None,
+    publisher: InMemoryEventPublisher | None = None,
+):
+    board = FakeBoard()
+    publisher = publisher or InMemoryEventPublisher()
+    generator = LessonSegmentGenerator(
+        MockTeachingModelProvider(segment_items), speculative_segments=0
+    )
+    drawing_provider = (
+        GatedDrawingProvider(drawing_items[0])  # type: ignore[index]
+        if drawing_items and isinstance(drawing_items[0], asyncio.Event)
+        else MockTeachingModelProvider(drawing_items or [])
+    )
+    deps = OrchestratorDeps(
+        planner=LessonPlanner(MockTeachingModelProvider()),
+        segment_generator=generator,
+        drawing=SvgDrawingService(drawing_provider, max_correction_attempts=0),
+        speech=SpeechCoordinator(speech or MockSpeechProvider(chunk_count=2)),
+        board=board,
+        publisher=publisher,
+        events=EventFactory(),
+        config=config
+        or OrchestratorConfig(
+            speculative_segments=0,
+            segments_per_section=1,
+            ack_timeout_seconds=0,
+        ),
+    )
+    return (
+        SessionOrchestrator("lesson_1", LessonSetup(topic="Newton's laws"), deps),
+        board,
+        publisher,
+    )
+
+
+async def _wait_for(predicate, timeout: float = 5.0) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition was not reached before timeout")
+
+
+@pytest.mark.asyncio
+async def test_drawing_never_blocks_speech():
+    gate = asyncio.Event()
+    orchestrator, board, publisher = _make(
+        segment_items=[{"segment": _segment_raw(operations=[DRAW_OP]), "speculative_segments": []}],
+        drawing_items=[gate],
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.completed")))
+    assert publisher.of_type("board.svg.ready") == []
+    gate.set()
+    await orchestrator.run_until_idle()
+    assert publisher.of_type("board.svg.ready")
+    assert board.draws
+    assert publisher.of_type("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_late_illustration_is_still_delivered_after_speech_advance():
+    gate = asyncio.Event()
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(
+                    operations=[DRAW_OP], policy="speech_only"
+                ),
+                "speculative_segments": [],
+            }
+        ],
+        drawing_items=[gate],
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("lesson.completed")))
+    assert publisher.of_type("board.svg.ready") == []
+    gate.set()
+    await orchestrator.run_until_idle()
+    types = [event["event_type"] for event in publisher.events]
+    assert "board.svg.ready" in types
+    assert types.index("board.svg.ready") > types.index("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_interrupt_stops_speech_preserves_board_and_resumes_lesson():
+    speech = BlockingSpeechProvider(block_utterances=1)
+    orchestrator, board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="A long explanation about forces."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Because force equals mass times acceleration."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Now let's continue with the next idea."), "speculative_segments": []},
+        ],
+        speech=speech,
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    await _wait_for(lambda: bool(board.writes))
+    frame = await orchestrator.interrupt(question="Why does mass matter?")
+    assert frame.depth == 1
+    assert publisher.of_type("speech.cancelled")
+    assert publisher.of_type("tutor.interrupted")
+    assert board.writes  # completed write is preserved
+    await _wait_for(lambda: bool(publisher.of_type("tutor.resumed")))
+    await orchestrator.run_until_idle(timeout=15.0)
+    assert orchestrator.interruption_stack == []
+    assert publisher.of_type("lesson.completed")
+    sequences = [event["sequence"] for event in publisher.events]
+    assert sequences == sorted(sequences)
+
+
+@pytest.mark.asyncio
+async def test_nested_interruption_preserves_outer_question_and_cursor():
+    speech = BlockingSpeechProvider(block_utterances=2)
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="First teaching point."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Answer one."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Answer two."), "speculative_segments": []},
+        ],
+        speech=speech,
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=5, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    first = await orchestrator.interrupt(question="Question one?")
+    await _wait_for(lambda: bool(publisher.of_type("tutor.answer.started")))
+    second = await orchestrator.interrupt(question="Question two?")
+    assert second.depth == 2
+    assert [frame.question for frame in orchestrator.interruption_stack] == [
+        "Question one?",
+        "Question two?",
+    ]
+    assert orchestrator.interruption_stack[0].cursor == first.cursor
+    await orchestrator.close()
+
+
+@pytest.mark.asyncio
+async def test_board_acknowledgement_resolves_operation():
+    orchestrator, _board, publisher = _make(
+        segment_items=[{"segment": _segment_raw(), "speculative_segments": []}],
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=5
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(orchestrator.awaiting_ack_operation_ids))
+    op_id = orchestrator.awaiting_ack_operation_ids[0]
+    ack = BoardAcknowledgement(
+        operation_id=op_id, event_id="evt_1", sequence=1, status="rendered"
+    )
+    assert orchestrator.handle_board_ack(ack) is True
+    assert orchestrator.handle_board_ack(ack) is False  # duplicate is harmless
+    await orchestrator.run_until_idle()
+    completed = publisher.of_type("board.operation.completed")
+    assert completed and completed[0]["payload"]["acknowledged"] is True
+
+
+@pytest.mark.asyncio
+async def test_snapshot_and_recovery_continue_from_cursor():
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(), "speculative_segments": []},
+            {"segment": _segment_raw(), "speculative_segments": []},
+        ],
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=5, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("lesson.segment.started")))
+    snapshot = orchestrator.snapshot()
+    await orchestrator.close()
+
+    # New deps for the recovered process: the cursor is restored, then the
+    # lesson continues and completes (one section, one segment per section).
+    recovered, _board2, publisher2 = _make(
+        segment_items=[{"segment": _segment_raw(), "speculative_segments": []}],
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    restored = SessionOrchestrator.from_snapshot(snapshot, LessonSetup(topic="Newton's laws"), recovered.deps)
+    assert restored.cursor.segment_sequence == snapshot["cursor"]["segment_sequence"]
+    assert restored.roadmap is not None and restored.roadmap.id == "roadmap_1"
+    await restored.recover()
+    await restored.run_until_idle()
+    assert publisher2.of_type("session.recovering")
+    assert publisher2.of_type("session.restored")
+    assert publisher2.of_type("lesson.completed")

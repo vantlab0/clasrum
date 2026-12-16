@@ -1,0 +1,370 @@
+"""Independent SVG Drawing Service (DRAW execution).
+
+Pipeline::
+
+    DrawingRequest -> Qwen 3.7 Flash (own request) -> validate/sanitize ->
+    one controlled correction attempt -> DrawingResult
+
+The service never touches speech, playback or the teaching request: a slow
+illustration can never block the tutor's voice, and a finished illustration is
+returned immediately even if its original speech anchor has already passed
+(callers publish ``board.svg.ready`` the moment this returns).
+
+Placement is deterministic and backend-owned: the model may *suggest* a
+region, but :func:`allocate_region` decides the final normalized bounds from
+the current board occupancy.
+"""
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Iterable
+
+from app.board.svg_sanitizer import SvgInfo, validate_svg
+from app.config import Settings, get_settings
+from app.teaching.contracts import (
+    DrawingRequest,
+    DrawingResult,
+)
+from app.teaching.errors import DrawingGenerationError, ProviderError
+from app.teaching.prompts import DRAW_SYSTEM_PROMPT, correction_prompt, draw_user_prompt
+from app.teaching.providers import ModelRequest, TeachingModelProvider
+
+logger = logging.getLogger(__name__)
+
+#: Board margins (normalized) and minimum illustration size.
+BOARD_MARGIN = 0.03
+MIN_REGION_W = 0.22
+MIN_REGION_H = 0.18
+DEFAULT_REGION_W = 0.46
+DEFAULT_REGION_H = 0.38
+REGION_GAP = 0.02
+
+
+def _overlaps(a: dict[str, float], b: dict[str, float]) -> bool:
+    return (
+        a["x"] < b["x"] + b["w"]
+        and b["x"] < a["x"] + a["w"]
+        and a["y"] < b["y"] + b["h"]
+        and b["y"] < a["y"] + a["h"]
+    )
+
+
+def _bounds_of(item: dict) -> dict[str, float] | None:
+    raw = item.get("bounds") if isinstance(item, dict) else None
+    if isinstance(raw, dict):
+        try:
+            return {
+                "x": float(raw.get("x", 0.0)),
+                "y": float(raw.get("y", 0.0)),
+                "w": float(raw.get("w", 0.0)),
+                "h": float(raw.get("h", 0.0)),
+            }
+        except (TypeError, ValueError):
+            return None
+    position = item.get("position") if isinstance(item, dict) else None
+    size = item.get("size") if isinstance(item, dict) else None
+    if isinstance(position, dict) and isinstance(size, dict):
+        try:
+            return {
+                "x": float(position.get("x", 0.0)),
+                "y": float(position.get("y", 0.0)),
+                "w": float(size.get("w", 0.0)),
+                "h": float(size.get("h", 0.0)),
+            }
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _candidate_slots(w: float, h: float) -> list[dict[str, float]]:
+    """Preferred-first deterministic slots on a 2400x1350 normalized board.
+
+    The first slot is the classic "diagram under the written line" area; the
+    remaining slots tile the board top-to-bottom, left-to-right so repeated
+    drawings never stack on top of each other.
+    """
+    left = BOARD_MARGIN
+    right = 1.0 - BOARD_MARGIN - w
+    top = BOARD_MARGIN
+    bottom = 1.0 - BOARD_MARGIN - h
+    slots: list[dict[str, float]] = [
+        # Lower-right teaching area (keeps upper-left for writing).
+        {"x": max(left, right - 0.04), "y": max(top, bottom - 0.10), "w": w, "h": h},
+        # Upper-right.
+        {"x": max(left, right - 0.04), "y": top, "w": w, "h": h},
+        # Lower-left (below writing).
+        {"x": left, "y": max(top, bottom - 0.10), "w": w, "h": h},
+        # Center.
+        {"x": max(left, (1.0 - w) / 2), "y": max(top, (1.0 - h) / 2), "w": w, "h": h},
+    ]
+    # Full deterministic tiling as a last resort.
+    step_x = max(0.05, w * 0.55)
+    step_y = max(0.05, h * 0.55)
+    y = top
+    while y <= bottom + 1e-6:
+        x = left
+        while x <= right + 1e-6:
+            slots.append({"x": round(x, 4), "y": round(y, 4), "w": w, "h": h})
+            x += step_x
+        y += step_y
+    return slots
+
+
+def allocate_region(
+    *,
+    existing_objects: Iterable[dict] = (),
+    available_region: dict[str, float] | None = None,
+    preferred: str = "auto",
+    width: float = DEFAULT_REGION_W,
+    height: float = DEFAULT_REGION_H,
+) -> dict[str, float]:
+    """Choose non-overlapping normalized bounds for one illustration.
+
+    ``available_region`` (if given) is the hard constraint; existing objects
+    are obstacles.  Raises :class:`DrawingGenerationError` when the board has
+    no room (the orchestrator then allocates a fresh page).
+    """
+    w = min(max(float(width), MIN_REGION_W), 1.0 - 2 * BOARD_MARGIN)
+    h = min(max(float(height), MIN_REGION_H), 1.0 - 2 * BOARD_MARGIN)
+    area = available_region or {}
+    try:
+        constraint = {
+            "x": float(area.get("x", BOARD_MARGIN)),
+            "y": float(area.get("y", BOARD_MARGIN)),
+            "w": float(area.get("w", 1.0 - 2 * BOARD_MARGIN)),
+            "h": float(area.get("h", 1.0 - 2 * BOARD_MARGIN)),
+        }
+    except (TypeError, ValueError):
+        constraint = {
+            "x": BOARD_MARGIN,
+            "y": BOARD_MARGIN,
+            "w": 1.0 - 2 * BOARD_MARGIN,
+            "h": 1.0 - 2 * BOARD_MARGIN,
+        }
+    w = min(w, constraint["w"])
+    h = min(h, constraint["h"])
+    obstacles = [bounds for item in existing_objects if (bounds := _bounds_of(item))]
+
+    slots = _candidate_slots(w, h)
+    if preferred in {"top", "bottom", "left", "right", "center"}:
+        def rank(slot: dict[str, float]) -> float:
+            cx, cy = slot["x"] + slot["w"] / 2, slot["y"] + slot["h"] / 2
+            if preferred == "top":
+                return cy
+            if preferred == "bottom":
+                return -cy
+            if preferred == "left":
+                return cx
+            if preferred == "right":
+                return -cx
+            return abs(cx - 0.5) + abs(cy - 0.5)
+
+        slots = sorted(slots, key=rank)
+
+    for slot in slots:
+        candidate = {
+            "x": round(min(max(slot["x"], constraint["x"]), constraint["x"] + constraint["w"] - w), 4),
+            "y": round(min(max(slot["y"], constraint["y"]), constraint["y"] + constraint["h"] - h), 4),
+            "w": round(w, 4),
+            "h": round(h, 4),
+        }
+        if candidate["x"] < 0 or candidate["y"] < 0:
+            continue
+        if candidate["x"] + candidate["w"] > 1.0 + 1e-6 or candidate["y"] + candidate["h"] > 1.0 + 1e-6:
+            continue
+        if all(not _overlaps(candidate, obstacle) for obstacle in obstacles):
+            return candidate
+    raise DrawingGenerationError(
+        "no free board region for the illustration",
+        details={"obstacles": len(obstacles)},
+    )
+
+
+def svg_content_hash(svg: str) -> str:
+    return hashlib.sha256(svg.encode("utf-8")).hexdigest()
+
+
+def region_size_for_complexity(complexity: str) -> tuple[float, float]:
+    """Backend-owned illustration footprint per complexity tier."""
+    return {
+        "simple": (0.36, 0.28),
+        "medium": (0.46, 0.36),
+        "detailed": (0.56, 0.44),
+    }.get(complexity, (0.46, 0.36))
+
+
+def _extract_svg_text(response_text: str, content: dict) -> str:
+    """Prefer raw model text; tolerate a JSON-wrapped ``{"svg": ...}`` reply."""
+    text = (response_text or "").strip()
+    lowered = text.lower()
+    if "<svg" in lowered and "</svg>" in lowered:
+        start = lowered.find("<svg")
+        end = lowered.rfind("</svg>") + len("</svg>")
+        return text[start:end]
+    for key in ("svg", "svg_content", "content", "illustration"):
+        value = content.get(key) if isinstance(content, dict) else None
+        if isinstance(value, str) and "<svg" in value.lower():
+            return value
+    return text
+
+
+@dataclass
+class _CacheEntry:
+    result: DrawingResult
+
+
+class SvgDrawingService:
+    """Generates validated SVG illustrations with Qwen 3.7 Flash."""
+
+    def __init__(
+        self,
+        provider: TeachingModelProvider,
+        *,
+        settings: Settings | None = None,
+        max_correction_attempts: int | None = None,
+        cache_size: int | None = None,
+    ) -> None:
+        self.provider = provider
+        self.settings = settings or get_settings()
+        self.max_correction_attempts = max(
+            0,
+            int(
+                self.settings.drawing_max_correction_attempts
+                if max_correction_attempts is None
+                else max_correction_attempts
+            ),
+        )
+        self._cache_size = max(
+            1,
+            int(self.settings.drawing_cache_size if cache_size is None else cache_size),
+        )
+        self._cache: OrderedDict[str, DrawingResult] = OrderedDict()
+        self.generation_count = 0
+
+    # -- cache ------------------------------------------------------------
+    @staticmethod
+    def _cache_key(request: DrawingRequest) -> str:
+        parts = [
+            request.concept.strip().lower(),
+            request.drawing_instruction.strip().lower(),
+            request.visual_style,
+            request.complexity,
+            "|".join(label.strip().lower() for label in request.labels),
+        ]
+        return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+
+    def _cache_get(self, key: str) -> DrawingResult | None:
+        result = self._cache.get(key)
+        if result is not None:
+            self._cache.move_to_end(key)
+        return result
+
+    def _cache_put(self, key: str, result: DrawingResult) -> None:
+        self._cache[key] = result
+        self._cache.move_to_end(key)
+        while len(self._cache) > self._cache_size:
+            self._cache.popitem(last=False)
+
+    # -- generation -------------------------------------------------------
+    async def _request_svg(self, request: DrawingRequest, *, feedback: str | None = None) -> str:
+        user_prompt = draw_user_prompt(
+            concept=request.concept,
+            instruction=request.drawing_instruction,
+            labels=request.labels,
+            complexity=request.complexity,
+        )
+        if feedback:
+            user_prompt += "\n\n" + feedback
+        response = await self.provider.complete(
+            ModelRequest(
+                purpose="drawing",
+                system_prompt=DRAW_SYSTEM_PROMPT,
+                user_prompt=user_prompt,
+                schema_name="svg_illustration",
+                temperature=0.35,
+                max_tokens=4096,
+                timeout_seconds=self.settings.drawing_timeout_seconds,
+                response_mode="text",
+            )
+        )
+        return _extract_svg_text(response.raw_text, response.content)
+
+    async def generate(self, request: DrawingRequest) -> DrawingResult:
+        """Generate (or reuse) one validated illustration.
+
+        Never raises for a recoverable drawing failure without first trying
+        exactly one controlled correction; callers report the failure and keep
+        teaching.
+        """
+        if request.output_format != "svg":
+            raise DrawingGenerationError(f"unsupported output format {request.output_format!r}")
+        key = self._cache_key(request)
+        cached = self._cache_get(key)
+        if cached is not None:
+            return cached.model_copy(update={"drawing_id": request.drawing_id, "cached": True})
+
+        attempts = 0
+        last_error = "unknown validation error"
+        last_svg = ""
+        while attempts <= self.max_correction_attempts:
+            attempts += 1
+            try:
+                raw = await self._request_svg(
+                    request,
+                    feedback=correction_prompt(last_svg, last_error) if attempts > 1 else None,
+                )
+            except ProviderError as exc:
+                raise DrawingGenerationError(
+                    f"drawing model unavailable: {exc.message}", details=exc.details
+                ) from exc
+            last_svg = raw
+            try:
+                info: SvgInfo = validate_svg(raw)
+            except ValueError as exc:
+                last_error = str(exc)
+                logger.info(
+                    "drawing.svg.invalid drawing=%s attempt=%s error=%s",
+                    request.drawing_id,
+                    attempts,
+                    last_error,
+                )
+                continue
+            self.generation_count += 1
+            result = DrawingResult(
+                drawing_id=request.drawing_id,
+                svg_content=info.svg,
+                view_box=info.view_box,
+                element_count=info.element_count,
+                content_hash=svg_content_hash(info.svg),
+                attempts=attempts,
+            )
+            self._cache_put(key, result)
+            logger.info(
+                "drawing.svg.ready drawing=%s lesson=%s elements=%s attempts=%s bytes=%s",
+                request.drawing_id,
+                request.lesson_id,
+                info.element_count,
+                attempts,
+                len(info.svg.encode("utf-8")),
+            )
+            return result
+        raise DrawingGenerationError(
+            "the drawing model did not produce a valid SVG after correction",
+            details={"attempts": attempts, "last_error": last_error},
+        )
+
+
+__all__ = [
+    "BOARD_MARGIN",
+    "DEFAULT_REGION_H",
+    "DEFAULT_REGION_W",
+    "MIN_REGION_H",
+    "MIN_REGION_W",
+    "SvgDrawingService",
+    "allocate_region",
+    "region_size_for_complexity",
+    "svg_content_hash",
+]

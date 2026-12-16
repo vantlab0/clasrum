@@ -35,6 +35,8 @@ class BoardEventSource:
     QWEN_TOOL = "qwen_tool"
     SYSTEM = "system"
     STUDENT = "student"
+    #: Segment-based teaching engine (Qwen 3.7 Flash orchestrator).
+    SEGMENT_AI = "segment_ai"
 
 
 CHALK_COLORS: dict[str, str] = {
