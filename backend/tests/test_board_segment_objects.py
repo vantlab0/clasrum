@@ -137,6 +137,29 @@ async def test_ai_management_erases_ai_objects_but_never_student_ink(
             await writer.erase_ai_object(db, lesson["id"], student_record.element_id)
 
 
+@pytest.mark.asyncio
+async def test_duplicate_svg_request_does_not_duplicate_board_object(
+    client, seeded_student, make_lesson
+):
+    lesson = await make_lesson(seeded_student)
+    board = BoardService()
+    writer = BlackboardWriteService(board)
+    operation = _draw()
+    result = _drawing_result()
+    async with session_scope() as db:
+        first = await writer.append_svg_illustration(
+            db, lesson["id"], result, operation, segment_id="seg_1",
+            region={"x": 0.5, "y": 0.5, "w": 0.4, "h": 0.3},
+        )
+        second = await writer.append_svg_illustration(
+            db, lesson["id"], result, operation, segment_id="seg_1",
+            region={"x": 0.5, "y": 0.5, "w": 0.4, "h": 0.3},
+        )
+        document = await board.reconstruct_document(db, lesson["id"])
+    assert first.event_id == second.event_id
+    assert len(document["elements"]) == 1
+
+
 def test_board_object_contract_rejects_type_content_mismatch():
     with pytest.raises(ValidationError):
         BoardObject.model_validate(

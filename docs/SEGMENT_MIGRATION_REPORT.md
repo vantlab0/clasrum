@@ -85,7 +85,7 @@ migration is reversible with one environment variable and no schema rollback.
 
 | suite | result |
 |---|---|
-| New segment-teaching backend tests (89 tests across 11 files) | **89 passed** |
+| New segment-teaching backend tests (91 tests across 11 files) | **91 passed** |
 | Existing SVG/board tests (`test_svg_illustration`, `test_board_sync`, `test_drawing_protocol`) | 45 passed |
 | Full backend suite | **667 passed, 14 failed** |
 | Flutter: `realtime_client`, `svg_illustration`, `board_reveal_coordinator` | 55 passed |

@@ -20,6 +20,7 @@ from app.teaching.providers import (
     ModelRequest,
     ModelResponse,
     ModelUsage,
+    ProviderUnavailable,
 )
 from app.teaching.segments import LessonSegmentGenerator
 from app.teaching.session_board import BoardRef
@@ -161,6 +162,7 @@ def _make(
     *,
     segment_items: list,
     drawing_items: list | None = None,
+    drawing_provider=None,
     speech=None,
     config: OrchestratorConfig | None = None,
     publisher: InMemoryEventPublisher | None = None,
@@ -170,11 +172,12 @@ def _make(
     generator = LessonSegmentGenerator(
         MockTeachingModelProvider(segment_items), speculative_segments=0
     )
-    drawing_provider = (
-        GatedDrawingProvider(drawing_items[0])  # type: ignore[index]
-        if drawing_items and isinstance(drawing_items[0], asyncio.Event)
-        else MockTeachingModelProvider(drawing_items or [])
-    )
+    if drawing_provider is None:
+        drawing_provider = (
+            GatedDrawingProvider(drawing_items[0])  # type: ignore[index]
+            if drawing_items and isinstance(drawing_items[0], asyncio.Event)
+            else MockTeachingModelProvider(drawing_items or [])
+        )
     deps = OrchestratorDeps(
         planner=LessonPlanner(MockTeachingModelProvider()),
         segment_generator=generator,
@@ -246,6 +249,25 @@ async def test_late_illustration_is_still_delivered_after_speech_advance():
     types = [event["event_type"] for event in publisher.events]
     assert "board.svg.ready" in types
     assert types.index("board.svg.ready") > types.index("lesson.completed")
+
+
+@pytest.mark.asyncio
+async def test_drawing_failure_does_not_block_speech_or_lesson():
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(operations=[DRAW_OP]),
+                "speculative_segments": [],
+            }
+        ],
+        drawing_provider=MockTeachingModelProvider([ProviderUnavailable("drawing down")]),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await orchestrator.run_until_idle(timeout=15.0)
+    assert publisher.of_type("speech.completed")
+    failed = publisher.of_type("board.operation.failed")
+    assert failed and failed[0]["payload"]["retryable"] is True
+    assert publisher.of_type("lesson.completed")
 
 
 @pytest.mark.asyncio
