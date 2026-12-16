@@ -37,6 +37,10 @@ enum RealtimeMessageType {
   startupStatus,
   billingTick,
   billingExhausted,
+  /// One envelope of the segment-based teaching engine (lesson.segment.ready,
+  /// board.svg.ready, tutor.interrupted, ...). The full envelope is available
+  /// through [RealtimeMessage.teachingEventEnvelope].
+  teachingEvent,
   unknown,
 }
 
@@ -140,6 +144,46 @@ class RealtimeMessage {
     }
     final id = viewportTargetId;
     return id == null ? null : <String>[id];
+  }
+
+  /// Full teaching envelope (`{event_id, schema_version, event_type, ...}`)
+  /// for [RealtimeMessageType.teachingEvent] messages.
+  Map<String, dynamic>? get teachingEventEnvelope =>
+      payload['event'] is Map
+          ? Map<String, dynamic>.from(payload['event'] as Map)
+          : null;
+
+  String? get teachingEventType {
+    final envelope = teachingEventEnvelope;
+    return (envelope?['event_type'] ?? payload['event_type'] ?? payload['type'])
+        ?.toString();
+  }
+
+  String? get teachingEventId {
+    final envelope = teachingEventEnvelope;
+    return (envelope?['event_id'] ?? payload['event_id'])?.toString();
+  }
+
+  int? get teachingEventSequence {
+    final envelope = teachingEventEnvelope;
+    final raw = envelope?['sequence'] ?? payload['sequence'];
+    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  }
+
+  Map<String, dynamic> get teachingEventPayload {
+    final envelope = teachingEventEnvelope;
+    final raw = envelope?['payload'] ?? payload['payload'];
+    return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
+  }
+
+  String? get teachingOperationId {
+    final envelope = teachingEventEnvelope;
+    return (envelope?['operation_id'] ?? payload['operation_id'])?.toString();
+  }
+
+  String? get teachingSegmentId {
+    final envelope = teachingEventEnvelope;
+    return (envelope?['segment_id'] ?? payload['segment_id'])?.toString();
   }
 }
 
@@ -374,6 +418,53 @@ class RealtimeClient extends ChangeNotifier {
   /// through the normal replay path; no local document mutation here.
   Future<void> requestBoardClear({required int sequence}) async {
     await _send(boardClearPayload(sequence: sequence));
+  }
+
+  /// Confirm that a segment-engine board operation was rendered locally.
+  ///
+  /// The backend owns the operation id, board event id and sequence; the
+  /// client only reports the outcome (never allocates ids).
+  Future<void> ackBoardOperation({
+    required String operationId,
+    required String eventId,
+    required int sequence,
+    String status = 'rendered',
+    String? error,
+  }) async {
+    await _send(boardOperationAckPayload(
+      operationId: operationId,
+      eventId: eventId,
+      sequence: sequence,
+      status: status,
+      error: error,
+    ));
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic> boardOperationAckPayload({
+    required String operationId,
+    required String eventId,
+    required int sequence,
+    String status = 'rendered',
+    String? error,
+  }) =>
+      <String, dynamic>{
+        'type': 'board.operation.ack',
+        'operation_id': operationId,
+        'event_id': eventId,
+        'sequence': sequence < 0 ? 0 : sequence,
+        'status': status,
+        if (error != null) 'error': error,
+      };
+
+  /// Pause the segment engine (keeps cursor + board, stops the tutor).
+  Future<void> pauseTeaching({String reason = 'student'}) async {
+    await _send(<String, dynamic>{'type': 'teaching.pause', 'reason': reason});
+  }
+
+  /// Resume a paused segment-engine lesson from its persisted cursor.
+  Future<void> resumeTeaching() async {
+    await _send(<String, dynamic>{'type': 'teaching.resume'});
   }
 
   @visibleForTesting
@@ -834,6 +925,28 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.billingTick;
       case 'billing.exhausted':
         return RealtimeMessageType.billingExhausted;
+      case 'lesson.plan.ready':
+      case 'lesson.segment.ready':
+      case 'lesson.segment.started':
+      case 'lesson.paused':
+      case 'lesson.resumed':
+      case 'lesson.completed':
+      case 'speech.started':
+      case 'speech.audio.delta':
+      case 'speech.completed':
+      case 'speech.cancelled':
+      case 'board.operation.pending':
+      case 'board.write':
+      case 'board.svg.ready':
+      case 'board.operation.completed':
+      case 'board.operation.failed':
+      case 'student.transcript':
+      case 'tutor.interrupted':
+      case 'tutor.answer.started':
+      case 'tutor.resumed':
+      case 'session.recovering':
+      case 'session.restored':
+        return RealtimeMessageType.teachingEvent;
       case 'error':
       case 'session.error':
         return RealtimeMessageType.error;

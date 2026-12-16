@@ -902,6 +902,9 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.drawingLifecycle:
         _applyDrawingLifecycle(message.payload);
         break;
+      case RealtimeMessageType.teachingEvent:
+        _handleTeachingEvent(message);
+        break;
       case RealtimeMessageType.micUnlock:
         if (message.micRequiresAnswer) {
           unawaited(_unlockMicForQuestion(
@@ -982,6 +985,48 @@ class _LiveScreenState extends State<LiveScreen>
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
         break;
       default:
+        break;
+    }
+  }
+
+  /// Teaching envelopes from the segment engine. Board mutations still arrive
+  /// as ordinary `board.event` messages; these events only drive playback,
+  /// drawing indicators and interruption state.
+  void _handleTeachingEvent(RealtimeMessage message) {
+    final type = message.teachingEventType;
+    final payload = message.teachingEventPayload;
+    final operationId = message.teachingOperationId;
+    switch (type) {
+      case 'speech.cancelled':
+      case 'tutor.interrupted':
+        final utterance = payload['utterance_id']?.toString() ??
+            message.teachingSegmentId;
+        if (utterance != null && utterance.isNotEmpty) {
+          _boardSync.cancelResponse(utterance);
+          unawaited(_audioPlayback.interrupt(
+            interruptedResponseId: utterance,
+            keepNewer: false,
+          ));
+        }
+        break;
+      case 'board.operation.pending':
+        if (payload['tool'] == 'draw') {
+          _boardController.notifyDrawingRequested(
+            requestId: operationId,
+            region: BoardRect.tryParse(payload['region']),
+          );
+        }
+        break;
+      case 'board.operation.failed':
+        _boardController.notifyDrawingFailed(requestId: operationId);
+        break;
+      case 'board.operation.completed':
+        _boardController.notifyDrawingCancelled(requestId: operationId);
+        break;
+      default:
+        // lesson.segment.*, board.write/svg.ready, speech.*, tutor.resumed,
+        // session.recovering/restored: the board and audio streams already
+        // carry the visible effects; no extra UI mutation is needed.
         break;
     }
   }
@@ -1083,6 +1128,16 @@ class _LiveScreenState extends State<LiveScreen>
       _beginBoardPageShift(event);
     }
     _boardController.enqueue(event);
+    // Segment-engine operations are acknowledged only after the event has
+    // entered the ordered board queue (never before rendering can happen).
+    final operationId = event.payload['operation_id']?.toString();
+    if (operationId != null && operationId.isNotEmpty) {
+      unawaited(widget.client.ackBoardOperation(
+        operationId: operationId,
+        eventId: event.eventId,
+        sequence: event.sequence,
+      ));
+    }
     if (_isFullBoardClear(event)) _recycleViewportAfterClear();
     if (isTransition && mounted) setState(() {});
   }
