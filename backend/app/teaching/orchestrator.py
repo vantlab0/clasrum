@@ -529,8 +529,16 @@ class SessionOrchestrator:
             delivery_hints=dict(segment.speech.delivery_hints),
         )
         chunks = 0
+        audio_seconds = 0.0
         last_sample_rate = request.sample_rate
         speech_started = time.monotonic()
+        logger.info(
+            "speech.started lesson=%s segment=%s utterance=%s chars=%d",
+            self.lesson_id,
+            segment.id,
+            runtime.utterance_id,
+            len(segment.speech.text),
+        )
         try:
             await self._emit(
                 SPEECH_STARTED,
@@ -549,6 +557,7 @@ class SessionOrchestrator:
                     self._first_audio_latency_ms += (time.monotonic() - speech_started) * 1000.0
                 last_sample_rate = chunk.sample_rate
                 runtime.sample_rate = chunk.sample_rate
+                audio_seconds += len(chunk.audio) / 2 / max(1, chunk.sample_rate)
                 await self._emit(
                     SPEECH_AUDIO_DELTA,
                     segment_id=segment.id,
@@ -566,6 +575,7 @@ class SessionOrchestrator:
                         "utterance_id": runtime.utterance_id,
                         "chunks": chunks,
                         "sample_rate": last_sample_rate,
+                        "audio_seconds": round(audio_seconds, 3),
                     },
                 )
         except asyncio.CancelledError:
@@ -573,12 +583,32 @@ class SessionOrchestrator:
                 runtime.cancelled = True
             raise
         except SpeechCancelled as exc:
+            logger.info(
+                "speech.cancelled lesson=%s utterance=%s chunks=%d audio_s=%.2f",
+                self.lesson_id,
+                runtime.utterance_id,
+                chunks,
+                audio_seconds,
+            )
             await self._emit(
                 SPEECH_CANCELLED,
                 segment_id=segment.id,
-                payload={"utterance_id": runtime.utterance_id, "reason": "cancelled", "message": str(exc)},
+                payload={
+                    "utterance_id": runtime.utterance_id,
+                    "reason": "cancelled",
+                    "message": str(exc),
+                    "chunks": chunks,
+                    "audio_seconds": round(audio_seconds, 3),
+                },
             )
         except SpeechProviderError as exc:
+            logger.warning(
+                "speech.failed lesson=%s utterance=%s chunks=%d error=%s",
+                self.lesson_id,
+                runtime.utterance_id,
+                chunks,
+                exc.message[:300],
+            )
             await self._emit(
                 SPEECH_CANCELLED,
                 segment_id=segment.id,
@@ -587,9 +617,21 @@ class SessionOrchestrator:
                     "reason": "provider_error",
                     "message": exc.message,
                     "retryable": exc.retryable,
+                    "chunks": chunks,
+                    "audio_seconds": round(audio_seconds, 3),
                 },
             )
         finally:
+            logger.info(
+                "speech.finished lesson=%s utterance=%s chunks=%d audio_s=%.2f "
+                "cancelled=%s elapsed_ms=%.0f",
+                self.lesson_id,
+                runtime.utterance_id,
+                chunks,
+                audio_seconds,
+                runtime.cancelled,
+                (time.monotonic() - speech_started) * 1000.0,
+            )
             self._speech_latency_ms += (time.monotonic() - speech_started) * 1000.0
             runtime.speech_event.set()
 

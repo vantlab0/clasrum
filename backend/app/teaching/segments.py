@@ -292,6 +292,10 @@ def normalize_segment(
         "manual",
     }:
         completion_policy = "speech_and_required_board_ops"
+    if completion_policy == "manual":
+        # The teaching model may never park the lesson: manual completion is
+        # an explicit operator mode, not something a generated segment can pick.
+        completion_policy = "speech_and_required_board_ops"
     candidate = {
         "id": _new_id("seg"),
         "lesson_id": lesson_id,

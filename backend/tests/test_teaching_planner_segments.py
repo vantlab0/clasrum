@@ -132,6 +132,14 @@ def test_invalid_advisory_hints_are_coerced_not_fatal():
     assert segment.completion_policy == "speech_and_required_board_ops"
 
 
+def test_model_cannot_park_the_lesson_with_manual_completion():
+    raw = _raw_segment(completion_policy="manual")
+    segment = normalize_segment(
+        raw, lesson_id="lesson_1", sequence=1, speculative=False, context_hash="h"
+    )
+    assert segment.completion_policy == "speech_and_required_board_ops"
+
+
 def test_unknown_anchor_trigger_degrades_to_immediate():
     raw = _raw_segment()
     raw["anchors"] = []

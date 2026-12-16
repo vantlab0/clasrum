@@ -119,6 +119,9 @@ async def test_message_routing_to_orchestrator():
     )
     assert fake.acks and fake.acks[0].operation_id == "op_1"
 
+    await session._handle_message({"type": "audio.start", "reason": "listen"})
+    assert fake.cancelled == [], "passive listening must not stop the tutor"
+
     await session._handle_message({"type": "audio.start", "reason": "barge_in"})
     assert fake.cancelled == ["barge_in"]
     assert websocket.sent[-1]["type"] == "teacher.state"

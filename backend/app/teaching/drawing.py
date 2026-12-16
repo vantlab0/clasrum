@@ -148,6 +148,13 @@ def allocate_region(
     h = min(h, constraint["h"])
     obstacles = [bounds for item in existing_objects if (bounds := _bounds_of(item))]
 
+    if preferred in {"auto", "center"}:
+        below = region_below_text(
+            existing_objects, width=w, height=h, margin=BOARD_MARGIN
+        )
+        if below is not None:
+            return below
+
     slots = _candidate_slots(w, h)
     if preferred in {"top", "bottom", "left", "right", "center"}:
         def rank(slot: dict[str, float]) -> float:
@@ -188,12 +195,70 @@ def svg_content_hash(svg: str) -> str:
 
 
 def region_size_for_complexity(complexity: str) -> tuple[float, float]:
-    """Backend-owned illustration footprint per complexity tier."""
+    """Backend-owned illustration footprint per complexity tier.
+
+    Wider than the original boxes so the SVG fills the board width on a phone
+    instead of rendering as a small stamp.
+    """
     return {
-        "simple": (0.36, 0.28),
-        "medium": (0.46, 0.36),
-        "detailed": (0.56, 0.44),
-    }.get(complexity, (0.46, 0.36))
+        "simple": (0.50, 0.32),
+        "medium": (0.62, 0.40),
+        "detailed": (0.72, 0.46),
+    }.get(complexity, (0.62, 0.40))
+
+
+#: Board element types that participate in the vertical reading flow.
+TEXT_LIKE_BOARD_TYPES = frozenset(
+    {
+        "write_text",
+        "write_heading",
+        "write_definition",
+        "write_bullet_list",
+        "write_table",
+        "write_equation",
+        "update_text",
+        "update_equation",
+    }
+)
+
+
+def region_below_text(
+    existing_objects: Iterable[dict],
+    *,
+    width: float,
+    height: float,
+    margin: float = BOARD_MARGIN,
+    gap: float = 0.015,
+) -> dict[str, float] | None:
+    """Preferred illustration slot: directly under the latest written text.
+
+    Keeps the drawing visually attached to the explanation and lets it span
+    most of the board width. Returns ``None`` when the last text block is at the
+    bottom or the area is occupied.
+    """
+    latest: dict[str, float] | None = None
+    obstacles: list[dict[str, float]] = []
+    for item in existing_objects:
+        bounds = _bounds_of(item)
+        if bounds is None:
+            continue
+        obstacles.append(bounds)
+        kind = str(item.get("type") or "")
+        if kind in TEXT_LIKE_BOARD_TYPES:
+            if latest is None or (bounds["y"], bounds["x"]) >= (latest["y"], latest["x"]):
+                latest = bounds
+    if latest is None:
+        return None
+    w = min(max(float(width), MIN_REGION_W), 1.0 - 2 * margin)
+    h = min(max(float(height), MIN_REGION_H), 1.0 - 2 * margin)
+    x = min(max(latest["x"], margin), 1.0 - margin - w)
+    y = latest["y"] + latest["h"] + gap
+    candidate = {"x": round(x, 4), "y": round(y, 4), "w": round(w, 4), "h": round(h, 4)}
+    if candidate["y"] + h > 1.0 - margin:
+        return None
+    if any(_overlaps(candidate, obstacle) for obstacle in obstacles):
+        return None
+    return candidate
 
 
 def _extract_svg_text(response_text: str, content: dict) -> str:
@@ -365,6 +430,7 @@ __all__ = [
     "MIN_REGION_W",
     "SvgDrawingService",
     "allocate_region",
+    "region_below_text",
     "region_size_for_complexity",
     "svg_content_hash",
 ]

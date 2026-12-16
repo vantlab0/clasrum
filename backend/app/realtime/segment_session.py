@@ -48,6 +48,7 @@ from app.teaching.orchestrator import (
 from app.teaching.persistence import (
     load_teaching_session,
     record_provider_usage,
+    record_speech_utterance,
     save_teaching_session,
 )
 from app.teaching.planner import LessonPlanner
@@ -100,6 +101,7 @@ class SegmentLessonSession:
         self._providers: list[tuple[str, str, str, TeachingModelProvider]] = []
         self._speech: SpeechCoordinator | None = None
         self._transcriber: Any | None = None
+        self._utterances: dict[str, dict[str, Any]] = {}
         self._connected_at: float | None = None
 
     # -- transport --------------------------------------------------------
@@ -136,6 +138,39 @@ class SegmentLessonSession:
     async def publish_teaching_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         event_type = str(event.get("event_type") or "")
         await self._send({"type": event_type, "event": event})
+        # Track speech lifecycle for durability (written by the persistence loop).
+        payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
+        utterance_id = str(payload.get("utterance_id") or "") if payload else ""
+        if utterance_id:
+            item = self._utterances.setdefault(
+                utterance_id,
+                {
+                    "segment_id": str(event.get("segment_id") or ""),
+                    "provider": self._speech.provider.name if self._speech else "grok_tts",
+                    "voice": self.settings.grok_tts_voice,
+                    "text": "",
+                    "status": "pending",
+                    "chunk_count": 0,
+                    "audio_seconds": 0.0,
+                    "error": None,
+                },
+            )
+            if event_type == "speech.started":
+                item["status"] = "streaming"
+                item["text"] = str(payload.get("text") or "")[:4000]
+            elif event_type == "speech.completed":
+                item.update(
+                    status="completed",
+                    chunk_count=int(payload.get("chunks") or 0),
+                    audio_seconds=float(payload.get("audio_seconds") or 0.0),
+                )
+            elif event_type == "speech.cancelled":
+                item.update(
+                    status="cancelled",
+                    chunk_count=int(payload.get("chunks") or 0),
+                    audio_seconds=float(payload.get("audio_seconds") or 0.0),
+                    error=str(payload.get("message") or payload.get("reason") or "")[:300],
+                )
         # Mirror speech lifecycle onto the existing playback message types so
         # the current Flutter audio pipeline needs no new drain semantics.
         payload = event.get("payload") if isinstance(event.get("payload"), dict) else {}
@@ -383,7 +418,11 @@ class SegmentLessonSession:
                 return
             self._capturing = True
             self._audio.clear()
-            if data.get("reason") in {"barge_in", "listen"} and orchestrator is not None:
+            # Only an explicit barge-in (or local VAD-detected speech) may stop
+            # the tutor. Passive listening and the answer window keep the tutor
+            # speaking; otherwise the client's automatic mic open would cancel
+            # every first utterance.
+            if data.get("reason") == "barge_in" and orchestrator is not None:
                 utterance_id = await orchestrator.cancel_active_speech("barge_in")
                 if utterance_id:
                     await self._flush_playback(utterance_id)
@@ -571,6 +610,22 @@ class SegmentLessonSession:
                 speech.audio_seconds = 0.0
                 if hasattr(speech.provider, "failures"):
                     speech.provider.failures = 0  # type: ignore[attr-defined]
+            for utterance_id, item in list(self._utterances.items()):
+                await record_speech_utterance(
+                    db,
+                    lesson_id=self.lesson_id,
+                    segment_id=str(item["segment_id"]),
+                    utterance_id=utterance_id,
+                    text=str(item["text"]),
+                    provider=str(item["provider"]),
+                    voice=item["voice"],
+                    status=str(item["status"]),
+                    chunk_count=int(item["chunk_count"]),
+                    audio_seconds=float(item["audio_seconds"]),
+                    error=item["error"],
+                )
+                if item["status"] in {"completed", "cancelled"}:
+                    self._utterances.pop(utterance_id, None)
             transcriber = self._transcriber
             if transcriber is not None and hasattr(transcriber, "metrics"):
                 metrics = transcriber.metrics
