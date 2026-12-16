@@ -50,6 +50,46 @@ Board content also arrives as the pre-existing `board.event` messages. The SVG
 payload is delivered once through that reliable ordered channel; the teaching
 event only references it, avoiding WebSocket payload inflation.
 
+### Provider-timestamp reveal manifests
+
+When Grok TTS timings are available, the backend sends the existing `board.sync`
+message (same shape as the legacy manifest):
+
+```json
+{
+  "type": "board.sync",
+  "response_id": "utt_<segment_id>",
+  "total_words": 12,
+  "total_samples": 144000,
+  "alignment_source": "grok_tts_timestamps",
+  "events": [{
+    "event_id": "evt_...",
+    "sequence": 31,
+    "anchor_phrase": "force equals mass",
+    "anchor_type": "phrase",
+    "anchor_word_index": 4,
+    "reveal_sample": 24000,
+    "segment_start_sample": 24000,
+    "segment_end_sample": 58800,
+    "synchronization_mode": "provider_timestamps",
+    "confidence": "high"
+  }]
+}
+```
+
+`reveal_sample` is derived from the provider's per-character timestamps
+multiplied by the audio sample rate, never from a word-count guess. When no
+timings exist the backend sends no manifest and the client keeps its
+deterministic fallback. `speech.cancelled` / `tutor.interrupted` invalidate held
+events for that response.
+
+### Structured board events
+
+`write_table` (layer 2) carries structured columns/rows with text and LaTeX
+cells; `set_visibility` and `reorder_element` are targeted management events.
+The Flutter reducer applies all three and snapshot replay is identical to
+incremental replay (`docs/CONTRACTS.md` §3).
+
 ## Client → server additions
 
 | type | payload |

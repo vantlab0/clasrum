@@ -89,9 +89,9 @@ no schema rollback.
 
 | suite | result |
 |---|---|
-| New segment-teaching backend tests (110 tests across 12 files) | **110 passed** |
+| New segment-teaching backend tests (143 tests across 14 files) | **143 passed** |
 | Existing SVG/board tests (`test_svg_illustration`, `test_board_sync`, `test_drawing_protocol`) | 45 passed |
-| Full backend suite | **694 passed, 14 failed** |
+| Full backend suite | **727 passed, 14 failed** |
 | Flutter: `realtime_client`, `svg_illustration`, `board_reveal_coordinator` | 55 passed |
 | Flutter: `teaching_events_client_test` | 3 passed |
 | Flutter full suite | **376 passed, 2 failed** — `app_shell_sheet_navigation_test` and `home_menus_and_loader_test`, both untouched UI navigation tests outside the migrated code path |

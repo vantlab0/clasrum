@@ -117,7 +117,13 @@ and grows downward (headings/body) or derives from points (paths/graphs).
 | `write_heading` | `{ text, position, level?: 1\|2, color?, underline?: bool }` |
 | `write_definition` | `{ term, text, position, color?, term_style?: "chalk_blue" }` |
 | `write_bullet_list` | `{ items: string[], position, style?: "bullet"\|"numbered", color?, marker_color? }` |
-| `update_text` | `{ text?, style?, color?, position? }` — full replacement of the text |
+| `write_table` | `{ columns: [{key, label?, width_flex, alignment}], rows: [{cells: [{text, latex?, header, colspan, alignment?}]}], header, caption?, style: {font_size, alignment}, color, row_count, column_count, position, size, page_index, page_id }` |
+| `update_text` | `{ text?, style?, color?, position?, size? }` — full replacement of the text |
+
+`write_table` is structured native content: cells may hold plain text and/or
+LaTeX, and Flutter renders the grid (borders, header, padding, wrapping) with
+the blackboard palette. It is never generated as SVG. Legacy lessons that wrote
+a monospace table through `write_text` keep rendering exactly as before.
 
 `style` ∈ `body`, `heading`, `subheading`, `definition`, `label`, `caption`,
 `note`, `code` (monospace / code-block presentation for programming lessons).
@@ -177,6 +183,8 @@ draws nothing and records a non-fatal warning.
 | `highlight` | `{ target_ids: string[], style, color?, label? }` style ∈ `underline`, `circle`, `box`, `strike`, `arrow` |
 | `clear` | `{}` — wipes document, element_id null |
 | `move_element` | `{ position?, delta? }` |
+| `set_visibility` | `{ visible: bool }` — element_id required |
+| `reorder_element` | `{ z_index: int }` — element_id required; clamped -100..10000 |
 
 `highlight` computes its geometry from the target elements' current bounds in
 Flutter. Backend stores only the annotation record referencing `target_ids`; a

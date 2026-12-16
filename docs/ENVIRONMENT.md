@@ -23,7 +23,7 @@ are read by `backend/app/config.py::Settings`.
 | `DRAWING_TIMEOUT_SECONDS` | `120` | drawing request |
 | `DRAWING_MAX_CORRECTION_ATTEMPTS` | `1` | invalid SVG repairs |
 | `DRAWING_CACHE_SIZE` | `64` | identical illustration cache |
-| `TEACHING_SPECULATIVE_SEGMENTS` | `2` | future segments (0–2) |
+| `TEACHING_SPECULATIVE_SEGMENTS` | `0` | future segments (0–2); off by default — live measurement showed no cache hits |
 | `TEACHING_CONTEXT_RECENT_SEGMENTS` | `4` | compact context window |
 
 ## Tutor speech (Grok TTS)

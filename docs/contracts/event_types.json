@@ -6,6 +6,7 @@
     "write_heading",
     "write_definition",
     "write_bullet_list",
+    "write_table",
     "update_text",
     "write_equation",
     "update_equation",
@@ -27,6 +28,8 @@
     "highlight",
     "clear",
     "move_element",
+    "set_visibility",
+    "reorder_element",
     "viewport_focus"
   ],
   "board_tools": [

@@ -69,3 +69,47 @@ anchor ids/phrases to board events; without provider word timestamps the reveal
 falls back to deterministic sequential placement, explicitly labelled
 (`sequential_fallback`), never presented as exact alignment. `speech.cancelled`
 and `tutor.interrupted` flush playback and drop held reveals for the utterance.
+
+## Timestamp metadata flow (Grok TTS → board reveal)
+
+Grok TTS returns real per-character timings when requested:
+
+```
+POST /v1/tts  {..., "with_timestamps": true}
+  -> {audio, duration, audio_timestamps: {graph_chars, graph_times: [[start,end], ...]}}
+
+WS /v1/tts?...&with_timestamps=true
+  -> audio.delta {delta, audio_duration, audio_timestamps?}   (may arrive late)
+```
+
+`graph_chars` mirror the input text character-for-character (verified live), and
+`graph_times` may be objects `{start,end}` or lists `[start,end]` (the live API
+uses lists). The flow:
+
+1. `GrokTtsProvider` parses the timings into `SpeechChunk.graph_chars`,
+   `graph_times` and `audio_duration`.
+2. `SpeechCoordinator` merges them into a per-utterance `SpeechTimeline`.
+   Malformed lengths, negative/non-monotonic times and non-matching character
+   runs are discarded and counted (`malformed`) — never interpolated and
+   presented as provider timing.
+3. When a WRITE board event is committed, the orchestrator aligns the
+   segment's anchor phrase to a character span
+   (`text_alignment.find_phrase_span`: punctuation, contractions, unicode and
+   spoken math symbols; repeated anchors resolve monotonically) and looks up
+   the span's time.
+4. If both the board reference and the provider timing exist, the orchestrator
+   emits a standard `board.sync` manifest entry with
+   `synchronization_mode: "provider_timestamps"` and
+   `alignment_source: "grok_tts_timestamps"`; the Flutter reveal coordinator
+   releases the event at the corresponding played sample.
+5. If timings are missing/malformed/incomplete, no manifest is sent and the
+   client keeps its deterministic fallback. Nothing is delayed: audio chunks
+   are forwarded as they arrive.
+6. Interruption marks the runtime cancelled, clears the speculative queue and
+   cancels speech; `_maybe_emit_reveals` refuses to emit for a cancelled
+   runtime, so a late manifest can never reveal stale content after resumption.
+   The client also drops held events for the cancelled utterance.
+
+Timings are keyed by `utterance_id` (`utt_<segment_id>`) and the manifest's
+`response_id` is that same id, matching the `audio.delta` stream the client is
+playing.

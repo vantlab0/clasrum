@@ -3,6 +3,10 @@
 Date: 2026-12-16 · Branch: `main` · Engine: segment-based teaching
 (`TEACHING_ENGINE=segment`), legacy realtime engine retained as default.
 
+> Superseded for the remaining items by `docs/PHASE3_VALIDATION_REPORT.md`
+> (Grok timestamps, structured tables, visibility/reorder, speculation
+> measurement, device matrix). This report records the Phase 2 state.
+
 Reproduce the live run from `backend/` with:
 
 ```bash
