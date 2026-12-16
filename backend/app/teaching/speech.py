@@ -13,20 +13,24 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import logging
 import math
 import struct
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, AsyncIterator, Protocol, runtime_checkable
+from typing import Any, AsyncIterator, Callable, Protocol, runtime_checkable
+from urllib.parse import urlencode
 
 import httpx
+import websockets
 
 from app.config import Settings, get_settings
 from app.teaching.errors import (
     SpeechCancelled,
     SpeechProviderError,
     SpeechProviderNotConfigured,
+    SpeechStreamUnavailable,
 )
 
 logger = logging.getLogger(__name__)
@@ -83,10 +87,13 @@ def _pcm_silence(seconds: float, sample_rate: int) -> bytes:
 
 
 class GrokTtsProvider:
-    """Grok TTS through the OpenAI-compatible ``/audio/speech`` endpoint.
+    """Grok TTS through the documented xAI ``POST /v1/tts`` REST endpoint.
 
-    The API key never leaves the backend.  When it is absent the provider
-    raises :class:`SpeechProviderNotConfigured` instead of pretending to speak.
+    The API key never leaves the backend.  Output is requested as raw PCM16
+    (``codec=pcm``) at the configured sample rate; the response is either raw
+    ``audio/pcm`` bytes or a JSON envelope with base64 ``audio`` (both are
+    handled).  Provider-side WebSocket streaming exists at ``/v1/tts`` but the
+    REST call already yields audio progressively to our chunk consumer.
     """
 
     name = "grok_tts"
@@ -96,9 +103,11 @@ class GrokTtsProvider:
         settings: Settings | None = None,
         *,
         transport: httpx.AsyncBaseTransport | None = None,
+        ws_connect: Callable[..., Any] | None = None,
     ) -> None:
         self.settings = settings or get_settings()
         self._transport = transport
+        self._ws_connect = ws_connect
         self.usage_chars = 0
         self.requests = 0
         self.failures = 0
@@ -108,19 +117,38 @@ class GrokTtsProvider:
         return bool(self.settings.grok_tts_api_key.strip())
 
     def _endpoint(self) -> str:
-        return self.settings.grok_tts_base_url.rstrip("/") + "/audio/speech"
+        return self.settings.grok_tts_base_url.rstrip("/") + "/tts"
+
+    def _ws_url(self, request: SpeechSynthesisRequest) -> str:
+        base = self.settings.grok_tts_base_url.rstrip("/")
+        if base.startswith("https://"):
+            base = "wss://" + base[len("https://") :]
+        elif base.startswith("http://"):
+            base = "ws://" + base[len("http://") :]
+        query = urlencode(
+            {
+                "voice": request.voice or self.settings.grok_tts_voice,
+                "language": request.language or "en",
+                "codec": "pcm",
+                "sample_rate": int(self.settings.grok_tts_sample_rate),
+            }
+        )
+        return f"{base}/tts?{query}"
 
     def _payload(self, request: SpeechSynthesisRequest) -> dict[str, Any]:
         payload: dict[str, Any] = {
-            "model": self.settings.grok_tts_model,
-            "input": request.text,
-            "voice": request.voice or self.settings.grok_tts_voice,
-            "response_format": "pcm",
-            "sample_rate": int(self.settings.grok_tts_sample_rate),
+            "text": request.text,
+            "voice_id": request.voice or self.settings.grok_tts_voice,
+            "language": request.language or "en",
+            "output_format": {
+                "codec": "pcm",
+                "sample_rate": int(self.settings.grok_tts_sample_rate),
+            },
+            "text_normalization": True,
         }
         hints = request.delivery_hints or {}
         if isinstance(hints.get("speed"), (int, float)):
-            payload["speed"] = min(2.0, max(0.5, float(hints["speed"])))
+            payload["speed"] = min(1.5, max(0.7, float(hints["speed"])))
         return payload
 
     async def synthesize(self, request: SpeechSynthesisRequest) -> AsyncIterator[SpeechChunk]:
@@ -132,6 +160,93 @@ class GrokTtsProvider:
             return
         self.requests += 1
         self.usage_chars += len(request.text)
+        if self.settings.grok_tts_streaming:
+            produced = False
+            stream = self._stream_ws(request)
+            try:
+                async for chunk in stream:
+                    produced = True
+                    yield chunk
+                return
+            except SpeechStreamUnavailable as exc:
+                if produced:
+                    # Never replay already-delivered audio through REST.
+                    raise
+                logger.warning(
+                    "Grok TTS websocket unavailable; falling back to REST: %s", exc
+                )
+            finally:
+                await stream.aclose()
+        async for chunk in self._stream_rest(request):
+            yield chunk
+
+    async def _stream_ws(
+        self, request: SpeechSynthesisRequest
+    ) -> AsyncIterator[SpeechChunk]:
+        """Provider-side streaming over the documented TTS WebSocket."""
+        sample_rate = int(self.settings.grok_tts_sample_rate)
+        connector = self._ws_connect or websockets.connect
+        sequence = 0
+        try:
+            async with connector(
+                self._ws_url(request),
+                additional_headers={
+                    "Authorization": f"Bearer {self.settings.grok_tts_api_key}"
+                },
+                open_timeout=float(self.settings.grok_tts_timeout_seconds),
+            ) as ws:
+                await ws.send(json.dumps({"type": "text.delta", "delta": request.text}))
+                await ws.send(json.dumps({"type": "text.done"}))
+                while True:
+                    raw = await asyncio.wait_for(
+                        ws.recv(), timeout=float(self.settings.grok_tts_timeout_seconds)
+                    )
+                    if isinstance(raw, (bytes, bytearray)):
+                        audio = bytes(raw)
+                    else:
+                        try:
+                            data = json.loads(raw)
+                        except (TypeError, ValueError) as exc:
+                            raise SpeechProviderError(
+                                f"Grok TTS sent an invalid frame: {exc}"
+                            ) from None
+                        kind = data.get("type")
+                        if kind == "audio.done":
+                            return
+                        if kind == "error":
+                            self.failures += 1
+                            raise SpeechProviderError(
+                                "Grok TTS stream error: "
+                                + str(data.get("message") or data)[:300]
+                            )
+                        if kind != "audio.delta":
+                            continue
+                        try:
+                            audio = base64.b64decode(str(data.get("delta") or ""))
+                        except (TypeError, ValueError):
+                            continue
+                    if len(audio) % 2:
+                        audio = audio[:-1]
+                    if not audio:
+                        continue
+                    yield SpeechChunk(
+                        utterance_id=request.utterance_id,
+                        segment_id=request.segment_id,
+                        sequence=sequence,
+                        audio=audio,
+                        sample_rate=sample_rate,
+                    )
+                    sequence += 1
+        except asyncio.TimeoutError as exc:
+            self.failures += 1
+            raise SpeechStreamUnavailable("Grok TTS stream timed out") from exc
+        except (OSError, websockets.WebSocketException) as exc:
+            self.failures += 1
+            raise SpeechStreamUnavailable(f"Grok TTS stream failed: {exc}") from exc
+
+    async def _stream_rest(
+        self, request: SpeechSynthesisRequest
+    ) -> AsyncIterator[SpeechChunk]:
         sample_rate = int(self.settings.grok_tts_sample_rate)
         chunk_bytes = DEFAULT_CHUNK_BYTES
         sequence = 0
@@ -159,6 +274,30 @@ class GrokTtsProvider:
                             f"Grok TTS returned HTTP {response.status_code}: "
                             f"{body.decode('utf-8', 'replace')}"
                         )
+                    content_type = response.headers.get("content-type", "")
+                    if "json" in content_type.lower():
+                        # Documented envelope: {audio: base64, content_type,
+                        # duration, audio_timestamps?}. Timestamps are kept out
+                        # of the chunk stream for now.
+                        payload = await response.aread()
+                        try:
+                            data = json.loads(payload)
+                            audio = base64.b64decode(str(data.get("audio") or ""))
+                        except (ValueError, TypeError) as exc:
+                            self.failures += 1
+                            raise SpeechProviderError(
+                                f"Grok TTS returned an invalid JSON envelope: {exc}"
+                            ) from None
+                        for offset in range(0, len(audio), chunk_bytes):
+                            yield SpeechChunk(
+                                utterance_id=request.utterance_id,
+                                segment_id=request.segment_id,
+                                sequence=sequence,
+                                audio=audio[offset : offset + chunk_bytes],
+                                sample_rate=sample_rate,
+                            )
+                            sequence += 1
+                        return
                     async for raw in response.aiter_bytes():
                         if not raw:
                             continue
@@ -270,19 +409,30 @@ class SpeechCoordinator:
     async def stream(
         self, request: SpeechSynthesisRequest
     ) -> AsyncIterator[SpeechChunk]:
-        """Yield deduplicated, ordered chunks unless cancelled."""
-        async for chunk in self.provider.synthesize(request):
-            if chunk.utterance_id in self._cancelled:
-                raise SpeechCancelled(f"utterance {chunk.utterance_id} was cancelled")
-            async with self._lock:
-                previous = self._last_sequence.get(chunk.utterance_id, -1)
-                if chunk.sequence <= previous:
-                    # Duplicate provider chunk: never play it twice.
-                    continue
-                self._last_sequence[chunk.utterance_id] = chunk.sequence
-            self.chunks_sent += 1
-            self.audio_seconds += len(chunk.audio) / 2 / max(1, chunk.sample_rate)
-            yield chunk
+        """Yield deduplicated, ordered chunks unless cancelled.
+
+        The provider stream is explicitly closed in ``finally`` so a
+        cancelled utterance tears down its HTTP/WebSocket connection
+        immediately instead of waiting for garbage collection.
+        """
+        provider_stream = self.provider.synthesize(request)
+        try:
+            async for chunk in provider_stream:
+                if chunk.utterance_id in self._cancelled:
+                    raise SpeechCancelled(f"utterance {chunk.utterance_id} was cancelled")
+                async with self._lock:
+                    previous = self._last_sequence.get(chunk.utterance_id, -1)
+                    if chunk.sequence <= previous:
+                        # Duplicate provider chunk: never play it twice.
+                        continue
+                    self._last_sequence[chunk.utterance_id] = chunk.sequence
+                self.chunks_sent += 1
+                self.audio_seconds += len(chunk.audio) / 2 / max(1, chunk.sample_rate)
+                yield chunk
+        finally:
+            close = getattr(provider_stream, "aclose", None)
+            if close is not None:
+                await close()
         if request.utterance_id not in self._cancelled:
             self._completed.add(request.utterance_id)
 

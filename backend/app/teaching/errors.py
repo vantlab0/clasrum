@@ -88,6 +88,13 @@ class SpeechProviderNotConfigured(SpeechProviderError):
     retryable = False
 
 
+class SpeechStreamUnavailable(SpeechProviderError):
+    """Transport-level TTS failure before any audio; REST fallback is safe."""
+
+    code = "speech_stream_unavailable"
+    retryable = True
+
+
 class SpeechCancelled(SpeechProviderError):
     code = "speech_cancelled"
     retryable = False
@@ -125,6 +132,7 @@ __all__ = [
     "SpeechCancelled",
     "SpeechProviderError",
     "SpeechProviderNotConfigured",
+    "SpeechStreamUnavailable",
     "SvgValidationError",
     "TeachingError",
     "TranscriptionError",
