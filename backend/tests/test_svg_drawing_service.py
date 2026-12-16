@@ -105,15 +105,26 @@ async def test_json_wrapped_svg_is_tolerated():
     assert "<svg" in result.svg_content
 
 
-def test_region_prefers_slot_below_the_latest_text():
+def test_region_prefers_right_of_the_latest_text():
     existing = [
         {"type": "write_text", "bounds": {"x": 0.06, "y": 0.05, "w": 0.6, "h": 0.1}},
         {"type": "write_heading", "bounds": {"x": 0.06, "y": 0.17, "w": 0.5, "h": 0.08}},
     ]
     region = allocate_region(existing_objects=existing, width=0.62, height=0.4)
+    # Beside the latest text, using the remaining right-hand width.
+    assert region["x"] == pytest.approx(0.58)
+    assert region["y"] == pytest.approx(0.17)
+    assert region["w"] == pytest.approx(0.39)
+
+
+def test_region_stacks_below_when_the_right_side_is_taken():
+    existing = [
+        {"type": "write_text", "bounds": {"x": 0.06, "y": 0.05, "w": 0.6, "h": 0.1}},
+        {"type": "svg_illustration", "bounds": {"x": 0.06, "y": 0.16, "w": 0.88, "h": 0.3}},
+    ]
+    region = allocate_region(existing_objects=existing, width=0.62, height=0.4)
+    assert region["y"] == pytest.approx(0.475)
     assert region["x"] == pytest.approx(0.06)
-    assert region["y"] == pytest.approx(0.265)
-    assert region["w"] == pytest.approx(0.62)
 
 
 def test_region_falls_back_when_text_reaches_the_bottom():
@@ -132,7 +143,7 @@ def test_region_falls_back_when_text_reaches_the_bottom():
 def test_region_stacks_below_a_previous_illustration():
     existing = [
         {"type": "write_text", "bounds": {"x": 0.06, "y": 0.05, "w": 0.6, "h": 0.1}},
-        {"type": "svg_illustration", "bounds": {"x": 0.06, "y": 0.16, "w": 0.62, "h": 0.3}},
+        {"type": "svg_illustration", "bounds": {"x": 0.06, "y": 0.16, "w": 0.88, "h": 0.3}},
     ]
     region = allocate_region(existing_objects=existing, width=0.62, height=0.4)
     assert region["y"] == pytest.approx(0.475)

@@ -8,11 +8,13 @@ placement/persistence to :class:`BlackboardWriteService` and returns a small
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncContextManager, Callable, Protocol, runtime_checkable
+from typing import Any, AsyncContextManager, Callable, Iterator, Protocol, runtime_checkable
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.board.layout import current_exclusion_rect
 from app.board.service import BoardEventRecord, BoardService
 from app.teaching.contracts import (
     BoardContext,
@@ -122,11 +124,37 @@ class DatabaseBoardExecutor:
         self.board = board
         self.writer = writer
         self.session_factory = session_factory
+        #: Avatar exclusion (normalized x/y/w/h) reported by the client.
+        #: Applied around every layout pass so text never lands behind it.
+        self.exclusion_rect: tuple[float, float, float, float] | None = None
         # DRAW requests can run concurrently within one segment; placement and
         # commit must be serialized so two illustrations can never be assigned
         # the same free region (the hub is a per-process singleton, like the
         # existing board layout lock).
         self._placement_lock = asyncio.Lock()
+
+    def set_exclusion_rect(self, rect: dict[str, Any] | None) -> None:
+        if not isinstance(rect, dict):
+            return
+        try:
+            values = tuple(
+                max(0.0, min(1.0, float(rect.get(key, 0.0)))) for key in ("x", "y", "w", "h")
+            )
+        except (TypeError, ValueError):
+            return
+        if values[2] > 0 and values[3] > 0:
+            self.exclusion_rect = values  # type: ignore[assignment]
+
+    @contextmanager
+    def _exclusion(self) -> Iterator[None]:
+        if self.exclusion_rect is None:
+            yield
+            return
+        token = current_exclusion_rect.set(self.exclusion_rect)
+        try:
+            yield
+        finally:
+            current_exclusion_rect.reset(token)
 
     async def board_context(self) -> BoardContext:
         async with self.session_factory() as db:
@@ -178,10 +206,11 @@ class DatabaseBoardExecutor:
         sync: dict[str, Any] | None = None,
     ) -> BoardRef:
         async with self._placement_lock:
-            async with self.session_factory() as db:
-                record = await self.writer.execute(
-                    db, self._lesson_id, operation, segment_id=segment.id, sync=sync
-                )
+            with self._exclusion():
+                async with self.session_factory() as db:
+                    record = await self.writer.execute(
+                        db, self._lesson_id, operation, segment_id=segment.id, sync=sync
+                    )
         return BoardRef.from_record(record)
 
     async def draw(
@@ -193,40 +222,41 @@ class DatabaseBoardExecutor:
     ) -> BoardRef:
         width, height = _region_size(operation.complexity)
         async with self._placement_lock:
-            async with self.session_factory() as db:
-                document = await self._document(db)
-                elements = [
-                    element
-                    for element in document.get("elements", [])
-                    if element.get("removed_at_sequence") is None
-                ]
-                if region is None:
-                    try:
-                        region = allocate_region(
-                            existing_objects=elements,
-                            preferred=operation.preferred_region,
-                            width=width,
-                            height=height,
-                        )
-                    except DrawingGenerationError:
-                        # No room on the active page: a fresh page is allocated
-                        # and the illustration goes there (previous pages stay
-                        # intact).
-                        await self.writer.create_page(db, self._lesson_id)
-                        region = allocate_region(
-                            existing_objects=[],
-                            preferred=operation.preferred_region,
-                            width=width,
-                            height=height,
-                        )
-                record = await self.writer.append_svg_illustration(
-                    db,
-                    self._lesson_id,
-                    result,
-                    operation,
-                    segment_id=segment.id,
-                    region=region,
-                )
+            with self._exclusion():
+                async with self.session_factory() as db:
+                    document = await self._document(db)
+                    elements = [
+                        element
+                        for element in document.get("elements", [])
+                        if element.get("removed_at_sequence") is None
+                    ]
+                    if region is None:
+                        try:
+                            region = allocate_region(
+                                existing_objects=elements,
+                                preferred=operation.preferred_region,
+                                width=width,
+                                height=height,
+                            )
+                        except DrawingGenerationError:
+                            # No room on the active page: a fresh page is allocated
+                            # and the illustration goes there (previous pages stay
+                            # intact).
+                            await self.writer.create_page(db, self._lesson_id)
+                            region = allocate_region(
+                                existing_objects=[],
+                                preferred=operation.preferred_region,
+                                width=width,
+                                height=height,
+                            )
+                    record = await self.writer.append_svg_illustration(
+                        db,
+                        self._lesson_id,
+                        result,
+                        operation,
+                        segment_id=segment.id,
+                        region=region,
+                    )
         return BoardRef.from_record(record)
 
 

@@ -101,6 +101,7 @@ class SegmentLessonSession:
         self._providers: list[tuple[str, str, str, TeachingModelProvider]] = []
         self._speech: SpeechCoordinator | None = None
         self._transcriber: Any | None = None
+        self._board_executor: Any | None = None
         self._utterances: dict[str, dict[str, Any]] = {}
         self._connected_at: float | None = None
 
@@ -325,6 +326,7 @@ class SegmentLessonSession:
             session_factory=session_scope,
         )
         executor.bind_lesson(self.lesson_id)
+        self._board_executor = executor
         return OrchestratorDeps(
             planner=LessonPlanner(QwenFlashProvider(settings, purpose="planning")),
             segment_generator=LessonSegmentGenerator(
@@ -462,7 +464,11 @@ class SegmentLessonSession:
                 data.get("transition_id"),
                 data.get("sequence"),
             )
-        elif message_type in {"board.viewport_full", "board.layout_context", "mic.diag"}:
+        elif message_type == "board.layout_context":
+            rect = data.get("avatar_rect")
+            if self._board_executor is not None:
+                self._board_executor.set_exclusion_rect(rect if isinstance(rect, dict) else None)
+        elif message_type in {"board.viewport_full", "mic.diag"}:
             # Advisory telemetry only: never clears or mutates the board.
             return
         elif message_type == "teaching.pause":

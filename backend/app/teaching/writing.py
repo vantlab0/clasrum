@@ -17,9 +17,17 @@ import logging
 import re
 from typing import Any
 
+from dataclasses import replace
+
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.board.layout import BlackboardLayoutManager, LayoutNoSpaceError, board_layout_lock
+from app.board.layout import (
+    DEFAULT_CONFIG,
+    BlackboardLayoutManager,
+    LayoutConfig,
+    LayoutNoSpaceError,
+    board_layout_lock,
+)
 from app.board.svg_sanitizer import validate_svg
 from app.board.service import (
     EVENT_CLEAR,
@@ -68,6 +76,14 @@ _TEXT_STYLE_BY_TYPE: dict[str, str] = {
     "table": "code",
 }
 _BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
+
+#: Segment lessons reserve the left ~56% for writing so illustrations can sit
+#: beside the text on the right (the board is read left-to-right in landscape).
+SEGMENT_TEXT_MAX_WIDTH = 0.56
+
+
+def _segment_layout_config() -> LayoutConfig:
+    return replace(DEFAULT_CONFIG, max_content_width=SEGMENT_TEXT_MAX_WIDTH)
 
 
 def _font_scale(font_size: int) -> float:
@@ -224,7 +240,7 @@ class BlackboardWriteService:
         async with board_layout_lock(lesson_id):
             document = await self.board.reconstruct_document(db, lesson_id)
             active_page = await self._ensure_page(db, lesson_id, document)
-            manager = BlackboardLayoutManager(document)
+            manager = BlackboardLayoutManager(document, config=_segment_layout_config())
             try:
                 payload = (
                     manager.place_payload(payload, kind="table")
@@ -236,7 +252,8 @@ class BlackboardWriteService:
                 to_page = active_page + 1
                 try:
                     fresh = BlackboardLayoutManager(
-                        {"elements": [], "active_page": to_page}
+                        {"elements": [], "active_page": to_page},
+                        config=_segment_layout_config(),
                     )
                     if event_type == EVENT_WRITE_TABLE:
                         fresh.place_payload(dict(original), kind="table")
@@ -252,7 +269,7 @@ class BlackboardWriteService:
                 )
                 document = await self.board.reconstruct_document(db, lesson_id)
                 active_page = int(document.get("active_page") or to_page)
-                manager = BlackboardLayoutManager(document)
+                manager = BlackboardLayoutManager(document, config=_segment_layout_config())
                 payload = (
                     manager.place_payload(original, kind="table")
                     if event_type == EVENT_WRITE_TABLE

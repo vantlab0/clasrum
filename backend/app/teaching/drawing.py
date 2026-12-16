@@ -149,6 +149,11 @@ def allocate_region(
     obstacles = [bounds for item in existing_objects if (bounds := _bounds_of(item))]
 
     if preferred in {"auto", "center"}:
+        beside = region_beside_text(
+            existing_objects, width=w, height=h, margin=BOARD_MARGIN
+        )
+        if beside is not None:
+            return beside
         below = region_below_text(
             existing_objects, width=w, height=h, margin=BOARD_MARGIN
         )
@@ -229,6 +234,48 @@ ANCHOR_BOARD_TYPES = TEXT_LIKE_BOARD_TYPES | {
     "draw_plan",
     "draw_diagram",
 }
+
+
+def region_beside_text(
+    existing_objects: Iterable[dict],
+    *,
+    width: float,
+    height: float,
+    margin: float = BOARD_MARGIN,
+    gap: float = 0.02,
+) -> dict[str, float] | None:
+    """Two-column slot: illustration to the right of the latest text block.
+
+    Text keeps the left column; the drawing takes the remaining width on the
+    right at the same vertical position. Returns ``None`` when there is not
+    enough horizontal room or the area is occupied.
+    """
+    latest: dict[str, float] | None = None
+    latest_bottom = -1.0
+    obstacles: list[dict[str, float]] = []
+    for item in existing_objects:
+        bounds = _bounds_of(item)
+        if bounds is None:
+            continue
+        obstacles.append(bounds)
+        kind = str(item.get("type") or "")
+        bottom = bounds["y"] + bounds["h"]
+        if kind in TEXT_LIKE_BOARD_TYPES and bottom > latest_bottom:
+            latest = bounds
+            latest_bottom = bottom
+    if latest is None:
+        return None
+    x = latest["x"] + latest["w"] + gap
+    available = 1.0 - margin - x
+    if available < MIN_REGION_W:
+        return None
+    w = min(max(float(width), MIN_REGION_W), available)
+    h = min(max(float(height), MIN_REGION_H), 1.0 - 2 * margin)
+    y = min(max(latest["y"], margin), 1.0 - margin - h)
+    candidate = {"x": round(x, 4), "y": round(y, 4), "w": round(w, 4), "h": round(h, 4)}
+    if any(_overlaps(candidate, obstacle) for obstacle in obstacles):
+        return None
+    return candidate
 
 
 def region_below_text(
@@ -445,6 +492,7 @@ __all__ = [
     "SvgDrawingService",
     "allocate_region",
     "region_below_text",
+    "region_beside_text",
     "region_size_for_complexity",
     "svg_content_hash",
 ]

@@ -240,6 +240,25 @@ async def test_visibility_and_reorder_persist_through_snapshots(
     assert element["z_index"] == 7
 
 
+def test_layout_config_keeps_avatar_exclusion():
+    from app.board.layout import (
+        BlackboardLayoutManager,
+        LayoutConfig,
+        Rect,
+        current_exclusion_rect,
+    )
+
+    token = current_exclusion_rect.set((0.0, 0.6, 0.3, 0.4))
+    try:
+        manager = BlackboardLayoutManager(
+            {"elements": []}, config=LayoutConfig(max_content_width=0.56)
+        )
+    finally:
+        current_exclusion_rect.reset(token)
+    assert manager.config.max_content_width == pytest.approx(0.56)
+    assert manager.config.exclusion_rect == Rect(0.0, 0.6, 0.3, 0.4)
+
+
 def test_board_object_contract_rejects_type_content_mismatch():
     with pytest.raises(ValidationError):
         BoardObject.model_validate(
