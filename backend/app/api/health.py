@@ -38,3 +38,11 @@ async def healthz(db: DbSession):
         db=db_status,
         qwen_configured=settings.qwen_configured,
     )
+
+
+@router.get("/healthz/whisper")
+async def whisper_health() -> dict:
+    """Local transcription readiness: binary + model present (no model load)."""
+    from app.teaching.transcription import WhisperCppTranscriber
+
+    return WhisperCppTranscriber(get_settings()).health()

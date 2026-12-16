@@ -66,7 +66,7 @@ async def lessons_ws(
 
     Two engines share this one transport:
     * ``TEACHING_ENGINE=segment`` -> Session Orchestrator (Qwen 3.7 Flash,
-      Grok TTS, ASR) in :mod:`app.realtime.segment_session`;
+      Grok TTS, local Whisper transcription) in :mod:`app.realtime.segment_session`;
     * otherwise the legacy Qwen Realtime hub.
     """
     settings = __import__("app.config", fromlist=["get_settings"]).get_settings()

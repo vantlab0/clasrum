@@ -9,7 +9,7 @@ socket (``/api/v1/ws/lessons/{lesson_id}``), selected by
 * teaching envelopes are sent as ``{"type": <event_type>, "event": <envelope>}``;
 * tutor audio is PCM16 in the existing ``audio.delta`` message, so the Flutter
   playback pipeline is reused;
-* student turns are PCM16 binary frames, transcribed by the ASR provider.
+* student turns are PCM16 binary frames, transcribed locally by Whisper.cpp.
 
 The legacy Qwen realtime hub remains untouched behind the default flag.
 """
@@ -33,7 +33,7 @@ from app.db.session import session_scope
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.payments import live_billing
-from app.teaching.asr import build_asr_provider
+from app.teaching.transcription import build_transcriber
 from app.teaching.contracts import BoardAcknowledgement
 from app.teaching.drawing import SvgDrawingService
 from app.teaching.events import EventFactory, SCHEMA_VERSION
@@ -97,6 +97,7 @@ class SegmentLessonSession:
         self._start_task: asyncio.Task | None = None
         self._providers: list[tuple[str, str, str, TeachingModelProvider]] = []
         self._speech: SpeechCoordinator | None = None
+        self._transcriber: Any | None = None
 
     # -- transport --------------------------------------------------------
     async def _send(self, payload: dict[str, Any]) -> None:
@@ -273,6 +274,8 @@ class SegmentLessonSession:
         ]
         speech = SpeechCoordinator(build_speech_provider(settings))
         self._speech = speech
+        transcriber = build_transcriber(settings)
+        self._transcriber = transcriber
         executor = DatabaseBoardExecutor(
             board=self.board,
             writer=BlackboardWriteService(self.board),
@@ -290,7 +293,7 @@ class SegmentLessonSession:
             board=executor,
             publisher=self,
             events=EventFactory(),
-            asr=build_asr_provider(settings),
+            transcriber=transcriber,
             config=OrchestratorConfig(
                 speculative_segments=settings.teaching_speculative_segments,
             ),
@@ -559,6 +562,25 @@ class SegmentLessonSession:
                 speech.audio_seconds = 0.0
                 if hasattr(speech.provider, "failures"):
                     speech.provider.failures = 0  # type: ignore[attr-defined]
+            transcriber = self._transcriber
+            if transcriber is not None and hasattr(transcriber, "metrics"):
+                metrics = transcriber.metrics
+                if metrics.requests or metrics.failures:
+                    usage = metrics.to_usage()
+                    detail = metrics.to_detail()
+                    metrics.reset()
+                    # Local Whisper has no external API cost: only local
+                    # request/audio/failure/latency metrics are recorded.
+                    await record_provider_usage(
+                        db,
+                        provider="whisper_cpp",
+                        purpose="asr",
+                        usage=usage,
+                        student_id=self.student_id,
+                        lesson_id=self.lesson_id,
+                        model="local",
+                        detail=detail,
+                    )
             await db.commit()
 
     async def _shutdown(self) -> None:

@@ -10,7 +10,7 @@ Public surface
 ``drawing``       independent SVG Drawing Service
 ``writing``       structured WRITE service
 ``speech``        tutor speech provider abstraction (Grok TTS)
-``asr``           student speech recognition abstraction
+``asr``           student speech transcription (self-hosted Whisper.cpp)
 ``orchestrator``  Session Orchestrator (single source of lesson truth)
 ``session_board`` BoardExecutor bridge to the existing board engine
 """

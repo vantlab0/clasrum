@@ -122,7 +122,8 @@ class OrchestratorDeps:
     board: BoardExecutor
     publisher: TeachingEventPublisher
     events: EventFactory
-    asr: Any | None = None
+    #: Local student-speech transcriber (Whisper.cpp); never an external ASR API.
+    transcriber: Any | None = None
     config: OrchestratorConfig = field(default_factory=OrchestratorConfig)
     #: Optional sink for synthesized chunks (the WS bridge sends audio.delta).
     audio_sink: Callable[[SpeechChunk], Awaitable[None]] | None = None
@@ -791,7 +792,7 @@ class SessionOrchestrator:
         """Immediate barge-in stop: silence the tutor but keep the stack intact.
 
         Called as soon as the student starts speaking; the question itself is
-        submitted later (after ASR) through :meth:`interrupt`.
+        submitted later (after local transcription) through :meth:`interrupt`.
         """
         utterance_id = await self._cancel_active(reason)
         self._queue.clear()
@@ -830,12 +831,12 @@ class SessionOrchestrator:
         self._queue.clear()
 
         resolved_question = (question or "").strip()
-        if audio and self.deps.asr is not None:
-            from app.teaching.asr import AsrRequest
+        if audio and self.deps.transcriber is not None:
+            from app.teaching.transcription import TranscriptionRequest
 
             try:
-                transcript = await self.deps.asr.transcribe(
-                    AsrRequest(
+                transcript = await self.deps.transcriber.transcribe(
+                    TranscriptionRequest(
                         audio=audio,
                         sample_rate=sample_rate,
                         lesson_id=self.lesson_id,
@@ -853,7 +854,11 @@ class SessionOrchestrator:
                     },
                 )
             except TeachingError as exc:
-                logger.warning("student ASR failed lesson=%s error=%s", self.lesson_id, exc.message)
+                logger.warning(
+                    "student transcription failed lesson=%s error=%s",
+                    self.lesson_id,
+                    exc.message,
+                )
         if not resolved_question:
             resolved_question = "(student interrupted without a transcript)"
 

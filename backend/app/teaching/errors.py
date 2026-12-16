@@ -93,14 +93,18 @@ class SpeechCancelled(SpeechProviderError):
     retryable = False
 
 
-class AsrProviderError(TeachingError):
-    code = "asr_provider_error"
+class TranscriptionError(TeachingError):
+    code = "transcription_error"
     retryable = True
 
 
-class AsrProviderNotConfigured(AsrProviderError):
-    code = "asr_not_configured"
+class TranscriptionUnavailable(TranscriptionError):
+    code = "transcription_unavailable"
     retryable = False
+
+
+class TranscriptionTimeout(TranscriptionError):
+    code = "transcription_timeout"
 
 
 class SessionStateError(TeachingError):
@@ -109,8 +113,6 @@ class SessionStateError(TeachingError):
 
 
 __all__ = [
-    "AsrProviderError",
-    "AsrProviderNotConfigured",
     "ContractValidationError",
     "DrawingGenerationError",
     "ProviderBadOutput",
@@ -125,5 +127,8 @@ __all__ = [
     "SpeechProviderNotConfigured",
     "SvgValidationError",
     "TeachingError",
+    "TranscriptionError",
+    "TranscriptionTimeout",
+    "TranscriptionUnavailable",
     "WriteValidationError",
 ]

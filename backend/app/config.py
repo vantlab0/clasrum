@@ -140,7 +140,7 @@ class Settings(BaseSettings):
 
     # --- Segment-based teaching engine ------------------------------------
     # "qwen_realtime" keeps the existing realtime tutor; "segment" runs the
-    # Session Orchestrator (Qwen 3.7 Flash + Grok TTS + ASR) on the same
+    # Session Orchestrator (Qwen 3.7 Flash + Grok TTS + Whisper.cpp) on the same
     # authenticated lesson WebSocket. Default stays legacy until the segment
     # engine is enabled per environment.
     teaching_engine: str = "qwen_realtime"
@@ -171,12 +171,16 @@ class Settings(BaseSettings):
     grok_tts_timeout_seconds: float = 60.0
     grok_tts_sample_rate: int = 24000
 
-    # --- Student speech recognition (ASR) ---------------------------------
-    asr_provider: str = "qwen"
-    asr_api_key: str = ""  # falls back to qwen key
-    asr_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-    asr_model: str = "qwen3-asr-flash"
-    asr_timeout_seconds: float = 60.0
+    # --- Student speech transcription (self-hosted Whisper.cpp) ----------
+    # Student audio is transcribed locally by a whisper.cpp process; it is
+    # never sent to an external ASR provider. Requires the whisper.cpp
+    # binary and a ggml model on the backend host (see docs/ENVIRONMENT.md).
+    whisper_binary: str = "whisper-cli"
+    whisper_model_path: str = "models/ggml-base.en.bin"
+    whisper_language: str = "en"
+    whisper_threads: int = 4
+    whisper_timeout_seconds: float = 120.0
+    whisper_max_concurrency: int = 1
 
     # --- YouTube Data API (video discovery) -------------------------------
     # Optional. Without a key the endpoint returns an honest empty result
@@ -211,10 +215,6 @@ class Settings(BaseSettings):
     @property
     def effective_teaching_api_key(self) -> str:
         return self.teaching_api_key or self.effective_notes_api_key
-
-    @property
-    def effective_asr_api_key(self) -> str:
-        return self.asr_api_key or self.qwen_api_key
 
     @property
     def qwen_configured(self) -> bool:
