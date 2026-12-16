@@ -625,7 +625,7 @@ class BoardRevealCoordinator {
     if (state.playbackCompleted) return true;
     // Max-hold failsafe: once the owning response is manifesting/playing,
     // never let an estimate mismatch stall text for longer than this.
-    if ((state.manifestSeen || state.progressSeen) &&
+    if ((state.manifestSeen || state.progressSeen || state.audioDone) &&
         DateTime.now().difference(item.enqueuedAt) > maxHoldDuration) {
       return true;
     }

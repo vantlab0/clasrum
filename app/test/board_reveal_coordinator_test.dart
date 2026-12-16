@@ -502,6 +502,24 @@ void main() {
     expect(sequences(), [1], reason: 'failsafe releases instead of stalling for the whole response');
   });
 
+  test('25. audio.done without playback progress still releases after max-hold',
+      () async {
+    coordinator.dispose();
+    coordinator = BoardRevealCoordinator(
+      onRelease: released.add,
+      onSkipSequences: skipped.add,
+      maxHoldDuration: const Duration(milliseconds: 60),
+    );
+    coordinator.enqueue(
+        syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
+    coordinator.onAudioDone('r1');
+    expect(released, isEmpty, reason: 'buffering may still start playback');
+    await Future<void>.delayed(const Duration(milliseconds: 120));
+    coordinator.onAudioDone('r1');
+    expect(sequences(), [1],
+        reason: 'silent/failed playback must never wedge the board forever');
+  });
+
   test('21. final queued event flushes on native drain after audio.done', () {
     coordinator.enqueue(
         syncEvent(sequence: 1, eventId: 'e1', responseId: 'r1', anchor: 'photosynthesis'));
