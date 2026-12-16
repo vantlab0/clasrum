@@ -23,12 +23,15 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     # ------------------------------------------------- transcript entries
-    op.alter_column(
-        "lesson_transcript_entries",
-        "started_at",
-        existing_type=sa.DateTime(timezone=True),
-        nullable=True,
-    )
+    # SQLite cannot ALTER a column in place; batch mode recreates the table
+    # there and emits a normal ALTER on PostgreSQL. Explicit batch_alter_table
+    # is required: render_as_batch only influences autogenerate.
+    with op.batch_alter_table("lesson_transcript_entries") as batch_op:
+        batch_op.alter_column(
+            "started_at",
+            existing_type=sa.DateTime(timezone=True),
+            nullable=True,
+        )
 
     # -------------------------------------------------- flashcard sets
     op.create_table(
@@ -121,9 +124,9 @@ def downgrade() -> None:
     op.drop_index("ix_flashcard_set_lesson", table_name="lesson_flashcard_sets")
     op.drop_table("lesson_flashcard_sets")
 
-    op.alter_column(
-        "lesson_transcript_entries",
-        "started_at",
-        existing_type=sa.DateTime(timezone=True),
-        nullable=False,
-    )
+    with op.batch_alter_table("lesson_transcript_entries") as batch_op:
+        batch_op.alter_column(
+            "started_at",
+            existing_type=sa.DateTime(timezone=True),
+            nullable=False,
+        )
