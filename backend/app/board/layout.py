@@ -199,25 +199,25 @@ class TextStyleMetrics:
 
 
 TEXT_STYLE_SPECS: dict[str, TextStyleMetrics] = {
-    "h1": TextStyleMetrics(0.045, 0.022),
-    "h2": TextStyleMetrics(0.037, 0.020),
-    "h3": TextStyleMetrics(0.032, 0.018),
-    "h4": TextStyleMetrics(0.028, 0.015),
-    "h5": TextStyleMetrics(0.025, 0.012),
-    "h6": TextStyleMetrics(0.022, 0.010),
-    "heading": TextStyleMetrics(0.045, 0.022),
-    "subheading": TextStyleMetrics(0.037, 0.020),
-    "body": TextStyleMetrics(0.019, 0.010),
-    "small": TextStyleMetrics(0.015, 0.010),
-    "equation": TextStyleMetrics(0.022, 0.005),
-    "definition": TextStyleMetrics(0.019, 0.010),
-    "definitionTerm": TextStyleMetrics(0.022, 0.015),
-    "bullet": TextStyleMetrics(0.018, 0.010),
-    "numbered": TextStyleMetrics(0.018, 0.010),
-    "label": TextStyleMetrics(0.014, 0.010),
-    "caption": TextStyleMetrics(0.013, 0.010),
-    "note": TextStyleMetrics(0.016, 0.010),
-    "code": TextStyleMetrics(0.015, 0.0, line_height=1.35, glyph_width_factor=0.62),
+    "h1": TextStyleMetrics(0.0562, 0.022),
+    "h2": TextStyleMetrics(0.0462, 0.020),
+    "h3": TextStyleMetrics(0.04, 0.018),
+    "h4": TextStyleMetrics(0.035, 0.015),
+    "h5": TextStyleMetrics(0.0312, 0.012),
+    "h6": TextStyleMetrics(0.0275, 0.010),
+    "heading": TextStyleMetrics(0.0562, 0.022),
+    "subheading": TextStyleMetrics(0.0462, 0.020),
+    "body": TextStyleMetrics(0.0238, 0.010),
+    "small": TextStyleMetrics(0.0187, 0.010),
+    "equation": TextStyleMetrics(0.0275, 0.005),
+    "definition": TextStyleMetrics(0.0238, 0.010),
+    "definitionTerm": TextStyleMetrics(0.0275, 0.015),
+    "bullet": TextStyleMetrics(0.0225, 0.010),
+    "numbered": TextStyleMetrics(0.0225, 0.010),
+    "label": TextStyleMetrics(0.0175, 0.010),
+    "caption": TextStyleMetrics(0.0163, 0.010),
+    "note": TextStyleMetrics(0.02, 0.010),
+    "code": TextStyleMetrics(0.0187, 0.0, line_height=1.35, glyph_width_factor=0.62),
 }
 
 # Backwards-compatible aliases for older callers/tests.  The authoritative
@@ -821,12 +821,12 @@ class BlackboardLayoutManager:
 
     def __init__(self, document: Mapping[str, Any] | None = None, config: LayoutConfig | None = None):
         if config is None:
-            exclusion = current_exclusion_rect.get()
-            config = (
-                replace(DEFAULT_CONFIG, exclusion_rect=Rect(*exclusion))
-                if exclusion is not None
-                else DEFAULT_CONFIG
-            )
+            config = DEFAULT_CONFIG
+        # The avatar exclusion always applies, even when a caller supplies a
+        # custom layout config (e.g. the segment engine's two-column width).
+        exclusion = current_exclusion_rect.get()
+        if exclusion is not None:
+            config = replace(config, exclusion_rect=Rect(*exclusion))
         self.config = config
         self._lock = threading.RLock()
         self.refresh(document)
