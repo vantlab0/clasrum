@@ -164,6 +164,7 @@ def _make(
     drawing_items: list | None = None,
     drawing_provider=None,
     speech=None,
+    transcriber=None,
     config: OrchestratorConfig | None = None,
     publisher: InMemoryEventPublisher | None = None,
 ):
@@ -186,6 +187,7 @@ def _make(
         board=board,
         publisher=publisher,
         events=EventFactory(),
+        transcriber=transcriber,
         config=config
         or OrchestratorConfig(
             speculative_segments=0,
@@ -326,6 +328,48 @@ async def test_nested_interruption_preserves_outer_question_and_cursor():
     ]
     assert orchestrator.interruption_stack[0].cursor == first.cursor
     await orchestrator.close()
+
+
+@pytest.mark.asyncio
+async def test_audio_interruption_transcribes_locally_answers_and_resumes(tmp_path):
+    from app.config import Settings
+    from app.teaching.transcription import WhisperCppTranscriber
+
+    binary = tmp_path / "fake-whisper"
+    binary.write_text("#!/usr/bin/env python3\nprint('Why does mass matter?')\n")
+    binary.chmod(0o755)
+    model = tmp_path / "ggml-base.en.bin"
+    model.write_bytes(b"fake")
+    transcriber = WhisperCppTranscriber(
+        Settings(
+            database_url="sqlite+aiosqlite:///./unit.db",
+            whisper_binary=str(binary),
+            whisper_model_path=str(model),
+            whisper_timeout_seconds=5.0,
+        )
+    )
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {"segment": _segment_raw(speech="First teaching point."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Because inertia depends on mass."), "speculative_segments": []},
+            {"segment": _segment_raw(speech="Let's continue."), "speculative_segments": []},
+        ],
+        speech=BlockingSpeechProvider(block_utterances=1),
+        transcriber=transcriber,
+        config=OrchestratorConfig(
+            speculative_segments=0, segments_per_section=1, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await _wait_for(lambda: bool(publisher.of_type("speech.started")))
+    frame = await orchestrator.interrupt(audio=b"\x00\x00" * 1600, sample_rate=16000)
+    assert frame.question == "Why does mass matter?"
+    await _wait_for(lambda: bool(publisher.of_type("tutor.resumed")))
+    await orchestrator.run_until_idle(timeout=15.0)
+    transcript = publisher.of_type("student.transcript")
+    assert transcript and transcript[0]["payload"]["text"] == "Why does mass matter?"
+    assert publisher.of_type("tutor.answer.started")
+    assert publisher.of_type("lesson.completed")
 
 
 @pytest.mark.asyncio
