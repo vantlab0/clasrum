@@ -45,6 +45,24 @@ logger = logging.getLogger(__name__)
 MAX_SEGMENT_ATTEMPTS = 2
 
 
+@dataclass
+class GenerationMetrics:
+    """Per-session segment generation accounting (cost instrumentation)."""
+
+    requests: int = 0
+    segments_generated: int = 0
+    speculative_generated: int = 0
+    validation_failures: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "requests": self.requests,
+            "segments_generated": self.segments_generated,
+            "speculative_generated": self.speculative_generated,
+            "validation_failures": self.validation_failures,
+        }
+
+
 @dataclass(frozen=True)
 class SegmentContext:
     lesson_id: str
@@ -61,7 +79,6 @@ class SegmentContext:
         material = {
             "roadmap": self.roadmap.id,
             "section": self.cursor.roadmap_section_index,
-            "sequence": self.next_sequence,
             "question": (self.student_question or "").strip().lower(),
             "goal": self.roadmap.sections[
                 min(self.cursor.roadmap_section_index, len(self.roadmap.sections) - 1)
@@ -95,6 +112,68 @@ def _normalize_speech(raw: Any) -> dict[str, Any]:
     }
 
 
+_ALLOWED_REGIONS = frozenset({"auto", "top", "center", "left", "right", "bottom"})
+_CONTENT_TYPES = frozenset(
+    {
+        "heading", "subheading", "definition", "explanation", "bullet_list",
+        "numbered_steps", "equation", "chemical_equation", "formula",
+        "variables", "derivation", "example", "table", "note", "label",
+    }
+)
+_WRITE_FORMATS = frozenset({"plain", "markdown", "latex", "table"})
+_EMPHASIS = frozenset({"normal", "strong", "subtle"})
+_ALIGNMENTS = frozenset({"left", "center", "right"})
+
+
+def _normalize_region(value: Any) -> str:
+    region = str(value or "auto").strip().lower()
+    return region if region in _ALLOWED_REGIONS else "auto"
+
+
+def _normalize_write_fields(data: dict[str, Any]) -> None:
+    """Coerce advisory style/placement fields; content itself stays strict."""
+    content_type = str(data.get("content_type") or "explanation").strip().lower()
+    if content_type not in _CONTENT_TYPES:
+        content_type = "explanation"
+    data["content_type"] = content_type
+
+    fmt = str(data.get("format") or "plain").strip().lower()
+    if fmt not in _WRITE_FORMATS:
+        fmt = "plain"
+    if content_type == "table":
+        fmt = "table"
+    elif content_type in {"equation", "chemical_equation", "formula", "derivation"} and fmt not in {"latex", "plain"}:
+        fmt = "plain"
+    data["format"] = fmt
+
+    style = data.get("style") if isinstance(data.get("style"), dict) else {}
+    try:
+        font_size = int(style.get("font_size", 28))
+    except (TypeError, ValueError):
+        font_size = 28
+    emphasis = str(style.get("emphasis") or "normal").lower()
+    alignment = str(style.get("alignment") or "left").lower()
+    data["style"] = {
+        "font_size": min(96, max(12, font_size)),
+        "emphasis": emphasis if emphasis in _EMPHASIS else "normal",
+        "alignment": alignment if alignment in _ALIGNMENTS else "left",
+        "color_role": str(style["color_role"])[:32] if style.get("color_role") else None,
+    }
+
+    placement = data.get("placement") if isinstance(data.get("placement"), dict) else {}
+    data["placement"] = {
+        "preferred_region": _normalize_region(placement.get("preferred_region")),
+        "page_id": placement.get("page_id"),
+    }
+
+    trigger = data.get("trigger") if isinstance(data.get("trigger"), dict) else {}
+    trigger_type = str(trigger.get("type") or "immediate").lower()
+    data["trigger"] = {
+        "type": trigger_type if trigger_type in {"immediate", "speech_anchor"} else "immediate",
+        "anchor_id": trigger.get("anchor_id"),
+    }
+
+
 def _normalize_operation(raw: Any, index: int) -> tuple[dict[str, Any], str | None, str]:
     if not isinstance(raw, dict):
         raise ContractValidationError(f"board operation {index} must be an object")
@@ -114,17 +193,14 @@ def _normalize_operation(raw: Any, index: int) -> tuple[dict[str, Any], str | No
                     f"DRAW operation {local_id!r} must not contain {forbidden!r}; "
                     "the drawing service generates SVG from concept + instruction only"
                 )
-        data.setdefault("visual_style", "educational_freehand")
-        data.setdefault("complexity", "medium")
+        data["visual_style"] = "educational_freehand"
+        complexity = str(data.get("complexity") or "medium").lower()
+        data["complexity"] = complexity if complexity in {"simple", "medium", "detailed"} else "medium"
         labels = data.get("labels")
         data["labels"] = [str(label)[:80] for label in labels][:12] if isinstance(labels, list) else []
-        data.setdefault("preferred_region", "auto")
+        data["preferred_region"] = _normalize_region(data.get("preferred_region"))
     else:
-        data.setdefault("format", "plain")
-        data.setdefault("content_type", "explanation")
-        data.setdefault("style", {})
-        data.setdefault("placement", {})
-        data.setdefault("trigger", {"type": "immediate"})
+        _normalize_write_fields(data)
     return data, local_id, tool
 
 
@@ -206,6 +282,16 @@ def normalize_segment(
             else:
                 operation["trigger"] = {"type": "immediate"}
 
+    completion_policy = str(
+        raw.get("completion_policy") or "speech_and_required_board_ops"
+    ).strip().lower()
+    if completion_policy not in {
+        "speech_and_required_board_ops",
+        "speech_only",
+        "board_ops_only",
+        "manual",
+    }:
+        completion_policy = "speech_and_required_board_ops"
     candidate = {
         "id": _new_id("seg"),
         "lesson_id": lesson_id,
@@ -215,9 +301,7 @@ def normalize_segment(
         "speech": speech,
         "board_operations": operations,
         "anchors": anchors,
-        "completion_policy": str(
-            raw.get("completion_policy") or "speech_and_required_board_ops"
-        ),
+        "completion_policy": completion_policy,
         "speculative": speculative,
         "context_hash": context_hash,
     }
@@ -244,6 +328,7 @@ class LessonSegmentGenerator:
         self.provider = provider
         self.speculative_segments = max(0, min(2, int(speculative_segments)))
         self.max_attempts = max(1, int(max_attempts))
+        self.metrics = GenerationMetrics()
 
     async def generate(self, context: SegmentContext) -> SegmentBatch:
         context_hash = context.context_hash()
@@ -252,6 +337,7 @@ class LessonSegmentGenerator:
         last_error: str = "unknown error"
         for attempt in range(1, self.max_attempts + 1):
             try:
+                self.metrics.requests += 1
                 response = await self.provider.complete(
                     ModelRequest(
                         purpose="answer" if context.student_question else "teaching",
@@ -268,6 +354,8 @@ class LessonSegmentGenerator:
                                 self.speculative_segments, context.speculative_count
                             ),
                         )
+                        + "\n\nReturn ONE JSON object with this shape:\n"
+                        + json.dumps(SEGMENT_SCHEMA, ensure_ascii=False)
                         + feedback,
                         schema_name="lesson_segment_batch",
                         json_schema=SEGMENT_SCHEMA,
@@ -276,6 +364,8 @@ class LessonSegmentGenerator:
                     )
                 )
                 batch = self._normalize_batch(response.content, context, context_hash)
+                self.metrics.segments_generated += 1
+                self.metrics.speculative_generated += len(batch.speculative_segments)
                 logger.info(
                     "segment.ready lesson=%s seq=%s ops=%s speculative=%s attempt=%s",
                     context.lesson_id,
@@ -286,6 +376,7 @@ class LessonSegmentGenerator:
                 )
                 return batch
             except (ContractValidationError, ProviderError) as exc:
+                self.metrics.validation_failures += 1
                 last_error = exc.message
                 feedback = (
                     "\n\nYour previous segment was rejected: "
@@ -345,6 +436,7 @@ class LessonSegmentGenerator:
 
 
 __all__ = [
+    "GenerationMetrics",
     "LessonSegmentGenerator",
     "MAX_SEGMENT_ATTEMPTS",
     "SegmentContext",

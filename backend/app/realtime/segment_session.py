@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -28,6 +29,7 @@ from app.board.service import BoardService
 from app.config import Settings, get_settings
 from app.core import errors
 from app.core.deps import resolve_student
+from app.db.base import utcnow
 from app.db.models import Lesson
 from app.db.session import session_scope
 from app.lessons import service as lessons_service
@@ -98,6 +100,7 @@ class SegmentLessonSession:
         self._providers: list[tuple[str, str, str, TeachingModelProvider]] = []
         self._speech: SpeechCoordinator | None = None
         self._transcriber: Any | None = None
+        self._connected_at: float | None = None
 
     # -- transport --------------------------------------------------------
     async def _send(self, payload: dict[str, Any]) -> None:
@@ -169,6 +172,7 @@ class SegmentLessonSession:
     # -- lifecycle --------------------------------------------------------
     async def run(self, token: str | None) -> None:
         await self.websocket.accept()
+        self._connected_at = time.monotonic()
         async with session_scope() as db:
             try:
                 student = await resolve_student(db, token)
@@ -594,6 +598,19 @@ class SegmentLessonSession:
             await self._persist()
         except Exception:
             logger.debug("final segment persistence failed", exc_info=True)
+        if self._connected_at is not None:
+            # Total lesson duration is a lesson-level metric (same column the
+            # legacy hub maintains), independent of provider usage rows.
+            elapsed = max(0, int(time.monotonic() - self._connected_at))
+            try:
+                async with session_scope() as db:
+                    lesson = await db.get(Lesson, self.lesson_id)
+                    if lesson is not None:
+                        lesson.live_seconds = int(lesson.live_seconds or 0) + elapsed
+                        lesson.last_activity_at = utcnow()
+                        await db.commit()
+            except Exception:  # pragma: no cover - duration is best effort
+                logger.warning("segment lesson duration update failed", exc_info=True)
         if self.orchestrator is not None:
             try:
                 await self.orchestrator.close()

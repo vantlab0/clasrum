@@ -44,6 +44,7 @@ async def teaching_state(
         "last_event_sequence": int(snapshot.get("last_event_sequence") or 0),
         "completed_operations": snapshot.get("completed_operations") or [],
         "pending_operations": snapshot.get("pending_operations") or [],
+        "generation_metrics": snapshot.get("generation_metrics") or {},
     }
 
 

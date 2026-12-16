@@ -170,8 +170,14 @@ def _make(
 ):
     board = FakeBoard()
     publisher = publisher or InMemoryEventPublisher()
+    resolved_config = config or OrchestratorConfig(
+        speculative_segments=0,
+        segments_per_section=1,
+        ack_timeout_seconds=0,
+    )
     generator = LessonSegmentGenerator(
-        MockTeachingModelProvider(segment_items), speculative_segments=0
+        MockTeachingModelProvider(segment_items),
+        speculative_segments=resolved_config.speculative_segments,
     )
     if drawing_provider is None:
         drawing_provider = (
@@ -188,12 +194,7 @@ def _make(
         publisher=publisher,
         events=EventFactory(),
         transcriber=transcriber,
-        config=config
-        or OrchestratorConfig(
-            speculative_segments=0,
-            segments_per_section=1,
-            ack_timeout_seconds=0,
-        ),
+        config=resolved_config,
     )
     return (
         SessionOrchestrator("lesson_1", LessonSetup(topic="Newton's laws"), deps),
@@ -210,6 +211,30 @@ async def _wait_for(predicate, timeout: float = 5.0) -> None:
             return
         await asyncio.sleep(0.01)
     raise AssertionError("condition was not reached before timeout")
+
+
+@pytest.mark.asyncio
+async def test_speculative_segment_is_reused_without_a_second_model_call():
+    orchestrator, _board, publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(speech="First idea."),
+                "speculative_segments": [_segment_raw(speech="Second idea.")],
+            }
+        ],
+        config=OrchestratorConfig(
+            speculative_segments=1, segments_per_section=2, ack_timeout_seconds=0
+        ),
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await orchestrator.run_until_idle()
+    metrics = orchestrator.generation_metrics()
+    assert metrics["requests"] == 1
+    assert metrics["segments_generated"] == 1
+    assert metrics["speculative_generated"] == 1
+    assert metrics["speculative_used"] == 1
+    assert metrics["speculative_discarded"] == 0
+    assert publisher.of_type("lesson.completed")
 
 
 @pytest.mark.asyncio

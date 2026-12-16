@@ -186,6 +186,8 @@ class SessionOrchestrator:
         self._closed = False
         self._interruption_generation = 0
         self._consecutive_generation_failures = 0
+        self._speculation_used = 0
+        self._speculation_discarded = 0
         self._completed_operation_ids: set[str] = set()
         self._pending_operation_ids: set[str] = set()
 
@@ -417,13 +419,17 @@ class SessionOrchestrator:
             while self._queue:
                 candidate = self._queue.pop(0)
                 context_hash = (
-                    await self._segment_context(speculative_count=0)
+                    await self._segment_context(
+                        speculative_count=0, next_sequence=candidate.sequence
+                    )
                 ).context_hash()
                 if self.deps.segment_generator.is_speculation_valid(candidate, context_hash):
+                    self._speculation_used += 1
                     self.cursor = self.cursor.model_copy(
                         update={"segment_sequence": candidate.sequence}
                     )
                     return candidate
+                self._speculation_discarded += 1
                 logger.info(
                     "segment.speculation_invalidated lesson=%s seq=%s",
                     self.lesson_id,
@@ -1034,8 +1040,16 @@ class SessionOrchestrator:
             "segments_in_section": self._segments_in_section,
             "completed_operations": sorted(self._completed_operation_ids),
             "pending_operations": sorted(self._pending_operation_ids),
+            "generation_metrics": self.generation_metrics(),
             "last_event_sequence": self.last_event_sequence,
         }
+
+    def generation_metrics(self) -> dict[str, int]:
+        """Cost instrumentation: generation + speculation efficiency."""
+        metrics = self.deps.segment_generator.metrics.to_dict()
+        metrics["speculative_used"] = self._speculation_used
+        metrics["speculative_discarded"] = self._speculation_discarded
+        return metrics
 
     @classmethod
     def from_snapshot(
@@ -1064,6 +1078,9 @@ class SessionOrchestrator:
         instance._segments_in_section = int(snapshot.get("segments_in_section") or 0)
         instance._completed_operation_ids = set(snapshot.get("completed_operations") or [])
         instance._pending_operation_ids = set(snapshot.get("pending_operations") or [])
+        generation = snapshot.get("generation_metrics") or {}
+        instance._speculation_used = int(generation.get("speculative_used") or 0)
+        instance._speculation_discarded = int(generation.get("speculative_discarded") or 0)
         instance.last_event_sequence = int(snapshot.get("last_event_sequence") or 0)
         instance.deps.events.sequencer.observe(lesson_id, instance.last_event_sequence)
         raw_phase = str(snapshot.get("phase") or "PAUSED")

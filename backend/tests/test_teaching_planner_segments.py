@@ -112,6 +112,26 @@ def test_segment_ids_are_remapped_server_side():
     assert write.trigger.anchor_id == segment.anchors[0].anchor_id
 
 
+def test_invalid_advisory_hints_are_coerced_not_fatal():
+    raw = _raw_segment()
+    raw["board_operations"][0]["placement"] = {"preferred_region": "middle-ish"}
+    raw["board_operations"][0]["style"] = {
+        "font_size": 900,
+        "emphasis": "loud",
+        "alignment": "diagonal",
+    }
+    raw["completion_policy"] = "whenever"
+    segment = normalize_segment(
+        raw, lesson_id="lesson_1", sequence=1, speculative=False, context_hash="h"
+    )
+    write = segment.board_operations[0]
+    assert write.placement.preferred_region == "auto"
+    assert write.style.font_size == 96
+    assert write.style.emphasis == "normal"
+    assert write.style.alignment == "left"
+    assert segment.completion_policy == "speech_and_required_board_ops"
+
+
 def test_unknown_anchor_trigger_degrades_to_immediate():
     raw = _raw_segment()
     raw["anchors"] = []
@@ -226,11 +246,13 @@ async def test_generator_repairs_invalid_segment_once():
     assert len(provider.requests) == 2
 
 
-def test_context_hash_changes_with_section_question_and_sequence():
+def test_context_hash_changes_with_section_and_question_not_sequence():
     base = _context().context_hash()
     assert _context(cursor=LessonCursor(roadmap_section_index=1, segment_sequence=1)).context_hash() != base
     assert _context(student_question="why?").context_hash() != base
-    assert _context(next_sequence=2).context_hash() != base
+    # Sequence position is not context: advancing the cursor must not
+    # invalidate speculation generated for the next segment.
+    assert _context(next_sequence=2).context_hash() == base
 
 
 def test_speculation_validity():

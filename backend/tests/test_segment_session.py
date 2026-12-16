@@ -166,6 +166,24 @@ async def test_speech_lifecycle_is_mirrored_to_playback_messages():
 
 
 @pytest.mark.asyncio
+async def test_shutdown_accumulates_total_lesson_duration(
+    client, seeded_student, make_lesson
+):
+    import time
+
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    lesson = await make_lesson(seeded_student)
+    session = SegmentLessonSession(ScriptedWebSocket(), lesson["id"], _settings())
+    session._connected_at = time.monotonic() - 2.0
+    await session._shutdown()
+    async with session_scope() as db:
+        row = await db.get(Lesson, lesson["id"])
+        assert int(row.live_seconds or 0) >= 2
+
+
+@pytest.mark.asyncio
 async def test_mic_audio_is_capped():
     websocket = ScriptedWebSocket()
     session = SegmentLessonSession(websocket, "lesson_1", _settings())

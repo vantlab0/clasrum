@@ -6,6 +6,7 @@ never re-plans the whole lesson.
 """
 from __future__ import annotations
 
+import json
 import logging
 import re
 import uuid
@@ -118,6 +119,8 @@ class LessonPlanner:
                             memory_summary=request.memory_summary,
                             lesson_id=request.lesson_id,
                         )
+                        + "\n\nReturn ONE JSON object with this shape:\n"
+                        + json.dumps(ROADMAP_SCHEMA, ensure_ascii=False)
                         + feedback,
                         schema_name="lesson_roadmap",
                         json_schema=ROADMAP_SCHEMA,
