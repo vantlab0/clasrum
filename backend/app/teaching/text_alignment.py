@@ -188,6 +188,23 @@ def find_phrase_span(
     )
 
 
+def phrase_at_fraction(
+    text: str, fraction: float, *, max_words: int = 5
+) -> str | None:
+    """A short phrase from *text* at a relative position (0..1).
+
+    Used when a board operation has no model-authored anchor: the phrase is
+    taken verbatim from the spoken text, so it is always findable by
+    :func:`find_phrase_span` and can be timed against the utterance.
+    """
+    tokens = tokenize(text)
+    if not tokens:
+        return None
+    position = min(max(int(len(tokens) * float(fraction)), 0), len(tokens) - 1)
+    phrase = " ".join(token.raw for token in tokens[position : position + max_words])
+    return phrase.strip() or None
+
+
 def anchor_phrases_for_operation(
     segment: "object",
     operation_id: str,
@@ -210,6 +227,7 @@ __all__ = [
     "TextToken",
     "anchor_phrases_for_operation",
     "find_phrase_span",
+    "phrase_at_fraction",
     "tokenize",
     "word_index_at",
 ]

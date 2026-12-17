@@ -55,6 +55,16 @@ def test_unicode_and_apostrophes():
     assert result.char_start == 0
 
 
+def test_phrase_at_fraction_is_always_findable():
+    from app.teaching.text_alignment import phrase_at_fraction
+
+    text = "Newton's second law says force equals mass times acceleration."
+    for fraction in (0.0, 0.25, 0.5, 0.9, 1.0):
+        phrase = phrase_at_fraction(text, fraction)
+        assert phrase
+        assert find_phrase_span(phrase, text) is not None
+
+
 def test_word_index_at():
     text = "alpha beta gamma"
     tokens = tokenize(text)

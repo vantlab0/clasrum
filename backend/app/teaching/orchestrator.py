@@ -78,7 +78,12 @@ from app.teaching.speech import (
     SpeechCoordinator,
     SpeechSynthesisRequest,
 )
-from app.teaching.text_alignment import anchor_phrases_for_operation, find_phrase_span, tokenize
+from app.teaching.text_alignment import (
+    anchor_phrases_for_operation,
+    find_phrase_span,
+    phrase_at_fraction,
+    tokenize,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +155,8 @@ class SegmentRuntime:
     revealed_ops: set[str] = field(default_factory=set)
     anchor_search_from: dict[str, int] = field(default_factory=dict)
     sample_rate: int = 24000
+    speech_duration_seconds: float = 0.0
+    speech_finished: bool = False
     cancelled: bool = False
     speech_event: asyncio.Event = field(default_factory=asyncio.Event)
     settled_event: asyncio.Event = field(default_factory=asyncio.Event)
@@ -576,7 +583,11 @@ class SessionOrchestrator:
                 if self.deps.audio_sink is not None:
                     await self.deps.audio_sink(chunk)
                 await self._maybe_emit_reveals(runtime)
+            runtime.speech_duration_seconds = audio_seconds
+            runtime.speech_finished = True
             await self._maybe_emit_reveals(runtime)
+            if not runtime.cancelled:
+                await self._emit_fallback_reveals(runtime, audio_seconds)
             if not runtime.cancelled:
                 await self._emit(
                     SPEECH_COMPLETED,
@@ -719,14 +730,14 @@ class SessionOrchestrator:
                     },
                 )
                 ack_future = self._register_ack(op_id)
-                phrases = anchor_phrases_for_operation(segment, op_id)
+                phrase = self._reveal_phrase(segment, operation)
                 sync_meta = (
                     {
                         "response_id": runtime.utterance_id,
-                        "anchor_phrase": phrases[0],
+                        "anchor_phrase": phrase,
                         "synchronization_mode": "provider_timestamps",
                     }
-                    if phrases
+                    if phrase
                     else None
                 )
                 ref = await self.deps.board.write(operation, segment, sync_meta)
@@ -742,6 +753,10 @@ class SessionOrchestrator:
                     },
                 )
                 await self._maybe_emit_reveals(runtime)
+                if runtime.speech_finished and not runtime.cancelled:
+                    await self._emit_fallback_reveals(
+                        runtime, runtime.speech_duration_seconds
+                    )
             else:  # pragma: no cover - discriminated union guarantees this
                 raise WriteValidationError("unsupported board operation")
 
@@ -831,7 +846,8 @@ class SessionOrchestrator:
             ref = runtime.board_refs.get(operation.operation_id)
             if ref is None:
                 continue
-            for phrase in anchor_phrases_for_operation(runtime.segment, operation.operation_id):
+            phrase = self._reveal_phrase(runtime.segment, operation)
+            if phrase:
                 search_from = runtime.anchor_search_from.get(runtime.utterance_id, 0)
                 alignment = find_phrase_span(
                     phrase,
@@ -882,7 +898,97 @@ class SessionOrchestrator:
                     )
                     return
                 runtime.revealed_ops.add(operation.operation_id)
-                break
+
+    def _reveal_phrase(self, segment: LessonSegment, operation: WriteOperation) -> str | None:
+        """Anchor for a WRITE: model anchor first, else a phrase from speech.
+
+        The fallback is taken verbatim from the spoken text so it can always be
+        timed against the utterance; it never invents words the tutor won't say.
+        """
+        phrases = anchor_phrases_for_operation(segment, operation.operation_id)
+        if phrases:
+            return phrases[0]
+        writes = [
+            op for op in segment.board_operations if isinstance(op, WriteOperation)
+        ]
+        try:
+            index = next(
+                i for i, op in enumerate(writes) if op.operation_id == operation.operation_id
+            )
+        except StopIteration:
+            index = 0
+        return phrase_at_fraction(
+            segment.speech.text, (index + 0.5) / max(1, len(writes))
+        )
+
+    async def _emit_fallback_reveals(
+        self, runtime: SegmentRuntime, duration_seconds: float
+    ) -> None:
+        """Deterministic reveal for writes that provider timings did not cover.
+
+        Uses the real utterance duration and the word position of the phrase in
+        the spoken text. Clearly labelled ``sequential_fallback`` / low
+        confidence -- never presented as provider timing.
+        """
+        if (
+            runtime.cancelled
+            or self._closed
+            or self.deps.sync_sink is None
+            or duration_seconds <= 0
+        ):
+            return
+        text = runtime.segment.speech.text
+        words = tokenize(text)
+        if not words:
+            return
+        rate = max(1, int(runtime.sample_rate))
+        total_samples = int(round(duration_seconds * rate))
+        for operation in runtime.segment.board_operations:
+            if not isinstance(operation, WriteOperation):
+                continue
+            if operation.operation_id in runtime.revealed_ops:
+                continue
+            ref = runtime.board_refs.get(operation.operation_id)
+            if ref is None:
+                continue
+            phrase = self._reveal_phrase(runtime.segment, operation)
+            if not phrase:
+                continue
+            alignment = find_phrase_span(phrase, text)
+            if alignment is None:
+                continue
+            sample = int(round(total_samples * alignment.word_index / len(words)))
+            manifest = {
+                "response_id": runtime.utterance_id,
+                "total_words": len(words),
+                "total_samples": total_samples,
+                "alignment_source": "deterministic_fallback",
+                "events": [
+                    {
+                        "event_id": ref.event_id,
+                        "sequence": ref.sequence,
+                        "anchor_phrase": phrase,
+                        "anchor_type": "phrase",
+                        "anchor_word_index": alignment.word_index,
+                        "reveal_sample": sample,
+                        "segment_start_sample": sample,
+                        "segment_end_sample": min(total_samples, sample),
+                        "synchronization_mode": "sequential_fallback",
+                        "confidence": "low",
+                    }
+                ],
+            }
+            try:
+                await self.deps.sync_sink(manifest)
+            except Exception:  # pragma: no cover - transport teardown
+                logger.warning(
+                    "fallback reveal publish failed lesson=%s op=%s",
+                    self.lesson_id,
+                    operation.operation_id,
+                    exc_info=True,
+                )
+                return
+            runtime.revealed_ops.add(operation.operation_id)
 
     async def _monitor(self, runtime: SegmentRuntime) -> None:
         policy = runtime.segment.completion_policy

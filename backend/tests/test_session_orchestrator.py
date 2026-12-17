@@ -551,7 +551,7 @@ async def test_provider_timestamps_emit_reveal_manifest():
 
 
 @pytest.mark.asyncio
-async def test_no_manifest_without_provider_timestamps():
+async def test_text_reveal_falls_back_without_provider_timestamps():
     manifests: list[dict] = []
 
     async def sink(manifest: dict) -> None:
@@ -563,7 +563,38 @@ async def test_no_manifest_without_provider_timestamps():
     )
     await orchestrator.start(roadmap=_roadmap())
     await orchestrator.run_until_idle()
-    assert manifests == []
+    assert len(manifests) == 1
+    manifest = manifests[0]
+    assert manifest["alignment_source"] == "deterministic_fallback"
+    entry = manifest["events"][0]
+    assert entry["synchronization_mode"] == "sequential_fallback"
+    assert entry["confidence"] == "low"
+    assert 0 <= entry["reveal_sample"] <= manifest["total_samples"]
+
+
+@pytest.mark.asyncio
+async def test_provider_timestamps_sync_text_even_without_model_anchors():
+    text = "Imagine pushing a box across the floor with a steady force."
+    manifests: list[dict] = []
+
+    async def sink(manifest: dict) -> None:
+        manifests.append(manifest)
+
+    orchestrator, _board, _publisher = _make(
+        segment_items=[
+            {
+                "segment": _segment_raw(speech=text),
+                "speculative_segments": [],
+            }
+        ],
+        speech=TimedSpeechProvider(text),
+        sync_sink=sink,
+    )
+    await orchestrator.start(roadmap=_roadmap())
+    await orchestrator.run_until_idle()
+    assert len(manifests) == 1
+    assert manifests[0]["alignment_source"] == "grok_tts_timestamps"
+    assert manifests[0]["events"][0]["synchronization_mode"] == "provider_timestamps"
 
 
 @pytest.mark.asyncio
