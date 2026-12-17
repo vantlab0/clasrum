@@ -4,6 +4,8 @@ import 'dart:js_interop';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'pcm_resampler.dart';
+
 @JS()
 extension type _AudioContextOptions._(JSObject _) implements JSObject {
   external factory _AudioContextOptions({int sampleRate});
@@ -15,6 +17,7 @@ extension type _AudioContext._(JSObject _) implements JSObject {
   external JSPromise<JSAny?> resume();
   external String get state;
   external double get currentTime;
+  external double get sampleRate;
   external _AudioBuffer createBuffer(
     int numberOfChannels,
     int length,
@@ -79,6 +82,10 @@ class AiPcmPlayer {
   int _epoch = 0;
   Future<void> _feedTail = Future<void>.value();
 
+  /// Continuous resampler used only when the AudioContext runs at a rate
+  /// different from the PCM (browser ignored the native-rate request).
+  PcmResampler? _resampler;
+
   int get sampleRate => _sampleRate;
   bool get isSetup => _setup;
   int get debugEpoch => _epoch;
@@ -118,6 +125,10 @@ class AiPcmPlayer {
       return;
     }
     _ctx = ctx;
+    final contextRate = ctx.sampleRate.round();
+    _resampler = contextRate == _sampleRate
+        ? null
+        : PcmResampler(sourceRate: _sampleRate, targetRate: contextRate);
     try {
       // All sources route through one gain node so stop() can fade out
       // (~40ms) instead ofsample-abrupt source.stop() clicks/pops.
@@ -165,10 +176,17 @@ class AiPcmPlayer {
       _gainFaded = false;
     }
 
-    final floatData = Float32List(samples.length);
+    final input = Float32List(samples.length);
     for (var i = 0; i < samples.length; i++) {
-      floatData[i] = samples[i] / 32768.0;
+      input[i] = samples[i] / 32768.0;
     }
+    // Feed the context at its own rate. When the browser ignored the
+    // native-rate request, resampling must be continuous across chunks or
+    // every buffer boundary becomes a click.
+    final resampler = _resampler;
+    final floatData = resampler == null ? input : resampler.process(input);
+    final bufferRate = resampler == null ? _sampleRate : resampler.targetRate;
+    if (floatData.isEmpty) return;
 
     // Underrun: the playhead passed the scheduled end (slow network / late
     // chunk). Restart with a small cushion and fade in the first few ms so
@@ -177,13 +195,15 @@ class AiPcmPlayer {
     var fadeInSamples = 0;
     if (_nextPlayTime < now) {
       _nextPlayTime = now + 0.05;
-      fadeInSamples = math.min(samples.length, (_sampleRate * 0.006).round());
+      fadeInSamples =
+          math.min(floatData.length, (bufferRate * 0.006).round());
       for (var i = 0; i < fadeInSamples; i++) {
         floatData[i] = floatData[i] * (i / fadeInSamples);
       }
     }
 
-    final buffer = ctx.createBuffer(1, samples.length, _sampleRate.toDouble());
+    final buffer =
+        ctx.createBuffer(1, floatData.length, bufferRate.toDouble());
     buffer.copyToChannel(floatData.toJS, 0);
 
     final source = ctx.createBufferSource();
@@ -227,6 +247,7 @@ class AiPcmPlayer {
   /// remaining=0 callbacks fire after a barge-in stop.
   Future<void> stop() async {
     _epoch++;
+    _resampler?.reset();
     _monitor?.cancel();
     _monitor = null;
     final ctx = _ctx;
@@ -261,6 +282,7 @@ class AiPcmPlayer {
 
   Future<void> release() async {
     _epoch++;
+    _resampler = null;
     _monitor?.cancel();
     _monitor = null;
     _stopTimer?.cancel();

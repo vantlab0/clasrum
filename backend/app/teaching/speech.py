@@ -324,6 +324,10 @@ class GrokTtsProvider:
         sample_rate = int(self.settings.grok_tts_sample_rate)
         connector = self._ws_connect or websockets.connect
         sequence = 0
+        # PCM16 is a byte stream: a provider frame may end mid-sample. Carry
+        # the dangling byte into the next frame instead of trimming it (which
+        # byte-swaps every later sample of that frame into harsh noise).
+        pending = b""
         try:
             async with connector(
                 self._ws_url(request),
@@ -342,7 +346,7 @@ class GrokTtsProvider:
                     graph_times: tuple[tuple[float, float], ...] = ()
                     duration: Any = None
                     if isinstance(raw, (bytes, bytearray)):
-                        audio = bytes(raw)
+                        audio = pending + bytes(raw)
                     else:
                         try:
                             data = json.loads(raw)
@@ -362,7 +366,7 @@ class GrokTtsProvider:
                         if kind != "audio.delta":
                             continue
                         try:
-                            audio = base64.b64decode(str(data.get("delta") or ""))
+                            audio = pending + base64.b64decode(str(data.get("delta") or ""))
                         except (TypeError, ValueError):
                             continue
                         timestamps = data.get("audio_timestamps")
@@ -376,7 +380,9 @@ class GrokTtsProvider:
                         else:
                             graph_chars, graph_times = (), ()
                         duration = data.get("audio_duration")
+                    pending = b""
                     if len(audio) % 2:
+                        pending = audio[-1:]
                         audio = audio[:-1]
                     if not audio and not graph_chars:
                         continue

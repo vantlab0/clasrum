@@ -226,6 +226,31 @@ async def test_grok_tts_websocket_streams_ordered_chunks():
 
 
 @pytest.mark.asyncio
+async def test_grok_tts_websocket_carries_dangling_pcm_byte():
+    import base64
+    import json
+
+    # The provider may split a PCM16 sample across two frames. Dropping the
+    # dangling byte (the old behaviour) byte-swaps the rest of the frame into
+    # noise; carrying it keeps the stream sample-aligned.
+    first, second = b"\x01\x02\x03", b"\x04\x05\x06\x07"
+    ws = FakeWs(
+        [
+            json.dumps({"type": "audio.delta", "delta": base64.b64encode(first).decode()}),
+            json.dumps({"type": "audio.delta", "delta": base64.b64encode(second).decode()}),
+            json.dumps({"type": "audio.done"}),
+        ]
+    )
+    provider = GrokTtsProvider(
+        _settings(grok_tts_api_key="test-key", grok_tts_streaming=True),
+        ws_connect=_ws_connect(ws),
+    )
+    chunks = [chunk async for chunk in provider.synthesize(_request())]
+    # The final dangling byte has no partner and is dropped, never shifted.
+    assert b"".join(chunk.audio for chunk in chunks) == b"\x01\x02\x03\x04\x05\x06"
+
+
+@pytest.mark.asyncio
 async def test_grok_tts_websocket_error_event_is_explicit():
     import json
 

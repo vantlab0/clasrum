@@ -634,9 +634,16 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
     _feedInFlight = true;
     try {
-      // Feed one threshold-sized slice; further slices are pumped by the
-      // native feed callback as the buffer drains.
-      final mergedFeed = _takeMergedChunks(maxSamples: _feedThresholdFrames);
+      // Feed one slice; further slices are pumped by the native feed callback
+      // as the buffer drains. Once playback has started, top up deeper than
+      // the callback threshold: on web the callback is a 60 ms timer, so a
+      // single busy frame can otherwise exhaust a 300 ms cushion (audible
+      // crackle). The first feed still waits for the prebuffer gate above.
+      final sliceSamples = math.max(
+        _feedThresholdFrames,
+        (_sampleRate * prebufferMs / 1000).round(),
+      );
+      final mergedFeed = _takeMergedChunks(maxSamples: sliceSamples);
       if (mergedFeed == null || mergedFeed.samples.isEmpty) return;
       final merged = mergedFeed.samples;
       _feedingStartedForResponse = true;
@@ -704,11 +711,41 @@ class AiAudioPlaybackController extends ChangeNotifier {
     }
     final out = Int16List(total);
     var offset = 0;
+    String? previousResponse;
+    // A merged slice can cross a response boundary (previous turn still
+    // draining). The two PCM streams are not phase-continuous, so a short
+    // fade on both sides of the junction removes the click without touching
+    // continuous audio inside one response.
+    final fade = math.max(1, (_sampleRate * 0.005).round());
     for (final c in taken) {
       out.setRange(offset, offset + c.samples.length, c.samples);
+      final boundary = offset;
       offset += c.samples.length;
+      final responseId = c.responseId;
+      if (previousResponse != null &&
+          responseId != null &&
+          responseId != previousResponse) {
+        _fadeBoundary(out, boundary, fade);
+      }
+      previousResponse = responseId ?? previousResponse;
     }
     return _MergedFeed(samples: out, byResponse: byResponse);
+  }
+
+  /// Short linear fade-out before [boundary] and fade-in after it.
+  static void _fadeBoundary(Int16List samples, int boundary, int fade) {
+    final before = math.min(fade, boundary);
+    final after = math.min(fade, samples.length - boundary);
+    for (var i = 0; i < before; i++) {
+      final gain = (before - i) / (before + 1);
+      final index = boundary - before + i;
+      samples[index] = (samples[index] * gain).round();
+    }
+    for (var i = 0; i < after; i++) {
+      final gain = (i + 1) / (after + 1);
+      final index = boundary + i;
+      samples[index] = (samples[index] * gain).round();
+    }
   }
 
   /// Playback-only completion: the model turn is already finished
