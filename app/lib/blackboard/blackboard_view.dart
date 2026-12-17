@@ -1195,10 +1195,17 @@ class _BoardPainter extends CustomPainter {
           verticalExtent: transform.logicalExtent,
         );
     if (source == null) return null;
-    return BoardRect(source.x + dx, source.y + dy, source.w, source.h);
+    return BoardRect(
+      source.x + dx + _worldShiftFor(element),
+      source.y + dy,
+      source.w,
+      source.h,
+    );
   }
 
   void _paintElement(ui.Canvas canvas, BoardElement element) {
+    var shifted = false;
+    var worldShift = 0.0;
     try {
       final progress = animations.progress(element.elementId);
       final resolvedPosition = animations.resolvedPosition(
@@ -1212,6 +1219,13 @@ class _BoardPainter extends CustomPainter {
         element.color,
         fallbackRole: 'cyan',
       );
+      worldShift = _worldShiftFor(element);
+      if (worldShift != 0.0) {
+        canvas.save();
+        canvas.translate(transform.sx(worldShift), 0);
+        bounds.beginPaintShift(worldShift);
+        shifted = true;
+      }
 
       switch (element.kind) {
         case BoardEventType.writeText:
@@ -1316,7 +1330,29 @@ class _BoardPainter extends CustomPainter {
     } catch (e) {
       debugPrint(
           '[BlackboardView] paint failed type=${element.type} id=${element.elementId} error=$e');
+    } finally {
+      if (shifted) {
+        bounds.endPaintShift(worldShift);
+        canvas.restore();
+      }
     }
+  }
+
+  /// World-space X translation for elements that paint absolute page-local
+  /// geometry (lines, diagrams, drawing plans, graph samples).
+  ///
+  /// Positioned elements are already shifted by
+  /// [BoardDocument._displayElement] in canvas mode; elements without a
+  /// position carry their geometry in workspace-local coordinates, so their
+  /// origin must be applied here or every workspace paints on top of page 0.
+  /// Annotations resolve target bounds (already in world space) and are never
+  /// shifted.
+  double _worldShiftFor(BoardElement element) {
+    if (!document.canvasMode) return 0.0;
+    if (element.position != null) return 0.0;
+    if (element.isAnnotation) return 0.0;
+    if (element.pageIndex <= 0) return 0.0;
+    return document.worldOriginOf(element.pageIndex);
   }
 
   // ----------------------------------------------------------------- text --
@@ -2449,8 +2485,15 @@ class _BoardPainter extends CustomPainter {
     final t = animations.animationClock.inMicroseconds / 1000000.0;
 
     // Map the reserved region through the live transform so the pen stays
-    // inside it while scrolling/zooming, on mobile and desktop alike.
-    final rect = transform.rectToPixels(region);
+    // inside it while scrolling/zooming, on mobile and desktop alike. The
+    // region is workspace-local: in continuous world mode it must be placed at
+    // the active workspace origin, not at page 0.
+    final originShift = document.canvasMode
+        ? document.worldOriginOf(document.activePage)
+        : 0.0;
+    final rect = transform
+        .rectToPixels(region)
+        .shift(Offset(transform.sx(originShift), 0));
     final w = rect.width;
     final h = rect.height;
     final ox = rect.left;

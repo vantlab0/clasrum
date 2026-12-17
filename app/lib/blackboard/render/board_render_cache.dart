@@ -17,12 +17,26 @@ class BoardBoundsRegistry {
   int _version = 0;
   int _lastPruneRevision = -1;
 
+  /// Translation applied to every measurement registered while an element is
+  /// painted at a shifted canvas origin (continuous world mode). Painting is
+  /// synchronous and single-threaded, so a simple scoped counter is enough.
+  double _pendingShiftX = 0.0;
+
   int get version => _version;
 
   /// Optional invalidation hook. Renderers write measurements during paint, so
   /// consumers must schedule their own post-frame work instead of calling
   /// `setState` directly from this callback.
   VoidCallback? onChanged;
+
+  void beginPaintShift(double dx) {
+    _pendingShiftX += dx;
+  }
+
+  void endPaintShift(double dx) {
+    _pendingShiftX -= dx;
+    if (_pendingShiftX.abs() < 1e-9) _pendingShiftX = 0.0;
+  }
 
   BoardRect? operator [](String elementId) => _bounds[elementId];
 
@@ -36,6 +50,14 @@ class BoardBoundsRegistry {
 
   void put(String elementId, BoardRect bounds) {
     if (bounds.isEmpty) return;
+    if (_pendingShiftX != 0) {
+      bounds = BoardRect(
+        bounds.x + _pendingShiftX,
+        bounds.y,
+        bounds.w,
+        bounds.h,
+      );
+    }
     final previous = _bounds[elementId];
     if (previous != null &&
         (previous.x - bounds.x).abs() < 0.0005 &&
