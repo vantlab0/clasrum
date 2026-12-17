@@ -134,7 +134,15 @@ def test_flow_cursor_continues_across_manager_rebuilds():
 
 def test_multiple_body_texts_never_overlap():
     manager = BlackboardLayoutManager({"elements": []})
-    placed = [_write(manager, "body", f"Definition number {i}: a short teaching sentence.") for i in range(8)]
+    placed: list[dict] = []
+    for index in range(8):
+        try:
+            placed.append(_write(manager, "body", f"Definition number {index}: a short teaching sentence."))
+        except LayoutNoSpaceError:
+            break
+    # Larger teaching typography legitimately reduces page capacity; the
+    # invariant under test is non-overlap, not an exact block count.
+    assert len(placed) >= 6
     for index, current in enumerate(placed):
         box = _box(current)
         assert _inside(box, manager.config)
@@ -358,5 +366,5 @@ def test_text_flows_beside_bottom_left_avatar_instead_of_new_page():
         if r.y < exclusion.y2 and r.y2 > exclusion.y and r.x >= exclusion.x2 + config.element_gap - 0.001
     ]
     assert beside, f"expected text beside the avatar, got {len(placed)} placements: {placed[-3:]}"
-    # Two-line blocks at this font/gap: ~7 above the band + ~2 beside it.
-    assert len(placed) >= 9
+    # Two-line blocks at the larger teaching font: ~6 above the band + 1 beside.
+    assert len(placed) >= 7
