@@ -58,6 +58,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
     this.defaultSampleRate = 24000,
     this.feedThresholdMs = 300,
     this.prebufferMs = 600,
+    this.maxLeadMs = 2000,
   });
 
   final int defaultSampleRate;
@@ -65,6 +66,13 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
   /// Minimum buffered audio before first feed starts, to avoid startup underruns.
   final int prebufferMs;
+
+  /// How far ahead of the playhead audio is kept scheduled once playback is
+  /// running. Browsers ask us to top up from a plain timer on the UI thread:
+  /// a busy board frame can delay that callback for hundreds of ms, so a
+  /// 300 ms cushion starves (audible stop/start). Two seconds ride out a
+  /// long frame; barge-in still cancels scheduled audio immediately.
+  final int maxLeadMs;
 
   final AiPcmPlayer _player = AiPcmPlayer();
 
@@ -635,13 +643,14 @@ class AiAudioPlaybackController extends ChangeNotifier {
     _feedInFlight = true;
     try {
       // Feed one slice; further slices are pumped by the native feed callback
-      // as the buffer drains. Once playback has started, top up deeper than
-      // the callback threshold: on web the callback is a 60 ms timer, so a
-      // single busy frame can otherwise exhaust a 300 ms cushion (audible
-      // crackle). The first feed still waits for the prebuffer gate above.
+      // as the buffer drains. Keep a deep lead while playing: on web the
+      // callback is a timer on the UI thread, so one long board frame can
+      // otherwise exhaust a 300 ms cushion (audible stop/start). The first
+      // feed still waits for the prebuffer gate above.
+      final targetFrames = (_sampleRate * maxLeadMs / 1000).round();
       final sliceSamples = math.max(
         _feedThresholdFrames,
-        (_sampleRate * prebufferMs / 1000).round(),
+        targetFrames - _lastRemainingFrames,
       );
       final mergedFeed = _takeMergedChunks(maxSamples: sliceSamples);
       if (mergedFeed == null || mergedFeed.samples.isEmpty) return;
