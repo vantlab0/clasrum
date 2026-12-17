@@ -37,6 +37,7 @@ import asyncio
 import logging
 import math
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Protocol, runtime_checkable
@@ -715,6 +716,13 @@ def _clamp01(value: float) -> float:
     return round(min(1.0, max(0.0, value)), 4)
 
 
+def _as_number(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def active_elements(document: dict[str, Any]) -> list[dict[str, Any]]:
     return [
         element
@@ -1000,6 +1008,8 @@ class BoardService:
             return existing
 
         document = await self.reconstruction_for_validation(db, lesson_id)
+        if event_type in NEW_ELEMENT_EVENTS:
+            payload = self._guard_new_element_payload(event_type, payload, document)
         resolved_element_id = self._resolve_element_id(
             event_type, payload, element_id=element_id, document=document,
             allowed_element_types=allowed_element_types,
@@ -1092,6 +1102,118 @@ class BoardService:
     ) -> dict[str, Any]:
         """Current document used for target validation."""
         return await self.reconstruct_document(db, lesson_id)
+
+    def _guard_new_element_payload(
+        self,
+        event_type: str,
+        payload: dict[str, Any],
+        document: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Keep an explicitly positioned new element off unrelated content.
+
+        The layout manager is the placement authority for tool calls, but some
+        paths hand ``append_event`` a position that was decided earlier: an
+        illustration region reserved before generation, an inline authored
+        plan, a legacy direct drawing tool.  Another write can claim that
+        region in between.  Re-validate at commit time and nudge the element
+        into the next free slot instead of persisting an overlap.  When the
+        workspace is genuinely full the event is rejected so the caller can
+        allocate the next workspace.
+        """
+        from app.board import layout
+
+        position = payload.get("position")
+        if not isinstance(position, Mapping):
+            return payload
+        try:
+            x = float(position.get("x"))
+            y = float(position.get("y"))
+        except (TypeError, ValueError):
+            return payload
+        if not (math.isfinite(x) and math.isfinite(y)):
+            return payload
+
+        element_view = {
+            "type": event_type,
+            "payload": payload,
+            "position": {"x": x, "y": y},
+            "size": payload.get("size"),
+        }
+        rect = layout.rect_from_element(element_view)
+        if rect is None:
+            return payload
+
+        group_id = payload.get("group_id")
+        parent_id = payload.get("parent_id")
+        group_id = str(group_id) if group_id else None
+        parent_id = str(parent_id) if parent_id else None
+
+        page_index = document_page_index(
+            {"payload": payload}, default=int(document.get("active_page") or 0)
+        )
+        page_document = document
+        if page_index != int(document.get("active_page") or 0):
+            page_document = {**document, "active_page": page_index}
+
+        state = layout.build_layout_state(page_document)
+        if state.collides(rect, group_id=group_id, parent_id=parent_id):
+            lane = layout.lane_for(event_type, payload)
+            resolved = layout.find_free_slot(
+                state,
+                rect,
+                group_id=group_id,
+                parent_id=parent_id,
+                area=layout.lane_rect(lane, state.config),
+            )
+            if resolved is None:
+                raise BoardValidationError(
+                    "no_board_space",
+                    "no free board region for this element; continue without it",
+                    retryable=True,
+                )
+            logger.info(
+                "board layout guard relocated %s from=(%.3f,%.3f,%.3f,%.3f) to=(%.3f,%.3f,%.3f,%.3f)",
+                event_type, rect.x, rect.y, rect.w, rect.h,
+                resolved.x, resolved.y, resolved.w, resolved.h,
+            )
+            rect = resolved
+            relocated = {
+                **payload,
+                "position": {"x": rect.x, "y": rect.y},
+                "size": {"w": rect.w, "h": rect.h},
+            }
+            region_value = payload.get("region")
+            if isinstance(region_value, Mapping):
+                # draw_plan / svg_illustration carry the reserved region twice;
+                # keeping only one of them in sync would re-open the overlap.
+                relocated["region"] = {
+                    **dict(region_value),
+                    "x": rect.x,
+                    "y": rect.y,
+                    "w": rect.w,
+                    "h": rect.h,
+                }
+            payload = relocated
+
+        # A size is part of the placement contract: clients must reserve the
+        # same box the layout measured, even when the caller only sent text.
+        size = payload.get("size")
+        if (
+            not isinstance(size, Mapping)
+            or not size.get("w")
+            or not size.get("h")
+        ):
+            payload = {
+                **payload,
+                "size": {"w": rect.w, "h": rect.h},
+            }
+        if (
+            layout.lane_for(event_type, payload) == layout.LANE_TEXT
+            and not _as_number(payload.get("max_width"))
+            and (payload.get("text") is not None or payload.get("latex") is not None)
+        ):
+            payload = {**payload, "max_width": rect.w}
+        return payload
 
     def _resolve_element_id(
         self,

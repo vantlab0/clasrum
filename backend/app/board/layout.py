@@ -105,7 +105,9 @@ class LayoutConfig:
     margin_x: float = 0.04
     margin_y: float = 0.045
     section_gap: float = 0.02
-    element_gap: float = 0.013
+    #: Chalk gap between unrelated elements. Mirrored by
+    #: BoardCollisionDetector.minimumGap / BoardPageFit.defaultGap in Flutter.
+    element_gap: float = 0.014
     max_content_width: float = 0.88
     min_width: float = 0.06
     min_height: float = 0.028
@@ -404,6 +406,107 @@ class LayoutState:
             for entry in self.entries
             if not entry.related_to(group_id, parent_id)
         )
+
+
+def _padded_rect(rect: Rect, gap: float) -> Rect:
+    """[rect] grown by half [gap] on each side (the collision test shape)."""
+    half = gap / 2.0
+    return Rect(rect.x - half, rect.y - half, rect.w + gap, rect.h + gap)
+
+
+def _blockers_of(
+    state: LayoutState,
+    rect: Rect,
+    *,
+    group_id: str | None,
+    parent_id: str | None,
+) -> list[Rect]:
+    """Unrelated occupied rects that make [rect] collide."""
+    padded = _padded_rect(rect, state.config.element_gap)
+    return [
+        entry.rect
+        for entry in state.entries
+        if not entry.related_to(group_id, parent_id) and padded.intersects(entry.rect)
+    ]
+
+
+def find_free_slot(
+    state: LayoutState,
+    target: Rect,
+    *,
+    group_id: str | None = None,
+    parent_id: str | None = None,
+    area: Rect | None = None,
+) -> Rect | None:
+    """Nearest collision-free slot for an explicitly positioned element.
+
+    The requested position is a preference, not a command.  The search keeps
+    the requested column and nudges the box down past every unrelated
+    obstacle (the natural "next free line" on a blackboard), then falls back
+    to a top-to-bottom scan of [area] (the element's lane) or the safe area.
+    Returns ``None`` only when the whole workspace is genuinely full, so
+    callers can allocate the next workspace instead of persisting an overlap.
+    """
+    config = state.config
+    safe = config.safe
+    w = min(max(target.w, config.min_width), safe.w)
+    h = min(max(target.h, config.min_height), safe.h)
+    x = min(max(target.x, safe.x), safe.x2 - w)
+    y = min(max(target.y, safe.y), safe.y2 - h)
+    scan_area = area if area is not None else safe
+    # A target wider/taller than the lane (long equation, big illustration)
+    # legitimately spans both lanes: scan the whole workspace for it.
+    if scan_area.w < w - EPS or scan_area.h < h - EPS:
+        scan_area = safe
+
+    def fits(rect: Rect) -> bool:
+        return not state.collides(rect, group_id=group_id, parent_id=parent_id)
+
+    # 1. Requested column, nudged down past blockers.
+    rect = Rect(x, y, w, h)
+    for _ in range(len(state.entries) + 1):
+        if fits(rect):
+            return rect
+        blockers = _blockers_of(
+            state, rect, group_id=group_id, parent_id=parent_id
+        )
+        if not blockers:  # pragma: no cover - fits() and blockers agree
+            return rect
+        next_y = max(block.y2 for block in blockers) + config.element_gap
+        if next_y + h > scan_area.y2 + EPS:
+            break
+        rect = Rect(x, next_y, w, h)
+
+    # 2. Last resort: first free slot in the lane, top to bottom.
+    scan_y = scan_area.y
+    while scan_y + h <= scan_area.y2 + EPS:
+        scan_x = scan_area.x
+        while scan_x + w <= scan_area.x2 + EPS:
+            candidate = Rect(scan_x, scan_y, w, h)
+            if fits(candidate):
+                return candidate
+            scan_x += config.step_x
+        scan_y += config.step_y
+    return None
+
+
+def collision_free_rect(
+    document: Mapping[str, Any] | None,
+    target: Rect,
+    *,
+    group_id: str | None = None,
+    parent_id: str | None = None,
+    area: Rect | None = None,
+    config: LayoutConfig = DEFAULT_CONFIG,
+) -> Rect | None:
+    """Free-space allocator over a document snapshot (see [find_free_slot])."""
+    return find_free_slot(
+        build_layout_state(document, config),
+        target,
+        group_id=group_id,
+        parent_id=parent_id,
+        area=area,
+    )
 
 
 @dataclass
@@ -1585,9 +1688,11 @@ __all__ = [
     "board_layout_lock",
     "build_layout_state",
     "choose_region",
+    "collision_free_rect",
     "estimate_equation_size",
     "estimate_table_size",
     "estimate_text_size",
+    "find_free_slot",
     "layout_plan",
     "lane_for",
     "lane_rect",

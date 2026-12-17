@@ -50,9 +50,17 @@ from app.board.drawing_protocol import (
     plan_total_duration_ms,
 )
 from app.board.registry import ToolRegistry
-from app.board.service import EVENT_SVG_ILLUSTRATION, BoardService, active_elements
+from app.board.service import (
+    EVENT_CLEAR,
+    EVENT_SVG_ILLUSTRATION,
+    BoardEventRecord,
+    BoardService,
+    BoardValidationError,
+    active_elements,
+)
 from app.board.svg_sanitizer import sanitize_svg
 from app.config import get_settings
+from app.db.constants import BoardEventSource
 from app.db.models import Lesson, LessonBoardEvent, LessonCheckpoint, LessonPlan, LessonTranscriptEntry
 from app.realtime.transcript_triggers import (
     DEFAULT_COOLDOWN_MS,
@@ -1487,6 +1495,9 @@ class BoardIntentHandler:
                         "page_id": f"page_{active_page + 1}",
                         "transition_id": "page_" + uuid.uuid4().hex[:24],
                         "reason": "visual_full",
+                        # Persist the workspace origin with the allocation so the
+                        # client never has to repack (or overlap) history.
+                        "world_origin_x": layout.world_origin_for_new_workspace(document),
                     },
                     source=BoardEventSource.SYSTEM,
                     animate=False,
@@ -1655,7 +1666,7 @@ class BoardIntentHandler:
             duplicate = duplicate_plan_result(document, context.intent)
             if duplicate is not None:
                 return duplicate
-            record = await self._board.append_event(
+            record = await self._append_visual_event(
                 db,
                 lesson_id,
                 "draw_plan",
@@ -1786,7 +1797,7 @@ class BoardIntentHandler:
                 raise IntentHandlingError(
                     "illustration request was superseded", code="stale_drawing", retryable=False
                 )
-            record = await self._board.append_event(
+            record = await self._append_visual_event(
                 db,
                 lesson_id,
                 EVENT_SVG_ILLUSTRATION,
@@ -1822,6 +1833,66 @@ class BoardIntentHandler:
             "plan": {"title": title, "element_count": 1, "complete": True},
             "cue_phrases": [],
         }
+
+    async def _append_visual_event(
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        event_type: str,
+        payload: dict[str, Any],
+        *,
+        source: str,
+        animate: bool,
+        event_id: str,
+    ) -> BoardEventRecord:
+        """Append a positioned visual, allocating the next workspace if full.
+
+        The drawing region is reserved before generation, so a concurrent
+        write can claim it in between and the commit-time guard reports
+        ``no_board_space``. The correct continuation is the next workspace to
+        the right (history is never cleared), not dropping the illustration.
+        """
+        try:
+            return await self._board.append_event(
+                db,
+                lesson_id,
+                event_type,
+                payload,
+                source=source,
+                animate=animate,
+                event_id=event_id,
+            )
+        except BoardValidationError as exc:
+            if exc.code != "no_board_space":
+                raise
+            document = await self._board.reconstruct_document(db, lesson_id)
+            active_page = int(document.get("active_page") or 0)
+            await self._board.append_event(
+                db,
+                lesson_id,
+                EVENT_CLEAR,
+                {
+                    "scope": "all",
+                    "page_transition": True,
+                    "from_page": active_page,
+                    "to_page": active_page + 1,
+                    "page_id": f"page_{active_page + 1}",
+                    "transition_id": "page_" + uuid.uuid4().hex[:24],
+                    "reason": "visual_full",
+                    "world_origin_x": layout.world_origin_for_new_workspace(document),
+                },
+                source=BoardEventSource.SYSTEM,
+                animate=False,
+            )
+            return await self._board.append_event(
+                db,
+                lesson_id,
+                event_type,
+                payload,
+                source=source,
+                animate=animate,
+                event_id=event_id,
+            )
 
     async def _emit_drawing_failed(
         self, lesson_id: str, request_id: str, record: Any, *, message: str

@@ -171,6 +171,11 @@ class _LiveScreenState extends State<LiveScreen>
   bool _orientationRequested = false;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
+
+  /// True while board-driven extent/bounds updates are being applied. Those
+  /// updates notify the viewport listener too, but they are not the student
+  /// exploring: they must never disable following.
+  bool _syncingBoardLayout = false;
   double _gestureBaseScale = 1.0;
   bool _isScaling = false;
 
@@ -205,16 +210,15 @@ class _LiveScreenState extends State<LiveScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _boardController = BlackboardController();
-    _boardController.addListener(_syncCanvasViewport);
-    _viewportController = BoardViewportController(tickerProvider: this);
+    _boardController.addListener(_handleBoardChanged);
+    // The live classroom is a continuous world on every device class, so the
+    // viewport follows the tutor even on wide desktop/web screens. Without
+    // forceAutoPan, follow/focus silently no-op above the mobile breakpoint.
+    _viewportController = BoardViewportController(
+      tickerProvider: this,
+      forceAutoPan: true,
+    );
     _viewportController.addListener(_onCanvasViewportChanged);
-    // Track board content bounds so the viewport can clamp panning.
-    _boardController.addListener(() {
-      if (!mounted) return;
-      _syncBoardViewportBounds();
-      // Measured bounds are written during paint; check after that frame.
-      _scheduleBoardBoundsSync(follow: true);
-    });
     _boardController.renderCache.bounds.onChanged = _handleRenderBoundsChanged;
     _boardController.onBackfillRequested = (afterSequence) {
       unawaited(widget.client.backfill(afterSequence: afterSequence));
@@ -527,6 +531,23 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
+  /// One board change = one layout sync: world extent first, then content
+  /// bounds. Both notify the viewport, so they run under
+  /// [_syncingBoardLayout]: those notifications are not the student exploring
+  /// and must never disable following.
+  void _handleBoardChanged() {
+    if (!mounted) return;
+    _syncingBoardLayout = true;
+    try {
+      _syncCanvasViewport();
+      _syncBoardViewportBounds();
+    } finally {
+      _syncingBoardLayout = false;
+    }
+    // Measured bounds are written during paint; check after that frame.
+    _scheduleBoardBoundsSync(follow: true);
+  }
+
   /// Recomputes the viewport extent from raw (unclamped) measured bounds.
   /// Clamping here would make content below the current extent invisible to
   /// the extent calculation, so auto-follow could never scroll down to it.
@@ -540,7 +561,10 @@ class _LiveScreenState extends State<LiveScreen>
     _viewportController.onContentBoundsChanged(bounds);
   }
 
-  void _handleRenderBoundsChanged() => _scheduleBoardBoundsSync();
+  // Bounds are written during paint. A new measurement is the first moment
+  // follow can actually target the new content, so treat it as a follow
+  // opportunity (followLatestContent no-ops when already visible).
+  void _handleRenderBoundsChanged() => _scheduleBoardBoundsSync(follow: true);
 
   void _scheduleBoardBoundsSync({bool follow = false}) {
     _boundsSyncFollow = _boundsSyncFollow || follow;
@@ -891,6 +915,12 @@ class _LiveScreenState extends State<LiveScreen>
   /// the blackboard controller's ordered queue and chalk animation.
   void _releaseBoardEventToController(BoardEvent event) {
     _boardController.enqueue(event);
+    // A highlight is an instruction to look at something: bring its targets
+    // into the comfortable viewing area (no-op when already visible).
+    if (event.kind == BoardEventType.highlight ||
+        event.kind == BoardEventType.highlightEquation) {
+      _focusOnEventTargets(event);
+    }
     // Segment-engine operations are acknowledged only after the event has
     // entered the ordered board queue (never before rendering can happen).
     final operationId = event.payload['operation_id']?.toString();
@@ -904,9 +934,35 @@ class _LiveScreenState extends State<LiveScreen>
     if (_isFullBoardClear(event)) _recycleViewportAfterClear();
   }
 
+  void _focusOnEventTargets(BoardEvent event) {
+    final targetIds = <String>[];
+    final rawTargetIds = event.payload['target_ids'];
+    if (rawTargetIds is List) {
+      for (final id in rawTargetIds) {
+        if (id != null) targetIds.add(id.toString());
+      }
+    }
+    final single = event.payload['target_id'];
+    if (single != null) targetIds.add(single.toString());
+    if (targetIds.isEmpty) return;
+    unawaited(_viewportController.focusOnElements(
+      targetIds,
+      document: _boardController.document.asCanvas(),
+      measuredBounds: Map<String, BoardRect>.fromEntries(
+        _boardController.renderCache.bounds.entries,
+      ),
+      priority: 'high',
+    ));
+  }
+
   /// While the student explores older material, do not yank the canvas back
   /// to the live teaching position; following resumes when they return.
   void _onCanvasViewportChanged() {
+    // Board-driven extent/bounds updates and programmatic follow animations
+    // pass through intermediate offsets that are still far from the latest
+    // content. Suspending follow on those frames would cancel the very
+    // animation bringing the viewport there.
+    if (_syncingBoardLayout || _viewportController.isAnimating) return;
     final visible = _viewportController.visibleRect;
     final latest = _boardController.liveDocument.worldExtent;
     final nearLatest = visible.right >= latest - visible.w * 0.35;
@@ -2391,6 +2447,7 @@ class _LiveScreenState extends State<LiveScreen>
                 );
               },
               onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
+              onPanCancel: () => _viewportController.onManualInteractionEnd(),
               onScaleStart: (_) {
                 _isScaling = true;
                 _gestureBaseScale = _viewportController.scale;

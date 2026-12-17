@@ -10,9 +10,11 @@ from app.board.layout import (
     LayoutNoSpaceError,
     Rect,
     build_layout_state,
+    collision_free_rect,
     estimate_equation_size,
     estimate_table_size,
     estimate_text_size,
+    find_free_slot,
     lane_rect,
 )
 
@@ -416,3 +418,65 @@ def test_text_flows_beside_bottom_left_avatar_instead_of_new_page():
     # Two-line blocks at the lane width: fewer lines fit than on a full-width
     # page, but at least one block must land beside the avatar band.
     assert len(placed) >= 5
+
+
+# ---------------------------------------------------------------------------
+# Free-space allocation for explicitly positioned elements
+# ---------------------------------------------------------------------------
+
+
+def _occupied(x: float, y: float, w: float, h: float, element_id: str = "existing") -> dict:
+    return {
+        "element_id": element_id,
+        "type": "write_text",
+        "payload": {"text": "already here", "position": {"x": x, "y": y}, "size": {"w": w, "h": h}},
+        "position": {"x": x, "y": y},
+        "size": {"w": w, "h": h},
+    }
+
+
+def test_free_slot_keeps_a_clear_requested_position():
+    state = build_layout_state({"elements": [_occupied(0.04, 0.05, 0.40, 0.08)]})
+    target = Rect(0.04, 0.40, 0.40, 0.08)
+    resolved = find_free_slot(state, target)
+    assert resolved == target
+
+
+def test_free_slot_nudges_down_past_unrelated_content():
+    state = build_layout_state({"elements": [_occupied(0.04, 0.10, 0.40, 0.10)]})
+    target = Rect(0.04, 0.10, 0.40, 0.08)
+    resolved = find_free_slot(state, target)
+    assert resolved is not None
+    # Same column, below the blocker plus the chalk gap.
+    assert resolved.x == pytest.approx(0.04)
+    assert resolved.y >= 0.10 + 0.10 + state.config.element_gap - 1e-6
+    assert not state.collides(resolved)
+
+
+def test_free_slot_allows_intentional_same_group_overlap():
+    state = build_layout_state(
+        {
+            "elements": [
+                {**_occupied(0.10, 0.10, 0.30, 0.10), "group_id": "diagram_1"}
+            ]
+        }
+    )
+    target = Rect(0.10, 0.10, 0.30, 0.10)
+    resolved = find_free_slot(state, target, group_id="diagram_1")
+    assert resolved == target
+
+
+def test_free_slot_returns_none_when_workspace_is_full():
+    state = build_layout_state({"elements": [_occupied(0.0, 0.0, 1.0, 1.0)]})
+    assert find_free_slot(state, Rect(0.2, 0.2, 0.2, 0.1)) is None
+
+
+def test_collision_free_rect_uses_document_obstacles():
+    document = {"elements": [_occupied(0.04, 0.05, 0.40, 0.20)]}
+    resolved = collision_free_rect(document, Rect(0.04, 0.05, 0.30, 0.08))
+    assert resolved is not None
+    assert resolved.y >= 0.25 - 1e-6
+    # The same rect on an empty board is preserved exactly.
+    assert collision_free_rect({"elements": []}, Rect(0.04, 0.05, 0.30, 0.08)) == Rect(
+        0.04, 0.05, 0.30, 0.08
+    )

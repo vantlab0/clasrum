@@ -49,6 +49,21 @@ void main() {
     expect(liveScreen, contains('canvasMode: true'));
   });
 
+  test('viewport follows on every screen size without self-suspending', () {
+    // Desktop/web used to sit above the mobile breakpoint, where follow and
+    // focus silently no-op. Board-driven extent/bounds updates and their
+    // animations notify the viewport too; those notifications must not be
+    // mistaken for the student panning away and cancel following.
+    expect(liveScreen, contains('forceAutoPan: true'));
+    expect(liveScreen, contains('_syncingBoardLayout'));
+    expect(
+      liveScreen,
+      contains(
+        'if (_syncingBoardLayout || _viewportController.isAnimating) return;',
+      ),
+    );
+  });
+
   test('wave bars show only while listening, mic icon otherwise', () {
     expect(liveScreen, contains('final showingWave = listening;'));
     expect(liveScreen, isNot(contains('idleWaveLevels')));

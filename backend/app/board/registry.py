@@ -670,6 +670,11 @@ class ToolRegistry:
                 )
         except IntentHandlingError as exc:
             result = exc.to_tool_result()
+        except BoardValidationError as exc:
+            # Placement can fail at commit time (a reserved region was taken by
+            # a concurrent write): report the stable board error instead of an
+            # opaque internal_error.
+            result = exc.to_tool_result()
         except Exception:  # pragma: no cover - defensive: never kill a background task
             logger.exception("illustration.generate.failed lesson=%s", lesson_id)
             result = {

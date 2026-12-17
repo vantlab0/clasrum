@@ -348,5 +348,30 @@ void main() {
       await c.animateToWorldX(2.5, animate: false);
       expect(c.offset.dx, closeTo(2.5, 1e-6));
     });
+
+    test('desktop follows the newest world content when forceAutoPan is on', () async {
+      final c = BoardViewportController(forceAutoPan: true)
+        ..onViewportSizeChanged(const Size(1024, 768))
+        ..setHorizontalExtent(8.0);
+      await c.followLatestContent(
+        contentBounds: const BoardRect(0, 0, 7.6, 1.0),
+        animate: false,
+      );
+      // The newest slice (x≈7.4) is on screen, not the world centre (3.8).
+      expect(c.visibleRect.right, greaterThanOrEqualTo(7.4));
+      expect(c.offset.dx, greaterThan(5.0));
+    });
+
+    test('desktop without forceAutoPan keeps following disabled', () async {
+      final c = BoardViewportController()
+        ..onViewportSizeChanged(const Size(1024, 768))
+        ..setHorizontalExtent(8.0);
+      expect(c.autoPanEnabled, isFalse);
+      await c.followLatestContent(
+        contentBounds: const BoardRect(0, 0, 7.6, 1.0),
+        animate: false,
+      );
+      expect(c.offset, Offset.zero);
+    });
   });
 }
