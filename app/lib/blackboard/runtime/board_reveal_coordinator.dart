@@ -144,13 +144,12 @@ class _ResponseState {
 /// is strict board-sequence order; the existing chalk animation scheduler
 /// then paces the visual reveal inside each released event.
 ///
-/// Write-before-speak (product policy): `write_on_board` events (text,
-/// headings, definitions, lists, equations, highlights) are ALSO released
-/// immediately on arrival — the tutor executes the write tool first, the
-/// student sees the line appear, and only then does the tutor speak about
-/// it. Speech-sync holding now applies only to non-write synced events
-/// (drawings/graphs). Adopted/low-confidence early-release logic below
-/// remains for those held types.
+/// Write-before-speak (product policy): an ADOPTED event (produced by a
+/// silent tool response, re-associated to the speaking continuation by the
+/// manifest) is released as soon as the owning response is audibly playing,
+/// unless the manifest supplied an explicit reveal sample for it. All other
+/// synced events, including text writes, follow their measured playback
+/// position so future content never appears before its explanation.
 ///
 /// Accuracy is segment-level, not word-level: Qwen exposes transcript
 /// deltas/done and sequenced audio but no word timestamps, and native
@@ -235,8 +234,7 @@ class BoardRevealCoordinator {
     final passthrough = !enabled ||
         responseId == null ||
         responseId.isEmpty ||
-        _isManagementEvent(event) ||
-        _isWriteEvent(event);
+        _isManagementEvent(event);
     var ordinal = 0;
     _ResponseState? state;
     if (!passthrough) {
@@ -285,7 +283,6 @@ class BoardRevealCoordinator {
           responseId == null ||
           responseId.isEmpty ||
           _isManagementEvent(event) ||
-          _isWriteEvent(event) ||
           state == null ||
           state.playbackCompleted;
       final item = _PendingEvent(
@@ -511,32 +508,15 @@ class BoardRevealCoordinator {
   // Release engine
   // ------------------------------------------------------------------------
 
-  // SVG illustrations are generated asynchronously by the text model and
-  // arrive after their producing response has already been spoken. Hold them
-  // for speech would delay an already-finished explanation, so reveal them
-  // immediately like board-management events.
+  // Board-management events have no spoken counterpart: they must apply in
+  // order and never wait for audio that will not mention them. SVG
+  // illustrations are NOT management: when they carry a spoken anchor they
+  // are revealed with their explanation (late arrivals flush on completion).
   bool _isManagementEvent(BoardEvent event) =>
       event.kind == BoardEventType.clear ||
       event.kind == BoardEventType.erase ||
       event.kind == BoardEventType.eraseElement ||
-      event.kind == BoardEventType.viewportFocus ||
-      event.kind == BoardEventType.svgIllustration;
-
-  /// Write-tool events reveal immediately on arrival (write-before-speak):
-  /// the tutor calls `write_on_board` first, the student sees the line, and
-  /// only then does the tutor speak about it. Speech-sync (manifest anchors)
-  /// no longer gates these event kinds.
-  bool _isWriteEvent(BoardEvent event) =>
-      event.kind == BoardEventType.writeText ||
-      event.kind == BoardEventType.writeHeading ||
-      event.kind == BoardEventType.writeDefinition ||
-      event.kind == BoardEventType.writeBulletList ||
-      event.kind == BoardEventType.writeTable ||
-      event.kind == BoardEventType.updateText ||
-      event.kind == BoardEventType.writeEquation ||
-      event.kind == BoardEventType.updateEquation ||
-      event.kind == BoardEventType.highlight ||
-      event.kind == BoardEventType.highlightEquation;
+      event.kind == BoardEventType.viewportFocus;
 
   void _insertPending(_PendingEvent item) {
     final sequence = item.event.sequence;
@@ -633,9 +613,10 @@ class BoardRevealCoordinator {
     // Write-before-speak for ADOPTED events only: the tutor wrote this
     // content before speaking about it, so show it as soon as the owning
     // response is audibly playing (played > 0) instead of waiting for a
-    // mid-response anchor estimate. Natively-produced events keep strict
-    // speech synchronization below.
-    if (item.adopted) {
+    // mid-response anchor estimate. When the manifest carries an explicit
+    // reveal sample for this event, that measured position wins: never
+    // reveal ahead of the speech that belongs to it.
+    if (item.adopted && !_manifestRevealByEventId.containsKey(item.event.eventId)) {
       final adoptedPlayed = _playedSamplesFor(state);
       if (adoptedPlayed != null && adoptedPlayed > 0) return true;
     }

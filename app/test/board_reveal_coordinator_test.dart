@@ -275,7 +275,7 @@ void main() {
     expect(sequences(), [1, 2], reason: 'completion flushes unresolved events in order');
   });
 
-  test('13. late SVG completion reveals immediately, without waiting for speech', () {
+  test('13. late SVG completion follows its spoken explanation', () {
     coordinator.enqueue(syncEvent(
       sequence: 1,
       eventId: 'svg1',
@@ -287,10 +287,13 @@ void main() {
         'position': <String, dynamic>{'x': 0.5, 'y': 0.5},
       },
     ));
-    expect(sequences(), [1], reason: 'generated SVG appears as soon as it arrives');
+    expect(sequences(), isEmpty,
+        reason: 'a diagram carrying a spoken anchor waits for it');
     manifest('r1', totalSamples: 48000, revealByEventId: {'svg1': 36000});
     coordinator.onPlaybackProgress(progress('r1', played: 10000, fed: 48000, total: 48000));
-    expect(sequences(), [1], reason: 'no duplicate reveal after speech sync');
+    expect(sequences(), isEmpty, reason: 'not yet at the diagram explanation');
+    coordinator.onPlaybackProgress(progress('r1', played: 36000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'diagram appears at its spoken segment');
   });
 
   test('13b. SVG arriving after its response finished playing releases at once', () {
@@ -338,12 +341,9 @@ void main() {
     coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
     expect(released, isEmpty, reason: 'no manifest yet: held, not dumped by other audio');
     manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
-    // Write-before-speak: adopted events (written by the silent tool
-    // response before speaking) release as soon as the owning response is
-    // audibly playing — here playback is already at 6000 samples when the
-    // manifest re-associates the event, so it shows immediately instead of
-    // waiting for the 12000 anchor estimate.
-    expect(sequences(), [1], reason: 'adopted event released at audible playback');
+    // A measured reveal sample for the adopted event wins over the
+    // write-before-speak shortcut: it must not appear ahead of its speech.
+    expect(released, isEmpty, reason: 'held until the measured anchor');
     coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
     expect(sequences(), [1], reason: 'released once against the speaking response playback');
   });
@@ -541,14 +541,13 @@ void main() {
         sequence: 1, eventId: 'e1', responseId: 'r_tool', anchor: 'welcome to matrices'));
     coordinator.onPlaybackProgress(progress('r_speech', played: 6000, fed: 48000, total: 48000));
     manifest('r_speech', totalSamples: 48000, revealByEventId: {'e1': 12000});
-    // Adopted event: playback of r_speech is already audible (6000), so
-    // write-before-speak releases it at re-association; cancelling the
-    // producing tool response afterwards cannot un-release it.
-    expect(sequences(), [1], reason: 'adopted event released at audible playback');
+    // Measured anchor: held until its spoken position.
+    expect(released, isEmpty, reason: 'held until the measured anchor');
+    coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'released at its spoken position');
     coordinator.cancelResponse('r_tool');
     expect(coordinator.pendingCount, 0,
         reason: 'speech-owned event survives tool-response cancellation');
-    coordinator.onPlaybackProgress(progress('r_speech', played: 12000, fed: 48000, total: 48000));
     expect(sequences(), [1]);
   });
 
@@ -566,7 +565,7 @@ void main() {
         reason: 'per-response state must not grow forever');
   });
 
-  test('write-before-speak: write_text reveals immediately on arrival, before speech', () {
+  test('write_text is revealed at its spoken position, not on arrival', () {
     coordinator.enqueue(syncEvent(
       sequence: 1,
       eventId: 'w1',
@@ -574,15 +573,18 @@ void main() {
       anchor: 'photosynthesis is the process',
       type: 'write_text',
     ));
-    expect(sequences(), [1],
-        reason: 'the write tool executed first: student sees it before hearing about it');
-    // Manifest/playback arriving later must not re-release it.
+    expect(sequences(), isEmpty,
+        reason: 'board content must not appear before its explanation');
     manifest('r1', totalSamples: 48000, revealByEventId: {'w1': 24000});
+    coordinator.onPlaybackProgress(progress('r1', played: 12000, fed: 48000, total: 48000));
+    expect(sequences(), isEmpty, reason: 'still before the spoken line');
+    coordinator.onPlaybackProgress(progress('r1', played: 24000, fed: 48000, total: 48000));
+    expect(sequences(), [1], reason: 'released exactly at the spoken anchor');
     coordinator.onPlaybackProgress(progress('r1', played: 48000, fed: 48000, total: 48000));
-    expect(sequences(), [1]);
+    expect(sequences(), [1], reason: 'never released twice');
   });
 
-  test('write-before-speak: equation and definition writes also reveal immediately', () {
+  test('equation and definition writes follow their own anchors in order', () {
     coordinator.enqueue(syncEvent(
       sequence: 1,
       eventId: 'w1',
@@ -599,7 +601,12 @@ void main() {
       type: 'write_definition',
       payload: const <String, dynamic>{'term': 'Fractions', 'text': 'A fraction shows a part of a whole.'},
     ));
-    expect(sequences(), [1, 2], reason: 'all write kinds appear on arrival, in order');
+    manifest('r1', totalSamples: 48000, revealByEventId: {'w1': 12000, 'w2': 36000});
+    coordinator.onPlaybackProgress(progress('r1', played: 12000, fed: 48000, total: 48000));
+    expect(sequences(), [1]);
+    expect(coordinator.pendingCount, 1);
+    coordinator.onPlaybackProgress(progress('r1', played: 36000, fed: 48000, total: 48000));
+    expect(sequences(), [1, 2]);
   });
 
   test('integration: cancelled sequence is skipped in a real controller', () {
@@ -636,9 +643,8 @@ void main() {
     coord.enqueue(textEvent(1, 'a', 'Alpha'));
     coord.enqueue(textEvent(2, 'b', 'Beta'));
     coord.enqueue(textEvent(3, 'c', 'Gamma'));
-    // Write-before-speak: write_text events appear on arrival, before speech.
-    expect(controller.document.elements.values.map((e) => e.payload['text']),
-        ['Alpha', 'Beta', 'Gamma']);
+    // Speech-synchronized writes: nothing appears before its explanation.
+    expect(controller.document.elements.values, isEmpty);
     coord.onManifest(<String, dynamic>{
       'response_id': 'r1',
       'total_samples': 48000,
@@ -650,12 +656,14 @@ void main() {
       ],
     });
     coord.onPlaybackProgress(progress('r1', played: 5000, fed: 48000, total: 48000));
-    // Already-released writes stay visible even if speech is interrupted.
     expect(controller.document.elements.values.map((e) => e.payload['text']),
-        ['Alpha', 'Beta', 'Gamma']);
+        ['Alpha']);
 
-    // Barge-in cancels the speech; already-written lines remain on the board.
+    // Barge-in cancels the unspoken speech: Beta/Gamma never appear, while
+    // the already-heard line stays on the board.
     coord.cancelResponse('r1');
+    expect(controller.document.elements.values.map((e) => e.payload['text']),
+        ['Alpha']);
     final delta = BoardEvent.fromJson(<String, dynamic>{
       'event_id': 'd',
       'session_id': 'lesson-1',
@@ -688,8 +696,8 @@ void main() {
     coord.onPlaybackProgress(progress('r2', played: 10, fed: 48000, total: 48000));
     expect(
       controller.document.elements.values.map((e) => e.payload['text']),
-      ['Alpha', 'Beta', 'Gamma', 'Delta'],
-      reason: 'written lines stay visible after interruption; stream stays live',
+      ['Alpha', 'Delta'],
+      reason: 'heard lines stay visible; cancelled ones never appear; stream stays live',
     );
   });
 }

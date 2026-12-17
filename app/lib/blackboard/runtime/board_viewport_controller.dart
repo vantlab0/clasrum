@@ -8,7 +8,6 @@ import 'package:flutter/scheduler.dart' show TickerProvider;
 
 import '../model/board_document.dart';
 import '../model/board_geometry.dart';
-import '../model/board_transform.dart';
 
 /// Intelligent blackboard viewport controller.
 ///
@@ -136,6 +135,21 @@ class BoardViewportController extends ChangeNotifier {
       _normalizedScale,
       animate: animate,
     );
+  }
+
+  /// Animate the continuous world so [worldX] is at the left edge of the
+  /// viewport. This is the infinite-canvas navigation primitive; there is no
+  /// page index involved.
+  Future<void> animateToWorldX(double worldX, {bool animate = true}) {
+    final target = Offset(
+      worldX.clamp(0.0, math.max(0.0, _horizontalExtent)),
+      _normalizedOffset.dy,
+    );
+    if (_animationController == null) {
+      setViewport(target, _normalizedScale);
+      return Future<void>.value();
+    }
+    return _animateTo(target, _normalizedScale, animate: animate);
   }
 
   // -------------------------------------------------------- configuration --
@@ -328,11 +342,13 @@ class BoardViewportController extends ChangeNotifier {
     final bounds = contentBounds ?? _contentBounds;
     if (bounds == null || bounds.isEmpty) return Future<void>.value();
     final target = _targetForLatestContent(bounds: bounds);
+    final visible = _visibleRectFor(target.$1, target.$2);
+    // Only the newest slice of the world needs to be comfortably visible.
     final targetRect = BoardRect(
-      bounds.x,
-      math.max(0.0, bounds.bottom - _visibleRectFor(target.$1, target.$2).h * 0.35),
-      bounds.w,
-      math.min(bounds.h, _visibleRectFor(target.$1, target.$2).h * 0.35),
+      math.max(bounds.x, bounds.right - visible.w * 0.5),
+      math.max(0.0, bounds.bottom - visible.h * 0.35),
+      math.min(bounds.w, visible.w * 0.5),
+      math.min(bounds.h, visible.h * 0.35),
     );
     if (_isComfortablyVisible(targetRect)) return Future<void>.value();
     return _animateTo(target.$1, target.$2, animate: animate);
@@ -433,7 +449,9 @@ class BoardViewportController extends ChangeNotifier {
         minY = contentMinY;
         maxY = contentMaxY;
       }
-      maxX = maxX.clamp(0.0, (1.0 - visibleW).clamp(0.0, 1.0));
+      // Never clamp the world to one viewport width: the horizontal canvas
+      // may span many workspaces and every one of them must stay reachable.
+      maxX = maxX.clamp(0.0, (_horizontalExtent - visibleW).clamp(0.0, _horizontalExtent));
       maxY = maxY.clamp(0.0, (_contentExtent - visibleH).clamp(0.0, _contentExtent));
       if (maxX < minX) maxX = minX;
       if (maxY < minY) maxY = minY;
@@ -460,7 +478,7 @@ class BoardViewportController extends ChangeNotifier {
     targetScale = targetScale.clamp(minScale, maxScale);
     final effectiveScale = math.max(_normalizedScale, targetScale);
 
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, 1.0);
+    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
     final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
 
     final targetOffset = Offset(
@@ -473,14 +491,17 @@ class BoardViewportController extends ChangeNotifier {
   (Offset, double) _targetForLatestContent({BoardRect? bounds}) {
     final rect = bounds ?? _contentBounds;
     final effectiveScale = _normalizedScale.clamp(minScale, maxScale);
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, 1.0);
+    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
     final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
     if (rect == null || rect.isEmpty) {
       return (_clampOffsetValue(_normalizedOffset, scale: effectiveScale), effectiveScale);
     }
     final bottom = rect.bottom + latestContentHeadroom * visibleH;
     final targetY = bottom - visibleH;
-    final targetX = rect.centerX - visibleW / 2;
+    // Follow the newest content, not the center of the whole world: on a long
+    // lesson the union bounds span many workspaces, and centering it would
+    // park the viewport in the middle of old material instead of the lesson.
+    final targetX = rect.right + latestContentHeadroom * visibleW - visibleW;
     return (
       _clampOffsetValue(Offset(targetX, targetY), scale: effectiveScale),
       effectiveScale,

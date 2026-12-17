@@ -474,7 +474,11 @@ class ToolRegistry:
             fetch_recent_transcript,
             summarize_board,
         )
-        from app.board.layout import LayoutNoSpaceError, board_layout_lock
+        from app.board.layout import (
+            LayoutNoSpaceError,
+            board_layout_lock,
+            world_origin_for_new_workspace,
+        )
         from app.board.intent_handler import (
             RESERVED_DRAWING_HEIGHT,
             RESERVED_DRAWING_WIDTH,
@@ -544,7 +548,8 @@ class ToolRegistry:
                         "retryable": True,
                     }
                 await self._append_page_transition(
-                    db, lesson_id, active_page, reason="visual_full"
+                    db, lesson_id, active_page, reason="visual_full",
+                    world_origin_x=world_origin_for_new_workspace(document),
                 )
                 document = await self._board.reconstruct_document(db, lesson_id)
                 manager = layout.BlackboardLayoutManager(document)
@@ -981,9 +986,15 @@ class ToolRegistry:
         return parsed
 
     async def _append_page_transition(
-        self, db: AsyncSession, lesson_id: str, active_page: int, *, reason: str
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        active_page: int,
+        *,
+        reason: str,
+        world_origin_x: float | None = None,
     ) -> int:
-        """Persist one fresh-page transition event; returns the new page index.
+        """Persist one fresh-workspace allocation; returns the new page index.
 
         Idempotent per lesson: a retry for the same ``from_page`` returns
         the already-allocated ``to_page`` without persisting a duplicate
@@ -994,19 +1005,22 @@ class ToolRegistry:
         if active_page in recorded:
             return recorded[active_page]
         transition_id = "page_" + uuid.uuid4().hex[:24]
+        payload = {
+            "scope": "all",
+            "page_transition": True,
+            "from_page": active_page,
+            "to_page": to_page,
+            "page_id": f"page_{to_page}",
+            "transition_id": transition_id,
+            "reason": reason,
+        }
+        if world_origin_x is not None:
+            payload["world_origin_x"] = world_origin_x
         await self._board.append_event(
             db,
             lesson_id,
             EVENT_CLEAR,
-            {
-                "scope": "all",
-                "page_transition": True,
-                "from_page": active_page,
-                "to_page": to_page,
-                "page_id": f"page_{to_page}",
-                "transition_id": transition_id,
-                "reason": reason,
-            },
+            payload,
             source=BoardEventSource.SYSTEM,
             animate=False,
         )
@@ -1047,6 +1061,7 @@ class ToolRegistry:
         from app.board.layout import (
             LayoutNoSpaceError,
             board_layout_lock,
+            world_origin_for_new_workspace,
         )
 
         # Allocation and commit are one transaction per lesson: two concurrent
@@ -1090,7 +1105,8 @@ class ToolRegistry:
                             retryable=True,
                         ) from None
                     await self._append_page_transition(
-                        db, lesson_id, active_page, reason="layout_full"
+                        db, lesson_id, active_page, reason="layout_full",
+                        world_origin_x=world_origin_for_new_workspace(document),
                     )
                     document = await self._board.reconstruct_document(db, lesson_id)
                     payload = BlackboardLayoutManager(document).place_text(original_payload)

@@ -230,7 +230,10 @@ class BlackboardView extends StatelessWidget {
             }
             final document =
                 canvasMode ? controller.document.asCanvas() : controller.document;
-            final narrow = _isNarrowBoard(size);
+            // Vertical reading reflow is for a single legacy board page only.
+            // The continuous world keeps its two-lane authoritative layout and
+            // is navigated by pan/zoom on every device class.
+            final narrow = _isNarrowBoard(size) && !canvasMode;
             final reflow = BoardVerticalLayout.positions(
               document: document,
               narrow: narrow,
@@ -400,8 +403,16 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   @override
   Widget build(BuildContext context) {
     final document = widget.document;
-    final equations =
-        document.elementsInPaintOrder.where((e) => e.isLatex || e.hasRichText || e.isTable);
+    // Only the visible world slice can produce pixels. Querying the spatial
+    // index keeps this rebuild proportional to the screen, not the lesson.
+    final visible = widget.transform.visibleLogicalRect.inflate(0.10);
+    final candidates = <BoardElement>[
+      ...document.elementsForLayerInRect(2, visible),
+      ...document.elementsForLayerInRect(3, visible),
+    ];
+    final equations = candidates
+        .where((e) => e.isLatex || e.hasRichText || e.isTable)
+        .toList(growable: false);
     return IgnorePointer(
       child: Stack(
         clipBehavior: Clip.hardEdge,
@@ -1146,7 +1157,9 @@ class _BoardPainter extends CustomPainter {
     int layer,
     BoardRect visible,
   ) {
-    for (final element in document.elementsForLayer(layer)) {
+    // Visible-region query through the document's spatial index: a long
+    // lesson never costs one full element scan per layer per frame.
+    for (final element in document.elementsForLayerInRect(layer, visible)) {
       final resolved = animations.resolvedPosition(
         element.elementId,
         reflow[element.elementId] ?? element.position ?? BoardPoint.zero,

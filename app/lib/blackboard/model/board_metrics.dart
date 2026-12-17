@@ -89,7 +89,7 @@ class BoardBoundsEstimator {
     final position = element.position;
     final declared = element.declaredBounds;
     if (declared != null && !declared.isEmpty) {
-      return declared.clampToExtent(verticalExtent);
+      return declared.clampToWorldExtent(verticalExtent);
     }
 
     switch (element.kind) {
@@ -134,7 +134,7 @@ class BoardBoundsEstimator {
             ? null
             : BoardRect(position.x, position.y, element.size?.w ?? 0.2,
                 element.size?.h ?? 0.08)
-                .clampToExtent(verticalExtent);
+                .clampToWorldExtent(verticalExtent);
     }
   }
 
@@ -153,15 +153,17 @@ class BoardBoundsEstimator {
         fontScale;
     final maxWidth = _num(data['max_width']);
     final available = maxWidth != null
-        ? maxWidth.clamp(0.05, 1.0 - position.x)
-        : (1.0 - position.x - 0.02).clamp(0.05, 1.0);
+        ? maxWidth.clamp(0.05, 1.0)
+        : (position.x >= 1.0
+            ? 0.5
+            : (1.0 - position.x - 0.02).clamp(0.05, 1.0));
     final naturalWidth =
         math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor;
     final width = math.min(naturalWidth, available);
     final lines = math.max(1, (naturalWidth / available).ceil());
     final height =
         lines * font * BoardTextMetrics.lineHeightForStyle(style);
-    return BoardRect(position.x, position.y, width, height).clampToExtent(verticalExtent);
+    return BoardRect(position.x, position.y, width, height).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateHeading(
@@ -177,7 +179,7 @@ class BoardBoundsEstimator {
     );
     final height =
         font * BoardTextMetrics.lineHeight + (level <= 2 ? 0.012 : 0);
-    return BoardRect(position.x, position.y, width, height).clampToExtent(verticalExtent);
+    return BoardRect(position.x, position.y, width, height).clampToWorldExtent(verticalExtent);
   }
 
   /// Reads the semantic heading level emitted by the backend layout engine.
@@ -218,7 +220,7 @@ class BoardBoundsEstimator {
     );
     final height =
         termHeight + 0.008 + bodyLines * font * BoardTextMetrics.lineHeight;
-    return BoardRect(position.x, position.y, width, height).clampToExtent(verticalExtent);
+    return BoardRect(position.x, position.y, width, height).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateBulletList(
@@ -244,7 +246,7 @@ class BoardBoundsEstimator {
     );
     final height =
         items.length * font * BoardTextMetrics.lineHeightForStyle('bullet') * 1.15;
-    return BoardRect(position.x, position.y, width, height).clampToExtent(verticalExtent);
+    return BoardRect(position.x, position.y, width, height).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateEquation(
@@ -269,7 +271,7 @@ class BoardBoundsEstimator {
     if ((data['caption']?.toString() ?? '').isNotEmpty) {
       height += BoardTextMetrics.fractionForStyle('caption') * 1.8;
     }
-    return BoardRect(position.x, position.y, width, height).clampToExtent(verticalExtent);
+    return BoardRect(position.x, position.y, width, height).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateLine(BoardElement element, double verticalExtent) {
@@ -287,7 +289,7 @@ class BoardBoundsEstimator {
       BoardElement element, BoardPoint? position, double verticalExtent) {
     final size = element.size;
     if (position != null && size != null) {
-      return BoardRect.fromPositionSize(position, size).clampToExtent(verticalExtent);
+      return BoardRect.fromPositionSize(position, size).clampToWorldExtent(verticalExtent);
     }
     final data = element.payloadParsedOrRaw();
     final raw = data['points'];
@@ -337,7 +339,7 @@ class BoardBoundsEstimator {
     final title = data['title']?.toString() ?? '';
     final top = title.isEmpty ? bounds.y : bounds.y - 0.045;
     final height = bounds.h + (title.isEmpty ? 0 : 0.045);
-    return BoardRect(bounds.x, top, bounds.w, height).clampToExtent(verticalExtent);
+    return BoardRect(bounds.x, top, bounds.w, height).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateDrawPlan(BoardElement element, double verticalExtent) {
@@ -362,7 +364,7 @@ class BoardBoundsEstimator {
     for (final box in boxes.skip(1)) {
       union = union.union(map(box));
     }
-    return union.clampToExtent(verticalExtent);
+    return union.clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateCoordinateSystem(
@@ -372,7 +374,7 @@ class BoardBoundsEstimator {
   ) {
     final size = element.size ?? const BoardSize(0.5, 0.5);
     if (position == null) return null;
-    return BoardRect.fromPositionSize(position, size).clampToExtent(verticalExtent);
+    return BoardRect.fromPositionSize(position, size).clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateGraphLabel(BoardElement element, double verticalExtent) {
@@ -386,7 +388,7 @@ class BoardBoundsEstimator {
       math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor,
     );
     return BoardRect(at.x, at.y, width, font * BoardTextMetrics.lineHeight)
-        .clampToExtent(verticalExtent);
+        .clampToWorldExtent(verticalExtent);
   }
 
   static BoardRect? _estimateAnnotation(BoardElement element, double verticalExtent) {
@@ -396,7 +398,7 @@ class BoardBoundsEstimator {
       final rect = size == null
           ? BoardRect(position.x, position.y, 0.2, 0.08)
           : BoardRect.fromPositionSize(position, size);
-      return rect.inflate(0.01).clampToExtent(verticalExtent);
+      return rect.inflate(0.01).clampToWorldExtent(verticalExtent);
     }
     return null;
   }
@@ -418,7 +420,7 @@ class BoardBoundsEstimator {
     }
     return BoardRect(minX - pad, minY - pad, maxX - minX + pad * 2,
             maxY - minY + pad * 2)
-        .clampToExtent(verticalExtent);
+        .clampToWorldExtent(verticalExtent);
   }
 
   static double? _num(Object? value) {
@@ -426,6 +428,16 @@ class BoardBoundsEstimator {
     if (value is String) return double.tryParse(value);
     return null;
   }
+}
+
+/// World-aware clamp: keeps vertical clamping identical to the legacy board
+/// while never folding horizontal world coordinates (x > 1 on the continuous
+/// canvas) back onto the first viewport.
+extension _WorldExtentClamp on BoardRect {
+  BoardRect clampToWorldExtent(double verticalExtent) => clampToExtent(
+        verticalExtent,
+        horizontalExtent: math.max(1.0, right),
+      );
 }
 
 /// Convenience used by the estimator to read the raw payload without importing

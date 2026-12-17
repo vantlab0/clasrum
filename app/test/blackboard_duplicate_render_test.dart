@@ -519,6 +519,10 @@ void main() {
     });
 
     testWidgets('narrow board ignores tiny backend wrap widths', (tester) async {
+      tester.view.physicalSize = const Size(820, 1180);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final document = BoardDocument.empty(sessionId: 'sess_dup').apply(_event(
         sequence: 1,
         id: 'wrapped_text',
@@ -539,8 +543,10 @@ void main() {
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: SizedBox(
-            width: 390,
-            height: 780,
+            // Tablet portrait keeps the vertical reading layout. Phones are
+            // landscape-first and never reflow the board vertically.
+            width: 820,
+            height: 1180,
             child: BlackboardView(controller: controller),
           ),
         ),

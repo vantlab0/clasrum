@@ -27,6 +27,7 @@ from app.board.layout import (
     LayoutConfig,
     LayoutNoSpaceError,
     board_layout_lock,
+    world_origin_for_new_workspace,
 )
 from app.board.svg_sanitizer import validate_svg
 from app.board.service import (
@@ -77,9 +78,10 @@ _TEXT_STYLE_BY_TYPE: dict[str, str] = {
 }
 _BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*•·]|\d+[.)])\s+")
 
-#: Segment lessons reserve the left ~56% for writing so illustrations can sit
+#: Segment lessons reserve the left lane for writing so illustrations can sit
 #: beside the text on the right (the board is read left-to-right in landscape).
-SEGMENT_TEXT_MAX_WIDTH = 0.56
+#: Matches ``TEXT_LANE`` in app/board/layout.py.
+SEGMENT_TEXT_MAX_WIDTH = 0.48
 
 
 def _segment_layout_config() -> LayoutConfig:
@@ -185,23 +187,32 @@ class BlackboardWriteService:
         return int(document.get("active_page") or 0)
 
     async def _append_page_transition(
-        self, db: AsyncSession, lesson_id: str, active_page: int, *, reason: str
+        self,
+        db: AsyncSession,
+        lesson_id: str,
+        active_page: int,
+        *,
+        reason: str,
+        world_origin_x: float | None = None,
     ) -> int:
-        """Persist one fresh-page transition (idempotent by deterministic id)."""
+        """Persist one append-only workspace allocation (idempotent id)."""
         to_page = active_page + 1
+        payload: dict[str, Any] = {
+            "scope": "all",
+            "page_transition": True,
+            "from_page": active_page,
+            "to_page": to_page,
+            "page_id": f"page_{to_page}",
+            "transition_id": f"segment_page_{lesson_id}_{active_page}",
+            "reason": reason,
+        }
+        if world_origin_x is not None:
+            payload["world_origin_x"] = world_origin_x
         await self.board.append_event(
             db,
             lesson_id,
             EVENT_CLEAR,
-            {
-                "scope": "all",
-                "page_transition": True,
-                "from_page": active_page,
-                "to_page": to_page,
-                "page_id": f"page_{to_page}",
-                "transition_id": f"segment_page_{lesson_id}_{active_page}",
-                "reason": reason,
-            },
+            payload,
             source=BoardEventSource.SYSTEM,
             animate=False,
             event_id=f"segment_page_{lesson_id}_{active_page}",
@@ -265,7 +276,8 @@ class BlackboardWriteService:
                         "continue teaching without writing it"
                     ) from None
                 await self._append_page_transition(
-                    db, lesson_id, active_page, reason="segment_layout_full"
+                    db, lesson_id, active_page, reason="segment_layout_full",
+                    world_origin_x=world_origin_for_new_workspace(document),
                 )
                 document = await self.board.reconstruct_document(db, lesson_id)
                 active_page = int(document.get("active_page") or to_page)
@@ -524,7 +536,8 @@ class BlackboardWriteService:
             document = await self.board.reconstruct_document(db, lesson_id)
             active_page = int(document.get("active_page") or 0)
             return await self._append_page_transition(
-                db, lesson_id, active_page, reason="segment_management"
+                db, lesson_id, active_page, reason="segment_management",
+                world_origin_x=world_origin_for_new_workspace(document),
             )
 
 

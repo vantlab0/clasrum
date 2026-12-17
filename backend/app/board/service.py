@@ -367,7 +367,8 @@ def empty_document(lesson_id: str) -> dict[str, Any]:
         "last_sequence": 0,
         "elements": [],
         "active_page": 0,
-        "pages": [{"page_index": 0, "page_id": "page_0"}],
+        "pages": [{"page_index": 0, "page_id": "page_0", "world_origin_x": 0.0}],
+        "world": {"origins": {"0": 0.0}},
         "created_at": now,
         "updated_at": now,
     }
@@ -388,6 +389,14 @@ def _copy_document(document: dict[str, Any]) -> dict[str, Any]:
         ],
         "active_page": int(document.get("active_page") or 0),
         "pages": [dict(page) for page in (document.get("pages") or []) if isinstance(page, dict)],
+        "world": {
+            "origins": {
+                str(key): value
+                for key, value in ((document.get("world") or {}).get("origins") or {}).items()
+            }
+        }
+        if isinstance(document.get("world"), dict)
+        else {},
         "created_at": document.get("created_at"),
         "updated_at": document.get("updated_at"),
     }
@@ -665,16 +674,28 @@ def apply_event_to_document(
             to_page = max(active, to_page)
             document["active_page"] = to_page
             pages = document.setdefault("pages", [])
-            if not any(int(p.get("page_index") or -1) == to_page for p in pages if isinstance(p, dict)):
-                pages.append(
-                    {
-                        "page_index": to_page,
-                        "page_id": str(payload.get("page_id") or f"page_{to_page}"),
-                        "transition_id": payload.get("transition_id"),
-                        "from_page": int(payload.get("from_page") or active),
-                        "sequence": sequence,
-                    }
-                )
+            page_entry = next(
+                (p for p in pages if isinstance(p, dict) and int(p.get("page_index") or -1) == to_page),
+                None,
+            )
+            world_origin = payload.get("world_origin_x")
+            if page_entry is None:
+                page_entry = {
+                    "page_index": to_page,
+                    "page_id": str(payload.get("page_id") or f"page_{to_page}"),
+                    "transition_id": payload.get("transition_id"),
+                    "from_page": int(payload.get("from_page") or active),
+                    "sequence": sequence,
+                }
+                if world_origin is not None:
+                    page_entry["world_origin_x"] = float(world_origin)
+                pages.append(page_entry)
+            elif world_origin is not None:
+                page_entry["world_origin_x"] = float(world_origin)
+            if world_origin is not None:
+                world = document.setdefault("world", {})
+                origins = world.setdefault("origins", {})
+                origins[str(to_page)] = float(world_origin)
             document["pages"] = sorted(pages, key=lambda p: int(p.get("page_index") or 0))
         else:
             for element in document["elements"]:
@@ -1133,14 +1154,9 @@ class BoardService:
                 f"element id {element_id!r} was erased and can no longer be modified",
                 retryable=True,
             )
-        active_page = int(document.get("active_page") or 0)
-        if document_page_index(element) != active_page:
-            raise BoardValidationError(
-                "unknown_element",
-                f"element id {element_id!r} belongs to a previous board page "
-                "and can no longer be modified",
-                retryable=True,
-            )
+        # No page gate: the continuous world keeps every workspace visible and
+        # revisitable, so the tutor may still update/highlight earlier content.
+        # Legacy per-page clients simply keep rendering the active page.
         return element
 
     def _require_coordinate_system(self, document: dict[str, Any], payload: dict[str, Any]) -> None:
@@ -1150,11 +1166,7 @@ class BoardService:
                 "invalid_arguments", "coordinate_system_id is required", retryable=True
             )
         element = _element_index(document).get(str(coordinate_system_id))
-        if (
-            element is None
-            or element.get("removed_at_sequence") is not None
-            or document_page_index(element) != int(document.get("active_page") or 0)
-        ):
+        if element is None or element.get("removed_at_sequence") is not None:
             raise UnknownElementError(str(coordinate_system_id), EVENT_CREATE_COORDINATE_SYSTEM)
         if element["type"] != EVENT_CREATE_COORDINATE_SYSTEM:
             raise BoardValidationError(

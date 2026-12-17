@@ -37,16 +37,16 @@ void main() {
     expect(liveScreen, contains('Microphone permission is required to speak.'));
   });
 
-  test('full board appends a page to the horizontal canvas', () {
-    // Fullness asks the server for a fresh page (idempotent transition id);
-    // the committed transition extends the canvas and scrolls to the new page.
-    expect(liveScreen, contains('_requestFreshPage(snapshot.sequence)'));
-    expect(liveScreen, contains('requestPageTransition('));
-    expect(liveScreen, contains('_onCanvasPageTransition(event)'));
+  test('full board continues the continuous world instead of paging', () {
+    // The teaching experience is one endless horizontal canvas: fullness no
+    // longer asks the server for a fresh page nor slides to a page index.
+    expect(liveScreen, isNot(contains('_requestFreshPage')));
+    expect(liveScreen, isNot(contains('requestPageTransition(')));
+    expect(liveScreen, isNot(contains('animateToPage(')));
+    expect(liveScreen, contains('worldExtent'));
     expect(liveScreen, contains('setHorizontalExtent('));
-    expect(liveScreen, contains('animateToPage('));
+    expect(liveScreen, contains('followLatestContent('));
     expect(liveScreen, contains('canvasMode: true'));
-    expect(liveScreen, contains('ackPageTransition('));
   });
 
   test('wave bars show only while listening, mic icon otherwise', () {

@@ -39,8 +39,14 @@ BoardDocument _document(List<BoardEvent> events) =>
 
 void main() {
   group('BoardVerticalLayout', () {
-    test('narrow detection uses the portrait aspect threshold', () {
-      expect(BoardVerticalLayout.isNarrow(const Size(390, 780)), isTrue);
+    test('narrow detection is tablet-only: phones never stack vertically', () {
+      // Landscape-first phone board: a portrait phone is handled by the
+      // rotate-device screen, never by rearranging the teaching board.
+      expect(BoardVerticalLayout.isNarrow(const Size(390, 780)), isFalse);
+      expect(BoardVerticalLayout.isPortraitViewport(const Size(390, 780)),
+          isTrue);
+      // Tablet portrait keeps the vertical reading layout.
+      expect(BoardVerticalLayout.isNarrow(const Size(820, 1180)), isTrue);
       expect(BoardVerticalLayout.isNarrow(const Size(820, 780)), isFalse);
     });
 

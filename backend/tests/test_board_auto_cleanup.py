@@ -53,19 +53,36 @@ async def test_board_write_allocates_fresh_pages_and_keeps_everything(seeded_stu
         events = await BoardService().get_events(db, lesson["id"])
         document = await BoardService().reconstruct_document(db, lesson["id"])
 
-    # A full page allocates a fresh page: page-transition clears only --
-    # no element is ever erased to make room.
+    # A full workspace allocates fresh workspace to the right: page-transition
+    # clears only -- no element is ever erased to make room.
     transitions = [
         event for event in events
         if event.type == "clear" and (event.payload or {}).get("page_transition") is True
     ]
-    assert transitions, "a full text column must allocate a fresh page"
+    assert transitions, "a full text lane must allocate fresh workspace"
     assert all(event.source == BoardEventSource.SYSTEM for event in transitions)
     assert not [event for event in events if event.type == EVENT_ERASE_ELEMENT]
     assert not [
         event for event in events
         if event.type == "clear" and (event.payload or {}).get("page_transition") is not True
     ]
+
+    # Continuous world: every allocation carries a monotonic origin and the
+    # resolved document agrees with what was persisted on the event stream.
+    from app.board.layout import world_origins
+
+    origins = [
+        float(event.payload["world_origin_x"])
+        for event in transitions
+        if (event.payload or {}).get("world_origin_x") is not None
+    ]
+    assert len(origins) == len(transitions), "every allocation persists its world origin"
+    assert origins == sorted(origins)
+    assert all(origin > 0 for origin in origins)
+    resolved = world_origins(document)
+    for event in transitions:
+        to_page = int(event.payload["to_page"])
+        assert resolved[to_page] == float(event.payload["world_origin_x"])
 
     # The definition is still live on the first page (nothing was erased).
     live_definitions = [

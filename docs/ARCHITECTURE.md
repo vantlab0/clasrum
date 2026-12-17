@@ -73,7 +73,7 @@ Key properties:
 * A DRAW result is delivered the moment it validates, even if its speech
   anchor has passed or the lesson has advanced (`speech_only`).
 * The orchestrator, not the model, assigns segment/operation ids, sequence
-  numbers, board placement and page identity.
+  numbers, board placement and workspace/world identity.
 * Interruption cancels speech and speculative work, never completed board
   objects.
 

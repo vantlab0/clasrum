@@ -21,7 +21,10 @@ cd backend && .venv/bin/python -m pytest -q
 | Speech-synchronized reveal, cancellation, fallback | `board_reveal_coordinator_test.dart` |
 | SVG rendering | `svg_illustration_test.dart`, `board_table_test.dart` |
 | LaTeX rendering (including long formulas) | `board_latex_render_test.dart`, `board_table_test.dart` |
-| Long board content, scrolling, page overflow | `board_virtual_scroll_test.dart`, `board_pages_test.dart`, `board_fullness_detector_test.dart` |
+| Long board content, scrolling, world overflow | `board_virtual_scroll_test.dart`, `board_pages_test.dart`, `board_world_layout_test.dart`, `board_fullness_detector_test.dart` |
+| Continuous world composition, backwards navigation | `board_world_layout_test.dart`, `board_canvas_test.dart`, `board_viewport_controller_test.dart` |
+| Visible-region rendering / hit testing | `board_spatial_index_test.dart`, `board_layer_render_cache_test.dart` |
+| Landscape-first phones, rotate fallback, tablet reflow | `device_orientation_test.dart`, `board_vertical_layout_test.dart` |
 | Simultaneous speech + board operations | `backend/tests/test_session_orchestrator.py` |
 | Reconnect / recovery | `backend/tests/test_session_orchestrator.py`, `realtime_client_test.dart` |
 | Slow Whisper transcription does not wedge the tutor | `backend/tests/test_session_orchestrator.py::test_slow_transcription_keeps_tutor_silent_but_session_responsive` |
@@ -42,7 +45,10 @@ Build a release/profile APK against a staging backend with
 - [ ] Background the app during speech, return: audio and socket recover.
 - [ ] Airplane mode mid-lesson: reconnect banner, then board backfill on return.
 - [ ] Long lesson (10+ min): no memory growth/OOM, no drifting audio.
-- [ ] Board scroll, page transition and history paging.
+- [ ] Board scroll, workspace extension and history panning (no page switch).
+- [ ] Phone held in portrait: rotate-device screen; rotating to landscape resumes the board.
+- [ ] Browser/Android navigation bar show/hide does not crop the board.
+- [ ] Pinch zoom and mouse/trackpad wheel zoom stay anchored while panning.
 - [ ] Large SVG illustration and a wide LaTeX table render legibly.
 - [ ] Screen lock/unlock during a lesson.
 - [ ] Exit lesson: microphone released (no recording indicator), resources freed.

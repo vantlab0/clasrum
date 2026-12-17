@@ -24,17 +24,24 @@ WRITE puts textual and mathematical teaching content on the board using
 maps to `align`, and the backend chooses a chalk colour role per content type
 (the model may not pick arbitrary colours).
 
-## Placement and pages
+## Placement and workspaces
 
 All placement goes through `BlackboardLayoutManager` under a per-lesson layout
-lock. The model never supplies coordinates. If the active page is full:
+lock. The model never supplies coordinates. Written content flows down the
+left teaching lane and visuals down the right lane (see
+`docs/CONTRACTS.md`). If the active workspace's lane is full:
 
-1. the element is test-fitted on an empty page;
-2. a persisted `clear` event with `page_transition: true` is appended
-   (deterministic transition id, previous pages intact);
-3. the element is placed on the new page.
+1. the element is test-fitted on an empty workspace;
+2. a persisted `clear` event with `page_transition: true` and an explicit
+   `world_origin_x` is appended (deterministic transition id, previous
+   workspaces intact, nothing erased);
+3. the element is placed in the new workspace.
 
-If it cannot fit even an empty page, the WRITE fails with an explicit,
+The client renders all workspaces on one continuous horizontal canvas and
+follows the newest position; there is no page switch in the teaching
+experience.
+
+If it cannot fit even an empty workspace, the WRITE fails with an explicit,
 recoverable validation error and teaching continues.
 
 ## Identity and anchoring

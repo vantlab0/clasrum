@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert' as convert;
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -6,6 +8,7 @@ import 'package:http/http.dart' as http;
 import '../../blackboard/blackboard_view.dart';
 import '../../blackboard/model/board_document.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
+import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../core/config.dart';
 import '../../core/formatters.dart';
 import '../../core/storage.dart';
@@ -36,9 +39,11 @@ class LessonBoardScreen extends StatefulWidget {
 
 class _LessonBoardScreenState extends State<LessonBoardScreen> {
   final BlackboardController _board = BlackboardController();
+  final BoardViewportController _viewport = BoardViewportController();
   bool _loading = true;
   String? _error;
   String? _statsLabel;
+  double _gestureBaseScale = 1.0;
 
   @override
   void initState() {
@@ -48,6 +53,7 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
 
   @override
   void dispose() {
+    _viewport.dispose();
     _board.dispose();
     super.dispose();
   }
@@ -73,6 +79,8 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
       final envelope =
           convert.jsonDecode(boardResponse.body) as Map<String, dynamic>;
       _board.loadSnapshot(BoardDocument.fromSnapshotEnvelope(envelope));
+      _viewport
+          .setHorizontalExtent(math.max(1.0, _board.liveDocument.worldExtent));
 
       // Best-effort stats line (time spent + tokens for this session).
       String? stats;
@@ -174,9 +182,37 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
                             ),
                           ),
                         )
-                      : BlackboardView(
-                          controller: _board,
-                          interactive: false,
+                      : GestureDetector(
+                          onPanUpdate: (details) {
+                            final size = MediaQuery.sizeOf(context);
+                            if (size.width <= 0 || size.height <= 0) return;
+                            _viewport.setViewport(
+                              _viewport.offset +
+                                  Offset(
+                                    details.delta.dx / size.width,
+                                    details.delta.dy / size.height,
+                                  ),
+                              _viewport.scale,
+                              userInitiated: true,
+                            );
+                          },
+                          onScaleStart: (_) {
+                            _gestureBaseScale = _viewport.scale;
+                          },
+                          onScaleUpdate: (details) {
+                            _viewport.setViewport(
+                              _viewport.offset,
+                              (_gestureBaseScale * details.scale)
+                                  .clamp(0.5, 2.0),
+                              userInitiated: true,
+                            );
+                          },
+                          child: BlackboardView(
+                            controller: _board,
+                            viewportController: _viewport,
+                            interactive: false,
+                            canvasMode: true,
+                          ),
                         ),
             ),
           ],

@@ -4,6 +4,7 @@ from __future__ import annotations
 import pytest
 
 from app.board.layout import (
+    LANE_TEXT,
     BlackboardLayoutManager,
     LayoutConfig,
     LayoutNoSpaceError,
@@ -12,6 +13,7 @@ from app.board.layout import (
     estimate_equation_size,
     estimate_table_size,
     estimate_text_size,
+    lane_rect,
 )
 
 
@@ -67,10 +69,16 @@ def test_two_consecutive_h1_keep_full_size_and_vertical_spacing():
     # With two-column desktop flow, the second heading may land in the right
     # column at the top or below in the left column; either way it must not overlap.
     assert not _overlaps(first_box, second_box)
+    lane_w = lane_rect(LANE_TEXT).w
     for item, text in ((first, "Cell Structure"), (second, "Energy Flow")):
-        expected = estimate_text_size(text, style="heading", heading_level=1)
-        assert item["size"]["w"] == pytest.approx(expected[0])
+        # Written content owns the left teaching lane: a long heading wraps
+        # there instead of taking the diagram lane.
+        expected = estimate_text_size(
+            text, style="heading", heading_level=1, max_width=lane_w
+        )
+        assert item["size"]["w"] == pytest.approx(min(expected[0], lane_w))
         assert item["size"]["h"] == pytest.approx(expected[1])
+        assert item["position"]["x"] >= lane_rect(LANE_TEXT).x
 
 
 def test_heading_subtitle_and_body_keep_distinct_font_heights():
@@ -78,7 +86,12 @@ def test_heading_subtitle_and_body_keep_distinct_font_heights():
     heading = _write(manager, "h2", "Photosynthesis")
     subtitle = _write(manager, "h4", "Light reactions")
     body = _write(manager, "body", "Chlorophyll absorbs light energy.")
-    heights = [item["size"]["h"] for item in (heading, subtitle, body)]
+    # Reserved height also includes wrapping, so compare the typography itself
+    # on a single glyph: heading > subtitle > body font height.
+    heights = [
+        estimate_text_size("X", style=style)[1]
+        for style in ("h2", "h4", "body")
+    ]
     assert heights[0] > heights[1] > heights[2]
     boxes = [_box(item) for item in (heading, subtitle, body)]
     for index in range(1, len(boxes)):
@@ -94,8 +107,14 @@ def test_font_scale_changes_reservation_and_never_shrinks_text():
     # so the ratio is just under the font_scale ratio of 2.
     assert enlarged["size"]["h"] > normal["size"]["h"] * 1.6
     assert enlarged["size"]["w"] >= normal["size"]["w"]
-    expected = estimate_text_size("A carefully measured sentence.", style="body", font_scale=2.0)
-    assert enlarged["size"]["w"] == pytest.approx(expected[0])
+    lane_w = lane_rect(LANE_TEXT).w
+    expected = estimate_text_size(
+        "A carefully measured sentence.",
+        style="body",
+        font_scale=2.0,
+        max_width=lane_w,
+    )
+    assert enlarged["size"]["w"] == pytest.approx(min(expected[0], lane_w))
     assert enlarged["size"]["h"] == pytest.approx(expected[1])
     assert not _overlaps(_box(normal), _box(enlarged))
 
@@ -276,35 +295,62 @@ def test_highlight_targets_existing_id_without_new_region():
 
 
 def test_realistic_lesson_layout_has_no_unrelated_overlaps():
+    # A real lesson keeps writing into fresh workspace when a lane fills; every
+    # workspace stays independent and nothing may overlap inside one of them.
+    workspaces: list[list[dict]] = [[]]
     manager = BlackboardLayoutManager({"elements": []})
-    elements: list[dict[str, float]] = []
-    elements.append(_write(manager, "h1", "Cell Structure") | {"kind": "h1"})
+
+    def next_workspace() -> None:
+        nonlocal manager
+        manager = BlackboardLayoutManager(
+            {"elements": [], "active_page": len(workspaces)}
+        )
+        workspaces.append([])
+
+    def add_text(style: str, text: str, **extra) -> None:
+        try:
+            element = _write(manager, style, text, **extra)
+        except LayoutNoSpaceError:
+            next_workspace()
+            element = _write(manager, style, text, **extra)
+        workspaces[-1].append(element | {"kind": style})
+
+    def add_visual(kind: str, width: float, height: float) -> None:
+        result = manager.place_element(kind, width=width, height=height)
+        if not result.ok:
+            next_workspace()
+            result = manager.place_element(kind, width=width, height=height)
+        assert result.ok
+        workspaces[-1].append(
+            {
+                "position": {"x": result.rect.x, "y": result.rect.y},
+                "size": {"w": result.rect.w, "h": result.rect.h},
+                "kind": kind,
+            }
+        )
+
+    add_text("h1", "Cell Structure")
     for heading in ("Nucleus", "Mitochondria"):
-        elements.append(_write(manager, "h2", heading) | {"kind": "h2"})
+        add_text("h2", heading)
+    for equation in ("E = mc^2", "a^2 + b^2 = c^2"):
+        add_text("equation", equation, latex=equation)
     for definition in (
         "The nucleus stores genetic material.",
         "Mitochondria produce ATP by respiration.",
         "The membrane controls what enters the cell.",
     ):
-        elements.append(_write(manager, "body", definition) | {"kind": "definition"})
-    for equation in ("E = mc^2", "a^2 + b^2 = c^2"):
-        elements.append(_write(manager, "equation", equation, latex=equation) | {"kind": "equation"})
+        add_text("body", definition)
     table = estimate_table_size(3, 3)
-    placed_table = manager.place_element("table", width=table[0], height=table[1])
-    assert placed_table.ok
-    elements.append({"position": {"x": placed_table.rect.x, "y": placed_table.rect.y},
-                     "size": {"w": placed_table.rect.w, "h": placed_table.rect.h},
-                     "kind": "table"})
-    diagram = manager.place_element("diagram", width=0.36, height=0.28)
-    assert diagram.ok
-    elements.append({"position": {"x": diagram.rect.x, "y": diagram.rect.y},
-                     "size": {"w": diagram.rect.w, "h": diagram.rect.h},
-                     "kind": "diagram"})
+    add_visual("table", table[0], table[1])
+    add_visual("diagram", 0.36, 0.28)
 
-    for index, element in enumerate(elements):
-        assert _inside(_box(element), manager.config)
-        for previous in elements[:index]:
-            assert not _overlaps(_box(element), _box(previous)), (index, element, previous)
+    for workspace in workspaces:
+        for index, element in enumerate(workspace):
+            assert _inside(_box(element), manager.config)
+            for previous in workspace[:index]:
+                assert not _overlaps(_box(element), _box(previous)), (
+                    index, element, previous,
+                )
 
 
 def test_same_group_overlaps_are_allowed_but_other_groups_are_not():
@@ -312,10 +358,11 @@ def test_same_group_overlaps_are_allowed_but_other_groups_are_not():
     first = manager.place_element("node", width=0.2, height=0.1, group_id="diagram_1")
     second = manager.place_element("node", width=0.2, height=0.1, group_id="diagram_1")
     assert first.ok and second.ok
+    probe = Rect(first.rect.x, first.rect.y, 0.05, 0.05)
     # Same-group reservations are exempt from collision checks by design.
-    assert manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id=None)
-    assert not manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id="diagram_1")
-    assert manager.state.collides(Rect(0.04, 0.045, 0.05, 0.05), group_id="other_group")
+    assert manager.state.collides(probe, group_id=None)
+    assert not manager.state.collides(probe, group_id="diagram_1")
+    assert manager.state.collides(probe, group_id="other_group")
 
 
 def test_avatar_exclusion_zone_never_receives_content():
@@ -366,5 +413,6 @@ def test_text_flows_beside_bottom_left_avatar_instead_of_new_page():
         if r.y < exclusion.y2 and r.y2 > exclusion.y and r.x >= exclusion.x2 + config.element_gap - 0.001
     ]
     assert beside, f"expected text beside the avatar, got {len(placed)} placements: {placed[-3:]}"
-    # Two-line blocks at the larger teaching font: ~6 above the band + 1 beside.
-    assert len(placed) >= 7
+    # Two-line blocks at the lane width: fewer lines fit than on a full-width
+    # page, but at least one block must land beside the avatar band.
+    assert len(placed) >= 5

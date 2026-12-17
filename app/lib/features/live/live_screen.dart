@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:record/record.dart';
 
@@ -14,10 +14,10 @@ import '../../blackboard/model/board_document.dart';
 import '../../blackboard/model/board_element.dart';
 import '../../blackboard/model/board_event.dart';
 import '../../blackboard/model/board_geometry.dart';
+import '../../blackboard/model/board_world.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
 import '../../blackboard/runtime/board_reveal_coordinator.dart';
 import '../../blackboard/runtime/speech_word_highlight.dart';
-import '../../blackboard/runtime/board_fullness_detector.dart';
 import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../blackboard/runtime/board_vertical_layout.dart';
 import '../../core/theme.dart';
@@ -26,6 +26,7 @@ import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
 import '../subscription/subscription_screen.dart';
 import 'ai_audio_playback.dart';
+import 'device_orientation.dart';
 import 'widgets/tutor_avatar_overlay.dart';
 import 'mic_capture_gate.dart';
 import 'push_to_talk.dart';
@@ -157,10 +158,6 @@ class _LiveScreenState extends State<LiveScreen>
 
   late final BlackboardController _boardController;
   late final BoardViewportController _viewportController;
-  BoardFullnessSnapshot? _lastBoardFullness;
-  String? _lastFullnessKey;
-  int _reportedFullSequence = -1;
-  int _reportedFullExtentMillis = -1;
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
 
@@ -169,31 +166,9 @@ class _LiveScreenState extends State<LiveScreen>
   /// their spoken anchor phrase.
   late final BoardRevealCoordinator _boardSync;
 
-  /// Automatic fresh-board shift: when the visible board fills (text reaches
-  /// the bottom of the viewport), the board slides left off-screen while the
-  /// server-owned clear (board.clear) produces a blank board.
-  late final AnimationController _boardShiftController;
-  bool _shiftingBoard = false;
-  bool _boardShiftClearApplied = false;
-  Timer? _boardShiftTimeoutTimer;
-
-  /// Frozen snapshot of the outgoing page, rendered sliding left during a
-  /// page transition while the fresh page slides in from the right.
-  BlackboardController? _transitionOldPageController;
-
-  /// Blank controller rendered on the right until the transition lands.
-  late final BlackboardController _blankTransitionController;
-
-  /// Client-initiated page-transition handshake state (idempotent id).
-  String? _pendingTransitionId;
-  int _pendingTransitionAtSequence = -1;
-  bool _pendingTransitionClientInitiated = false;
-  int _transitionRetryCount = 0;
-  int _transitionExpectedToPage = -1;
-  final Set<String> _ackedTransitionIds = <String>{};
-
   Size? _lastViewportSize;
   BoardRect? _avatarExclusionRect;
+  bool _orientationRequested = false;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
   double _gestureBaseScale = 1.0;
@@ -231,19 +206,16 @@ class _LiveScreenState extends State<LiveScreen>
     WidgetsBinding.instance.addObserver(this);
     _boardController = BlackboardController();
     _boardController.addListener(_syncCanvasViewport);
-    _blankTransitionController = BlackboardController();
     _viewportController = BoardViewportController(tickerProvider: this);
     _viewportController.addListener(_onCanvasViewportChanged);
     // Track board content bounds so the viewport can clamp panning.
     _boardController.addListener(() {
       if (!mounted) return;
-      _maybeFinishBoardShiftAfterClear();
       _syncBoardViewportBounds();
       // Measured bounds are written during paint; check after that frame.
       _scheduleBoardBoundsSync(follow: true);
     });
     _boardController.renderCache.bounds.onChanged = _handleRenderBoundsChanged;
-    _viewportController.addListener(_recheckBoardFullness);
     _boardController.onBackfillRequested = (afterSequence) {
       unawaited(widget.client.backfill(afterSequence: afterSequence));
     };
@@ -251,10 +223,6 @@ class _LiveScreenState extends State<LiveScreen>
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-    _boardShiftController = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 450),
-    )..addStatusListener(_onBoardShiftStatus);
     _audioPlayback = AiAudioPlaybackController();
     _audioPlayback.addListener(_onPlaybackChanged);
     _boardSync = BoardRevealCoordinator(
@@ -289,7 +257,6 @@ class _LiveScreenState extends State<LiveScreen>
           state == ConnectionState.connecting ||
           state == ConnectionState.interrupted) {
         _boardSync.cancelAllPending();
-        if (_shiftingBoard) _finishBoardShift(clearApplied: false);
         _boardController.setPreviewDocument(null);
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
       }
@@ -348,7 +315,6 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _connectProgressTimer?.cancel();
     _tutorStartTimer?.cancel();
-    _boardShiftTimeoutTimer?.cancel();
     unawaited(_connSub?.cancel());
     unawaited(_errSub?.cancel());
     unawaited(_msgSub?.cancel());
@@ -363,15 +329,13 @@ class _LiveScreenState extends State<LiveScreen>
     _audioPlayback.dispose();
     _boardSync.dispose();
     _pulseController.dispose();
-    _boardShiftController.dispose();
-    _transitionOldPageController?.dispose();
-    _blankTransitionController.dispose();
-    _viewportController.removeListener(_recheckBoardFullness);
+    _viewportController.removeListener(_onCanvasViewportChanged);
     _boardController.renderCache.bounds.onChanged = null;
     _boardController.removeListener(_syncCanvasViewport);
     _boardController.dispose();
     _viewportController.removeListener(_onCanvasViewportChanged);
     _viewportController.dispose();
+    unawaited(DeviceOrientationPolicy.restore());
     super.dispose();
   }
 
@@ -386,6 +350,21 @@ class _LiveScreenState extends State<LiveScreen>
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
       }
     }
+  }
+
+  /// Browser resize, mobile navigation bars and rotation all arrive as
+  /// metrics changes. Re-clamp the world viewport against the new size on the
+  /// next frame so the board never renders into a stale viewport.
+  @override
+  void didChangeMetrics() {
+    if (!mounted) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final size = MediaQuery.sizeOf(context);
+      _lastViewportSize = size;
+      _viewportController.onViewportSizeChanged(size);
+      _scheduleBoardBoundsSync(follow: true);
+    });
   }
 
   bool get _canRetryConnection {
@@ -573,7 +552,6 @@ class _LiveScreenState extends State<LiveScreen>
       _boundsSyncFollow = false;
       if (!mounted) return;
       _syncBoardViewportBounds();
-      _recheckBoardFullness();
       if (shouldFollow &&
           !_boardController.isPreviewingPage &&
           _viewportController.followLatest &&
@@ -586,223 +564,6 @@ class _LiveScreenState extends State<LiveScreen>
         );
       }
     });
-  }
-
-  /// Uses the renderer's measured bounds to decide whether the student's
-  /// visible board screen is full. A report is sent at most once per sequence;
-  /// the server owns the actual wipe.
-  void _recheckBoardFullness() {
-    if (!mounted ||
-        _connecting ||
-        _shiftingBoard ||
-        _boardController.isPreviewingPage ||
-        _boardController.isAnimating ||
-        _viewportController.isManuallyInteracting) {
-      return;
-    }
-    final document = _boardController.document;
-    if (document.visibleElements.isEmpty) {
-      _lastBoardFullness = null;
-      _lastFullnessKey = null;
-      return;
-    }
-    // Memoize on everything the coverage computation depends on: unchanged
-    // document + measured bounds + viewport geometry means the previous
-    // snapshot still holds, skipping the O(n) box collection and the
-    // coverage subdivision entirely on repeat notifications.
-    final extentNow = _viewportController.contentExtent;
-    final rectNow = _viewportController.visibleRect;
-    final fullnessKey = <Object?>[
-      document.revision,
-      _boardController.appliedSequence,
-      _boardController.renderCache.bounds.version,
-      (extentNow * 1000).round(),
-      (rectNow.x * 1000).round(),
-      (rectNow.y * 1000).round(),
-      (rectNow.w * 1000).round(),
-      (rectNow.h * 1000).round(),
-      (_viewportController.scale * 1000).round(),
-      (_viewportController.offset.dx * 1000).round(),
-      (_viewportController.offset.dy * 1000).round(),
-    ].join('|');
-    if (fullnessKey == _lastFullnessKey && _lastBoardFullness != null) {
-      return;
-    }
-    _lastFullnessKey = fullnessKey;
-    final aliveIds = document.visibleElements.map((e) => e.elementId).toSet();
-    _boardController.renderCache.bounds.retainOnly(aliveIds);
-    final extent = _viewportController.contentExtent;
-    final boxes = <BoardRect>[];
-    for (final id in aliveIds) {
-      final measured = _boardController.renderCache.bounds[id] ??
-          document.boundsOf(<String>[id], verticalExtent: extent);
-      if (measured != null && !measured.isEmpty) boxes.add(measured);
-    }
-    if (boxes.isEmpty) return;
-    final snapshot = BoardFullnessDetector.snapshot(
-      visibleRect: _viewportController.visibleRect,
-      elementBounds: boxes,
-      sequence: _boardController.appliedSequence,
-      wasFull: _lastBoardFullness?.isFull ?? false,
-      contentExtent: extent,
-    );
-    _lastBoardFullness = snapshot;
-    if (!shouldReportViewportFull(
-      snapshot,
-      reportedSequence: _reportedFullSequence,
-      reportedExtentMillis: _reportedFullExtentMillis,
-    )) {
-      return;
-    }
-    _reportedFullSequence = snapshot.sequence;
-    _reportedFullExtentMillis = (extent * 1000).round();
-    final narrow = BoardVerticalLayout.isNarrow(
-      MediaQuery.sizeOf(context),
-    );
-    unawaited(widget.client.reportViewportFull(
-      sequence: snapshot.sequence,
-      coverage: snapshot.coverage,
-      visibleRect: snapshot.visibleRect,
-      scale: _viewportController.scale,
-      offset: _viewportController.offset,
-      narrow: narrow,
-      contentExtent: extent,
-      reason: 'scroll_bottom',
-    ));
-    // Automatic fresh board: ask the server (owner of the persisted page
-    // state) for a fresh page. The transition event it commits drives the
-    // two-page slide; nothing is cleared locally on a guess. Keyed by a
-    // stable transition id so a retry never allocates a second page.
-    _requestFreshPage(snapshot.sequence);
-  }
-
-  void _requestFreshPage(int sequence) {
-    if (!mounted || _shiftingBoard) return;
-    final live = _boardController.liveDocument;
-    final transitionId = _pendingTransitionId ??
-        'pt_${live.activePage}_${sequence}_${DateTime.now().microsecondsSinceEpoch}';
-    final isNew = _pendingTransitionId == null;
-    _pendingTransitionId = transitionId;
-    _pendingTransitionAtSequence = sequence;
-    _pendingTransitionClientInitiated = true;
-    if (isNew) _transitionRetryCount = 0;
-    debugPrint(
-        '[LiveScreen] board full: requesting fresh page id=$transitionId seq=$sequence');
-    unawaited(widget.client.requestPageTransition(
-      transitionId: transitionId,
-      atSequence: sequence,
-      currentPage: live.activePage,
-    ));
-  }
-
-  bool _isPageTransitionEvent(BoardEvent event) =>
-      event.kind == BoardEventType.clear &&
-      event.payload['page_transition'] == true;
-
-  /// Begin the two-page slide for a committed server transition: freeze
-  /// the outgoing page, slide it left while the fresh page (applied by
-  /// the caller right after this) slides in from the right.
-  void _beginBoardPageShift(BoardEvent event) {
-    if (!mounted) return;
-    final toPage = (event.payload['to_page'] as num?)?.round();
-    if (!_shiftingBoard) {
-      _shiftingBoard = true;
-      _transitionRetryCount = 0;
-      final live = _boardController.liveDocument;
-      _transitionOldPageController?.dispose();
-      _transitionOldPageController = BlackboardController(
-        initialDocument: live.documentForPage(live.activePage),
-      );
-      _boardShiftController.forward(from: 0);
-      debugPrint(
-          '[LiveScreen] page transition slide start toPage=$toPage seq=${event.sequence}');
-    }
-    _boardShiftClearApplied = false;
-    _transitionExpectedToPage = toPage ?? _transitionExpectedToPage;
-    final transitionId = event.payload['transition_id']?.toString();
-    if (transitionId != null && transitionId.isNotEmpty) {
-      _pendingTransitionId = transitionId;
-    }
-    _boardShiftTimeoutTimer?.cancel();
-  }
-
-  void _onBoardShiftStatus(AnimationStatus status) {
-    if (status != AnimationStatus.completed) return;
-    if (!_shiftingBoard) return;
-    if (_boardShiftClearApplied) {
-      _finishBoardShift(clearApplied: true);
-      return;
-    }
-    // Slide finished but the transition event has not applied yet (can
-    // only happen for a client-requested transition still in flight):
-    // hold, retry the same idempotent request, then roll back visibly
-    // instead of hiding the board forever.
-    _boardShiftTimeoutTimer?.cancel();
-    _boardShiftTimeoutTimer = Timer(
-      const Duration(milliseconds: 1500),
-      () {
-        if (!mounted || !_shiftingBoard || _boardShiftClearApplied) return;
-        if (_pendingTransitionClientInitiated &&
-            _pendingTransitionId != null &&
-            _transitionRetryCount < 2) {
-          _transitionRetryCount++;
-          debugPrint(
-              '[LiveScreen] page transition retry $_transitionRetryCount id=$_pendingTransitionId');
-          unawaited(widget.client.requestPageTransition(
-            transitionId: _pendingTransitionId!,
-            atSequence: _pendingTransitionAtSequence,
-            currentPage: _boardController.liveDocument.activePage,
-          ));
-          _onBoardShiftStatus(AnimationStatus.completed);
-          return;
-        }
-        debugPrint(
-            '[LiveScreen] page transition timed out; revealing current board');
-        _finishBoardShift(clearApplied: false);
-      },
-    );
-  }
-
-  /// Called when a transition event recycles the viewport, and from the
-  /// board listener whenever the document changes.
-  void _maybeFinishBoardShiftAfterClear() {
-    if (!_shiftingBoard || !_boardShiftClearApplied || !mounted) return;
-    final active = _boardController.liveDocument.activePage;
-    if (_transitionExpectedToPage >= 0 && active < _transitionExpectedToPage) {
-      return;
-    }
-    // The transition is genuinely applied now: complete the protocol.
-    final transitionId = _pendingTransitionId;
-    if (transitionId != null &&
-        transitionId.isNotEmpty &&
-        _ackedTransitionIds.add(transitionId)) {
-      while (_ackedTransitionIds.length > 32) {
-        _ackedTransitionIds.remove(_ackedTransitionIds.first);
-      }
-      unawaited(widget.client.ackPageTransition(
-        transitionId: transitionId,
-        sequence: _boardController.liveDocument.lastSequence,
-      ));
-    }
-    _finishBoardShift(clearApplied: true);
-  }
-
-  void _finishBoardShift({required bool clearApplied}) {
-    _boardShiftTimeoutTimer?.cancel();
-    _boardShiftTimeoutTimer = null;
-    _shiftingBoard = false;
-    _boardShiftClearApplied = clearApplied;
-    _transitionExpectedToPage = -1;
-    if (clearApplied) {
-      _pendingTransitionId = null;
-      _pendingTransitionClientInitiated = false;
-      _transitionRetryCount = 0;
-    }
-    if (_boardShiftController.value != 0) {
-      _boardShiftController.reset();
-    }
-    _transitionOldPageController?.dispose();
-    _transitionOldPageController = null;
   }
 
   void _handleMessage(RealtimeMessage message) {
@@ -1129,7 +890,6 @@ class _LiveScreenState extends State<LiveScreen>
   /// (or the event needs no synchronization). Only now does the event enter
   /// the blackboard controller's ordered queue and chalk animation.
   void _releaseBoardEventToController(BoardEvent event) {
-    final isTransition = _isPageTransitionEvent(event);
     _boardController.enqueue(event);
     // Segment-engine operations are acknowledged only after the event has
     // entered the ordered board queue (never before rendering can happen).
@@ -1141,56 +901,42 @@ class _LiveScreenState extends State<LiveScreen>
         sequence: event.sequence,
       ));
     }
-    if (isTransition) _onCanvasPageTransition(event);
     if (_isFullBoardClear(event)) _recycleViewportAfterClear();
   }
 
-  /// A committed fresh-page transition in the horizontal canvas: acknowledge
-  /// the protocol and scroll the viewport to the newly appended page. Older
-  /// pages stay in place to the left.
-  void _onCanvasPageTransition(BoardEvent event) {
-    final transitionId = event.payload['transition_id']?.toString();
-    final toPage = (event.payload['to_page'] as num?)?.round();
-    if (transitionId != null &&
-        transitionId.isNotEmpty &&
-        _ackedTransitionIds.add(transitionId)) {
-      while (_ackedTransitionIds.length > 32) {
-        _ackedTransitionIds.remove(_ackedTransitionIds.first);
-      }
-      unawaited(widget.client.ackPageTransition(
-        transitionId: transitionId,
-        sequence: event.sequence,
-      ));
-    }
-    if (toPage != null) {
-      _viewportController.setHorizontalExtent(
-        math.max(toPage + 1, _boardController.liveDocument.pageCount).toDouble(),
-      );
-      unawaited(_viewportController.animateToPage(toPage));
-    }
-  }
-
-  /// While the student reads an older page, do not yank the canvas back to the
-  /// live page when new content arrives; resume following once they return.
+  /// While the student explores older material, do not yank the canvas back
+  /// to the live teaching position; following resumes when they return.
   void _onCanvasViewportChanged() {
-    final active = _boardController.liveDocument.activePage;
-    final viewing = _viewportController.offset.dx.round();
-    if (viewing < active) {
+    final visible = _viewportController.visibleRect;
+    final latest = _boardController.liveDocument.worldExtent;
+    final nearLatest = visible.right >= latest - visible.w * 0.35;
+    if (!nearLatest) {
       if (_viewportController.followLatest) _viewportController.suspendFollow();
-    } else if (viewing >= active && !_viewportController.followLatest) {
+    } else if (!_viewportController.followLatest &&
+        !_viewportController.isManuallyInteracting) {
       _viewportController.resumeFollow();
     }
   }
 
-  /// Keep the horizontal canvas extent in sync with the preserved page count.
-  void _syncCanvasViewport({bool jump = false}) {    final document = _boardController.liveDocument;
-    final pages = math.max(1, document.pageCount).toDouble();
-    if ((_viewportController.horizontalExtent - pages).abs() > 1e-6) {
-      _viewportController.setHorizontalExtent(pages);
+  /// Keep the continuous world extent in sync with all preserved content.
+  /// No page index is involved: the extent is the right edge of the world.
+  void _syncCanvasViewport({bool jump = false}) {
+    final document = _boardController.liveDocument;
+    final extent = math.max(1.0, document.worldExtent);
+    if ((_viewportController.horizontalExtent - extent).abs() > 1e-6) {
+      _viewportController.setHorizontalExtent(extent);
     }
     if (jump) {
+      final bounds = BoardWorldLayout.worldBounds(
+        document.elements.values.where((element) => element.isVisible),
+        origins: document.worldOrigins,
+      );
+      final visibleWidth = _viewportController.visibleRect.w;
+      final target = bounds == null || bounds.isEmpty
+          ? 0.0
+          : math.max(0.0, bounds.right - visibleWidth + 0.08);
       _viewportController.setViewport(
-        Offset(document.activePage.toDouble(), _viewportController.offset.dy),
+        Offset(target, 0),
         _viewportController.scale,
       );
     }
@@ -1289,17 +1035,10 @@ class _LiveScreenState extends State<LiveScreen>
   /// Reuse the same visible board screen after a persisted wipe: drop stale
   /// measurements and return from a zoomed/panned window to the full board.
   void _recycleViewportAfterClear() {
-    _lastBoardFullness = null;
-    _reportedFullSequence = -1;
-    _reportedFullExtentMillis = -1;
     _boardController.renderCache.resetForSnapshot();
     _viewportController.onContentBoundsChanged(null);
     _viewportController.setViewport(Offset.zero, 1.0);
     _viewportController.resumeFollow();
-    if (_shiftingBoard) {
-      _boardShiftClearApplied = true;
-      _maybeFinishBoardShiftAfterClear();
-    }
   }
 
   void _applyViewportFocus(Map<String, dynamic> payload) {
@@ -2599,6 +2338,25 @@ class _LiveScreenState extends State<LiveScreen>
   Widget build(BuildContext context) {
     // Report viewport size to the controller for mobile-first auto-pan decisions.
     final viewportSize = MediaQuery.of(context).size;
+    if (!_orientationRequested) {
+      _orientationRequested = true;
+      unawaited(DeviceOrientationPolicy.enterLandscape(viewport: viewportSize));
+    }
+    // Landscape-first phones: never let the teaching board collapse into a
+    // portrait/vertical layout. If the platform cannot be rotated (browser
+    // without the Screen Orientation API, lock ignored), explain instead.
+    if (DeviceOrientationPolicy.requiresLandscape(viewportSize)) {
+      return Scaffold(
+        backgroundColor: const Color(0xFF000000),
+        body: SafeArea(
+          child: RotateDeviceScreen(
+            onRequestLandscape: () => unawaited(
+              DeviceOrientationPolicy.enterLandscape(viewport: viewportSize),
+            ),
+          ),
+        ),
+      );
+    }
     final avatarExclusion = BoardVerticalLayout.avatarExclusionFor(
       screenSize: viewportSize,
       bottomPadding: MediaQuery.of(context).padding.bottom,
@@ -2620,37 +2378,49 @@ class _LiveScreenState extends State<LiveScreen>
           const Positioned.fill(child: ColoredBox(color: Color(0xFF000000))),
 
           Positioned.fill(
-            child: AnimatedBuilder(
-              animation: _boardShiftController,
-              child: GestureDetector(
-                onPanStart: (_) =>
-                    _viewportController.onManualInteractionStart(),
-                onPanUpdate: (details) {
-                  if (_isScaling) return;
-                  final dxNorm = details.delta.dx / viewportSize.width;
-                  final dyNorm = details.delta.dy / viewportSize.height;
-                  _viewportController.setViewport(
-                    _viewportController.offset + Offset(dxNorm, dyNorm),
-                    _viewportController.scale,
-                  );
-                },
-                onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
-                onScaleStart: (_) {
-                  _isScaling = true;
-                  _gestureBaseScale = _viewportController.scale;
-                  _viewportController.onManualInteractionStart();
-                },
-                onScaleUpdate: (details) {
-                  // details.scale is cumulative from scale start. Multiplying it
-                  // by the live scale on every update compounds zoom.
-                  _viewportController.setViewport(
-                    _viewportController.offset,
-                    (_gestureBaseScale * details.scale).clamp(0.5, 2.0),
-                  );
-                },
-                onScaleEnd: (_) {
-                  _isScaling = false;
-                  _viewportController.onManualInteractionEnd();
+            child: GestureDetector(
+              onPanStart: (_) =>
+                  _viewportController.onManualInteractionStart(),
+              onPanUpdate: (details) {
+                if (_isScaling) return;
+                final dxNorm = details.delta.dx / viewportSize.width;
+                final dyNorm = details.delta.dy / viewportSize.height;
+                _viewportController.setViewport(
+                  _viewportController.offset + Offset(dxNorm, dyNorm),
+                  _viewportController.scale,
+                );
+              },
+              onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
+              onScaleStart: (_) {
+                _isScaling = true;
+                _gestureBaseScale = _viewportController.scale;
+                _viewportController.onManualInteractionStart();
+              },
+              onScaleUpdate: (details) {
+                // details.scale is cumulative from scale start. Multiplying it
+                // by the live scale on every update compounds zoom.
+                _viewportController.setViewport(
+                  _viewportController.offset,
+                  (_gestureBaseScale * details.scale).clamp(0.5, 2.0),
+                );
+              },
+              onScaleEnd: (_) {
+                _isScaling = false;
+                _viewportController.onManualInteractionEnd();
+              },
+              child: Listener(
+                // Mouse-wheel / trackpad zoom keeps desktop and web usable.
+                onPointerSignal: (signal) {
+                  if (signal is PointerScrollEvent) {
+                    final factor =
+                        signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
+                    _viewportController.setViewport(
+                      _viewportController.offset,
+                      (_viewportController.scale * factor)
+                          .clamp(0.5, 2.0),
+                      userInitiated: true,
+                    );
+                  }
                 },
                 child: BlackboardView(
                   controller: _boardController,
@@ -2659,107 +2429,41 @@ class _LiveScreenState extends State<LiveScreen>
                   canvasMode: true,
                 ),
               ),
-              builder: (context, child) {
-                final oldPage = _transitionOldPageController;
-                if (!_shiftingBoard || oldPage == null) return child!;
-                final v = _boardShiftController.value;
-                final eased = (1 - math.pow(1 - v, 3)).toDouble();
-                final w = viewportSize.width;
-                // Two-page slide: the frozen outgoing page exits left
-                // while the fresh page (blank until the transition
-                // lands, then the live board) enters from the right.
-                return Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    Positioned.fill(
-                      child: Transform.translate(
-                        offset: Offset(-w * eased, 0),
-                        child: BlackboardView(
-                          controller: oldPage,
-                          avatarExclusion: avatarExclusion,
-                        ),
-                      ),
-                    ),
-                    Positioned.fill(
-                      child: Transform.translate(
-                        offset: Offset(w * (1 - eased), 0),
-                        child: _boardShiftClearApplied
-                            ? child!
-                            : BlackboardView(
-                                controller: _blankTransitionController,
-                              ),
-                      ),
-                    ),
-                  ],
-                );
-              },
             ),
           ),
 
+          // Continuous-canvas navigation: no page numbers, only a way back
+          // to the live teaching position while exploring earlier material.
           Positioned(
             top: MediaQuery.of(context).padding.top + 12,
             right: 12,
             child: ListenableBuilder(
-              listenable:
-                  Listenable.merge(<Listenable>[_boardController, _viewportController]),
+              listenable: Listenable.merge(
+                  <Listenable>[_boardController, _viewportController]),
               builder: (context, _) {
-                final live = _boardController.liveDocument;
-                if (live.pageCount <= 1) return const SizedBox.shrink();
-                final viewing = _viewportController.offset.dx
-                    .round()
-                    .clamp(0, live.pageCount - 1);
-                final livePage = live.activePage;
-                return Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface.withValues(alpha: 0.55),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: AppColors.border.withValues(alpha: 0.6),
+                if (_viewportController.followLatest) {
+                  return const SizedBox.shrink();
+                }
+                return TextButton.icon(
+                  style: TextButton.styleFrom(
+                    backgroundColor: AppColors.surface.withValues(alpha: 0.72),
+                    foregroundColor: AppColors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(999),
+                      side: BorderSide(
+                        color: AppColors.border.withValues(alpha: 0.6),
+                      ),
                     ),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints:
-                            const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: const Icon(Icons.chevron_left,
-                            size: 18, color: AppColors.white),
-                        tooltip: 'Previous board page',
-                        onPressed: viewing > 0
-                            ? () => unawaited(
-                                  _viewportController.animateToPage(viewing - 1))
-                            : null,
-                      ),
-                      Text(
-                        viewing == livePage
-                            ? 'Page ${viewing + 1}/${live.pageCount}'
-                            : 'Page ${viewing + 1}/${live.pageCount} · history',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.white,
-                        ),
-                      ),
-                      IconButton(
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints:
-                            const BoxConstraints(minWidth: 28, minHeight: 28),
-                        icon: const Icon(Icons.chevron_right,
-                            size: 18, color: AppColors.white),
-                        tooltip: viewing < livePage
-                            ? 'Next board page'
-                            : 'Current page',
-                        onPressed: viewing < livePage
-                            ? () => unawaited(
-                                  _viewportController.animateToPage(viewing + 1))
-                            : null,
-                      ),
-                    ],
+                  onPressed: () {
+                    _viewportController.resumeFollow(snapToLatest: true);
+                  },
+                  icon: const Icon(Icons.play_arrow_rounded, size: 16),
+                  label: const Text(
+                    'Back to live',
+                    style: TextStyle(fontSize: 11),
                   ),
                 );
               },

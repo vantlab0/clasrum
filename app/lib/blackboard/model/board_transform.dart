@@ -124,7 +124,7 @@ class BoardTransform {
   double get visibleHeight => (1.0 / viewportScale).clamp(0.0, logicalExtent);
 
   /// Visible width in normalized board units at the current scale.
-  double get visibleWidth => (1.0 / viewportScale).clamp(0.0, 1.0);
+  double get visibleWidth => (1.0 / viewportScale).clamp(0.0, horizontalExtent);
 
   /// Clamps [offset] so the visible viewport stays within the virtual board.
   static Offset clampOffset(
@@ -135,7 +135,7 @@ class BoardTransform {
   }) {
     final extent = math.max(1.0, logicalExtent);
     final horizontal = math.max(1.0, horizontalExtent);
-    final visibleW = (1.0 / scale).clamp(0.0, 1.0);
+    final visibleW = (1.0 / scale).clamp(0.0, horizontal);
     final visibleH = (1.0 / scale).clamp(0.0, extent);
     final maxX = (horizontal - visibleW).clamp(0.0, horizontal);
     final maxY = (extent - visibleH).clamp(0.0, extent);

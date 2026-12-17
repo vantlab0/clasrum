@@ -103,6 +103,36 @@ The external OpenAI-compatible ASR adapter was removed from the segment engine.
 No microphone capture, interruption, Qwen answering, Grok TTS, board or
 orchestration logic was changed.
 
+## Follow-up migration: continuous board world (2026-12-17)
+
+The page-based board became one continuous horizontal canvas. The change is
+additive: no database column was added or removed and every existing event,
+element id and sequence number is preserved.
+
+| file | change |
+|---|---|
+| `backend/app/board/layout.py` | two-lane placement (`TEXT_LANE`/`VISUAL_LANE`), per-lane flow cursors, world origin helpers (`world_origins`, `world_right_edge`, `world_origin_for_new_workspace`) |
+| `backend/app/board/service.py` | document keeps `world.origins` alongside legacy `active_page`/`pages`; page-transition events persist `world_origin_x`; elements from earlier workspaces stay updatable |
+| `backend/app/teaching/writing.py` | text lane width 0.48; workspace allocation carries `world_origin_x` |
+| `backend/app/board/registry.py` | visual/text overflow allocation carries `world_origin_x` |
+| `backend/app/realtime/hub.py` | page-transition allocator persists `world_origin_x` |
+| `app/lib/blackboard/model/board_world.dart` | **new**: continuous world layout, packed legacy migration, lane classification |
+| `app/lib/blackboard/model/board_document.dart` | world origins serialized/restored; canvas composition uses world coordinates; spatial index |
+| `app/lib/blackboard/model/board_spatial_index.dart` | **new**: uniform-grid visible-region index |
+| `app/lib/blackboard/runtime/board_viewport_controller.dart` | world-extent clamping and right-aligned latest-content follow |
+| `app/lib/features/live/live_screen.dart` | page HUD/slide/transition requests removed; continuous pan/zoom/follow; landscape-first |
+| `app/lib/features/live/device_orientation.dart` | **new**: landscape policy + rotate-device screen |
+| `app/lib/features/live/orientation_lock_web.dart` | **new**: Screen Orientation API (fullscreen) with graceful fallback |
+| `app/lib/features/live/lesson_board_screen.dart` | saved lessons render the whole world, pannable |
+| `app/android/app/src/main/AndroidManifest.xml` | `screenOrientation="fullUser"` (runtime landscape lock while teaching) |
+
+Compatibility: legacy clients still read `active_page`/`pages` and receive the
+same `clear`+`page_transition` event; they simply see one workspace at a time.
+New clients compose every workspace using persisted origins, or packed origins
+derived from content for lessons written before this migration. No snapshot
+format version bump was needed because `world` is optional and unknown keys are
+preserved in the JSON document.
+
 ## Known limitations / follow-up
 
 - Qwen teaching + drawing, Whisper.cpp and Grok TTS were verified live.

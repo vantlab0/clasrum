@@ -495,29 +495,40 @@ but visibility is synchronized with speech on the client:
   entries carry `response_id` and `is_final`; delta fragments are forwarded
   to the client (not persisted as transcript rows).
 
-### Board pages (fresh-page transitions)
+### Board world (continuous horizontal canvas)
 
-* The board is a multi-page document. Every element belongs to a page
-  (`page_index`/`page_id`, assigned by the backend reducer from the payload
-  stamp or the page active at its creation sequence; snapshots carry
-  `active_page` + `pages`). No schema change was needed: page identity
-  persists inside the append-only event payloads and snapshot documents.
-* When the next block cannot fit the active page's remaining writing area,
-  the layout engine allocates a fresh page: a persisted `clear` event with
-  `payload.page_transition = true` (`from_page`, `to_page`, `page_id`,
-  `transition_id`) advances the active page without removing anything.
-  Previous pages stay intact and revisitable. Nothing is erased to make
-  room. Legacy `clear` events (no marker) keep their remove-all meaning
-  for the displayed page.
-* Client protocol: `board.page_transition_request {transition_id,
-  at_sequence, current_page}` -> the committed transition `board.event`;
-  the client applies it, slides the frozen outgoing page left while the
-  fresh page enters from the right, then sends
-  `board.page_transition_ack {transition_id, sequence}`. Requests are
-  idempotent by `transition_id` (retries resend the committed envelope)
-  and stale requests (already covered by an allocated transition) are
-  rejected. `board.viewport_full` remains telemetry only; `board.clear`
-  (student) routes through the same allocator.
+* The teaching surface is one continuous horizontal world, not a set of
+  visible pages. World units match the renderer: `1.0` is one viewport width.
+  Every element keeps its `page_index`/`page_id` as a *legacy workspace key*
+  (assigned by the backend reducer from the payload stamp or the active
+  workspace at its creation sequence), but the client no longer switches
+  between pages: all workspaces are composed on one world axis and the
+  viewport pans/zooms over them.
+* Workspace origins are persisted (`pages[].world_origin_x` and
+  `world.origins` in the snapshot document). For lessons written before world
+  coordinates, origins are migrated deterministically by packing each
+  workspace's real content width (`BoardWorldLayout` in Flutter,
+  `world_origins` in `app/board/layout.py`): origins are monotonic, so no two
+  workspaces overlap and no history is lost.
+* When the next block cannot fit the active workspace's lane, the layout
+  engine allocates fresh workspace to the right: a persisted `clear` event
+  with `payload.page_transition = true` (`from_page`, `to_page`, `page_id`,
+  `transition_id`, `world_origin_x`) advances the writing cursor without
+  removing anything. Previous workspaces stay intact and revisitable.
+  Nothing is erased to make room. Legacy `clear` events (no marker) keep
+  their remove-all meaning for the displayed workspace.
+* Two-lane teaching geometry: written explanations (headings, definitions,
+  equations, lists, tables) flow down the LEFT lane; diagrams, graphs and SVG
+  illustrations flow down the RIGHT lane. The lanes grow independently and
+  a long equation or large illustration may span both lanes when the other
+  lane is free at that y. Lane constants live in `app/board/layout.py`
+  (`TEXT_LANE`/`VISUAL_LANE`) mirrored by `BoardWorldLayout` in Flutter.
+* Client protocol: the client follows the newest world position
+  automatically and suspends following while the student explores older
+  material (`board.viewport_full` is telemetry only). The legacy
+  `board.page_transition_request`/`ack` handshake remains for old clients
+  and is idempotent by `transition_id`; the world client never needs it.
+  `board.clear` (student) routes through the same allocator.
 
 Reliability:
 * `audio.delta.sequence` is the Qwen audio chunk order; client may drop late

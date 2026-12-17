@@ -133,6 +133,46 @@ class LayoutConfig:
 
 DEFAULT_CONFIG = LayoutConfig()
 
+#: Two-lane teaching geometry, normalized inside one board workspace.
+#: Written explanations grow down the left lane; diagrams, graphs and other
+#: supporting visuals grow down the right lane, independently.
+TEXT_LANE = (0.04, 0.045, 0.48, 0.91)
+VISUAL_LANE = (0.54, 0.045, 0.42, 0.91)
+LANE_TEXT = "text_lane"
+LANE_VISUAL = "visual_lane"
+TEXT_EVENT_TYPES = frozenset(
+    {
+        "write_text", "write_heading", "write_definition", "write_bullet_list",
+        "write_table", "write_equation", "update_text", "update_equation",
+        "table", "equation",
+    }
+)
+
+
+def lane_for(kind: str, payload: Mapping[str, Any] | None = None) -> str:
+    """Lane that owns an element type: written content left, visuals right."""
+    data = payload or {}
+    normalized = str(kind or "").lower()
+    if normalized in TEXT_EVENT_TYPES:
+        return LANE_TEXT
+    if _is_text_placement(normalized, data):
+        return LANE_TEXT
+    return LANE_VISUAL
+
+
+def lane_rect(name: str, config: LayoutConfig = DEFAULT_CONFIG) -> Rect:
+    raw = TEXT_LANE if name == LANE_TEXT else VISUAL_LANE
+    x, y, w, h = raw
+    safe = config.safe
+    width = max(0.0, min(w, safe.x2 - x))
+    height = max(0.0, min(h, safe.y2 - y))
+    return Rect(x, y, width, height)
+
+
+def element_lane(element: Mapping[str, Any]) -> str:
+    payload = element.get("payload") if isinstance(element.get("payload"), Mapping) else {}
+    return lane_for(str(element.get("type") or ""), payload)
+
 # Named regions are expressed once, in the same normalized space as elements.
 REGION_RECTS: dict[str, tuple[float, float, float, float]] = {
     "left": (0.04, 0.10, 0.44, 0.82),
@@ -479,41 +519,35 @@ def _derived_flow_cursors(
     config: LayoutConfig = DEFAULT_CONFIG,
     measured: Mapping[str, Rect] | None = None,
 ) -> dict[str, tuple[float, float]]:
-    """Derive a durable "write the next line here" cursor from the document.
+    """Derive durable per-lane "write the next line here" cursors.
 
     A manager is rebuilt for every tool call, so an in-memory cursor alone
-    resets to the top of the board.  Deriving it from the most recently created
-    live text element keeps consecutive `board_write_on_board` calls in the
-    natural reading flow instead of first-fitting into earlier holes.
+    resets to the top of the board. Deriving it from the most recently created
+    live element of each lane keeps consecutive writes in the natural reading
+    flow: text continues down the left lane, diagrams down the right lane,
+    independently, instead of first-fitting into earlier holes.
     """
     cursors: dict[str, tuple[int, float, float]] = {}
     active_page = _active_page_of(document)
     for element in (document or {}).get("elements", []) or []:
-        if not isinstance(element, Mapping) or not _is_text_element(element):
+        if not isinstance(element, Mapping):
             continue
         if element.get("removed_at_sequence") is not None:
             continue
         if _element_page_index(element) != active_page:
             continue
+        lane = element_lane(element)
         rect = (measured or {}).get(str(element.get("element_id") or "")) or rect_from_element(element, config)
         if rect is None:
             continue
-        col_w = max(0.0, min(config.column_width, (config.safe.w - config.element_gap) / 2.0))
-        left_x = config.safe.x
-        right_x = config.safe.x + col_w + config.element_gap
-        key = "main_column" if rect.cx >= (left_x + col_w / 2.0 + config.element_gap / 2.0) else "left_column"
-        if abs(rect.x - right_x) <= 0.08:
-            key = "main_column"
-        elif abs(rect.x - left_x) <= 0.08:
-            key = "left_column"
+        area = lane_rect(lane, config)
         sequence = int(element.get("created_sequence") or element.get("updated_sequence") or 0)
-        y = min(config.safe.y2, rect.y2 + config.element_gap)
-        if y + config.min_height > config.safe.y2:
-            y = config.safe.y2
-        previous = cursors.get(key)
+        y = min(area.y2, rect.y2 + config.element_gap)
+        if y + config.min_height > area.y2:
+            y = area.y2
+        previous = cursors.get(lane)
         if previous is None or sequence >= previous[0]:
-            anchor_x = right_x if key == "main_column" else left_x
-            cursors[key] = (sequence, anchor_x, y)
+            cursors[lane] = (sequence, area.x, y)
     return {
         key: (x, y)
         for key, (_sequence, x, y) in cursors.items()
@@ -873,37 +907,101 @@ class BlackboardLayoutManager:
         with self._lock:
             hint = _normalize_region_hint(position_hint) or _normalize_region_hint(region)
             side = _side_to_region(side_preference)
+            lane = lane_for(kind, data)
+            is_text = lane == LANE_TEXT
             anchor = self._element_rect(related_to) or self._element_rect(data.get("related_to"))
-
-            is_text = _is_text_placement(kind, data)
-            candidates: list[tuple[str, Rect]] = []
-            # Teaching text is a strict down-the-page column. Side hints and
-            # regions are ignored for text so a new line can never appear above
-            # an older one; diagrams and graphs still honour these hints.
-            if not is_text:
-                # 1. Side-by-side when requested and there is room next to the anchor.
-                if anchor is not None and (prefer_horizontal or side in {"left", "right"}):
-                    beside = self._beside_anchor(anchor, size, side)
-                    if beside is not None:
-                        candidates.append((self._region_of(beside), beside))
-                    # Fallback: directly below the anchor (vertical layout).
-                    below = Rect(anchor.x, anchor.y2 + self.config.element_gap, size.w, size.h)
-                    candidates.append((self._region_of(below), below.clamp_to_board(self.config)))
-                # 2. Explicit side preference without an anchor.
-                if side and anchor is None:
-                    candidates.append((side, region_rect(side, self.config)))
-                # 3. Explicit region hint.
-                if hint:
-                    candidates.append((hint, region_rect(hint, self.config)))
-            # 4. Natural vertical reading flow (the default for teaching content).
-            candidates.append(
-                self._flow_position(
+            if anchor is None and lane == LANE_VISUAL:
+                # No explicit relationship: a diagram introduced now usually
+                # explains the line just written, so align it beside that line.
+                anchor = self._latest_text_rect()
+            # Keep the element inside its lane: text re-wraps at the lane width
+            # (max_width is stamped after placement), visuals scale down to it.
+            # The unclamped size stays available for the wide fallback used by
+            # long equations and large illustrations.
+            lane_area = lane_rect(lane, self.config)
+            if is_text and size.w > lane_area.w + EPS:
+                # Re-wrap the text at the lane width: reserving a narrower box
+                # while keeping the height of the wider estimate would let the
+                # taller wrapped block overlap the next line.
+                rw, rh = _default_size(
+                    {"kind": kind, "payload": {**data, "max_width": lane_area.w}},
+                    self.config,
+                )
+                lane_size = Rect(0, 0, _r(min(rw, lane_area.w)), _r(rh))
+            else:
+                lane_size = Rect(0, 0, min(size.w, lane_area.w), size.h)
+            # Content that cannot wrap (equations, tables) or a visual that is
+            # materially wider than its lane prefers the wide band when the
+            # other lane is free at that y. Prose always stays in its lane and
+            # wraps instead: a half-width teaching column is the product.
+            style_name = str(data.get("style") or "").lower()
+            prefer_wide = (
+                kind == "equation"
+                or style_name == "equation"
+                or kind in {"table", "write_table"}
+                or (not is_text and size.w > lane_area.w + 0.04)
+            )
+            candidates: list[tuple[str, Rect, Rect]] = []
+            # The element's own lane is the primary teaching region:
+            # explanations down the left lane, visuals down the right lane.
+            if is_text:
+                lane_candidate = self._flow_position(
+                    lane_size,
+                    section_break=section_break,
+                    prefer_left=True,
+                    single_column=True,
+                    lane=LANE_TEXT,
+                )
+                wide_candidate = self._flow_position(
                     size,
                     section_break=section_break,
-                    prefer_left=(side == "left"),
-                    single_column=is_text,
+                    prefer_left=True,
+                    single_column=True,
+                    lane=LANE_TEXT,
+                    wide=True,
                 )
-            )
+                if prefer_wide:
+                    candidates.append((wide_candidate[0], wide_candidate[1], size))
+                    candidates.append((lane_candidate[0], lane_candidate[1], lane_size))
+                else:
+                    candidates.append((lane_candidate[0], lane_candidate[1], lane_size))
+                    candidates.append((wide_candidate[0], wide_candidate[1], size))
+            else:
+                # 1. Beside the explanation it belongs to (right lane, aligned
+                # with the anchor's y).
+                if anchor is not None:
+                    beside = self._beside_anchor(anchor, size, side)
+                    if beside is not None:
+                        candidates.append((self._region_of(beside), beside, size))
+                    # Fallback: directly below the anchor (vertical layout).
+                    below = Rect(anchor.x, anchor.y2 + self.config.element_gap, size.w, size.h)
+                    candidates.append((self._region_of(below), below.clamp_to_board(self.config), size))
+                # 2. Explicit side preference without an anchor.
+                if side and anchor is None:
+                    candidates.append((side, region_rect(side, self.config), size))
+                # 3. Explicit region hint.
+                if hint:
+                    candidates.append((hint, region_rect(hint, self.config), size))
+                # 4. Natural flow down the visual lane, with a wide fallback.
+                lane_candidate = self._flow_position(
+                    lane_size,
+                    section_break=section_break,
+                    prefer_left=False,
+                    lane=LANE_VISUAL,
+                )
+                wide_candidate = self._flow_position(
+                    size,
+                    section_break=section_break,
+                    prefer_left=False,
+                    lane=LANE_VISUAL,
+                    wide=True,
+                )
+                if prefer_wide:
+                    candidates.append((wide_candidate[0], wide_candidate[1], size))
+                    candidates.append((lane_candidate[0], lane_candidate[1], lane_size))
+                else:
+                    candidates.append((lane_candidate[0], lane_candidate[1], lane_size))
+                    candidates.append((wide_candidate[0], wide_candidate[1], size))
             # 4b. Avatar side switch: when the normal flow reaches the
             # avatar band, the writing region can move to the free space
             # immediately right of the exclusion zone instead of failing
@@ -922,27 +1020,28 @@ class BlackboardLayoutManager:
                                 max(0.0, safe.x2 - right_x),
                                 max(0.0, ex.h),
                             ),
+                            size,
                         )
                     )
             # 5. Any remaining region, in priority order. Text never uses these:
             # they start at the top of the board and would put a new line above
-            # an older one. A full text column fails cleanly so the caller can
-            # clear the board before continuing.
+            # an older one. A full text lane fails cleanly so the caller can
+            # allocate fresh workspace before continuing.
             if not is_text:
                 for name in FALLBACK_ORDER:
-                    candidates.append((name, region_rect(name, self.config)))
+                    candidates.append((name, region_rect(name, self.config), size))
 
             # Text reserves must stay font-accurate: shrinking only the box
             # while leaving font_scale/text untouched makes the renderer overflow
             # the reservation.  Text either fits at full size or fails cleanly.
             scales = (1.0,) if is_text else (1.0, 0.9, 0.8, 0.7)
             for scale in scales:
-                target = size.scaled(scale, self.config)
-                if target.w < self.config.min_width - EPS or target.h < self.config.min_height - EPS:
-                    continue
-                for name, area in candidates:
+                for name, area, base in candidates:
+                    target = base.scaled(scale, self.config)
+                    if target.w < self.config.min_width - EPS or target.h < self.config.min_height - EPS:
+                        continue
                     rect = self._scan_area(area, target, group_id=group_id, parent_id=parent_id)
-                    if rect is None and is_text and name == "right_of_avatar" and target.w > area.w + EPS:
+                    if rect is None and is_text and target.w > area.w + EPS:
                         # Beside the avatar the usable width is narrower:
                         # re-wrap the text at that width (more lines, taller
                         # block) instead of failing to a fresh page while
@@ -1111,6 +1210,33 @@ class BlackboardLayoutManager:
                 return rect_from_element(element, self.config)
         return None
 
+    def _latest_text_rect(self) -> Rect | None:
+        """Bounds of the newest live text element on the active workspace."""
+        active_page = _active_page_of(self.document)
+        best: Rect | None = None
+        best_sequence = -1
+        for element in self.document.get("elements", []) or []:
+            if not isinstance(element, Mapping):
+                continue
+            if element.get("removed_at_sequence") is not None:
+                continue
+            if _element_page_index(element) != active_page:
+                continue
+            if not _is_text_element(element):
+                continue
+            try:
+                sequence = int(element.get("created_sequence") or 0)
+            except (TypeError, ValueError):
+                sequence = 0
+            if sequence < best_sequence:
+                continue
+            rect = rect_from_element(element, self.config)
+            if rect is None:
+                continue
+            best = rect
+            best_sequence = sequence
+        return best
+
     def _region_of(self, rect: Rect) -> str:
         for name, raw in REGION_RECTS.items():
             if Rect(*raw).contains(rect):
@@ -1163,110 +1289,67 @@ class BlackboardLayoutManager:
         section_break: bool,
         prefer_left: bool,
         single_column: bool = False,
+        lane: str = LANE_VISUAL,
+        wide: bool = False,
     ) -> tuple[str, Rect]:
-        """Sequential lecture-writing cursor.
+        """Sequential lecture-writing cursor, per lane.
 
-        Text always uses one downward column so each new line lands below the
-        previous one. Drawings may still use the two-column desktop flow.
+        Written teaching content flows down the left lane and visuals down the
+        right lane. The two lanes grow independently: a tall diagram never
+        pushes text down and a long explanation never pushes a diagram to the
+        next screen. ``wide`` temporarily allows a very large element (a long
+        equation or a large illustration) to span both lanes when the other
+        lane is free at that y.
         """
         safe = self.config.safe
         gap = self.config.element_gap
-        single_col_w = min(self.config.max_content_width, safe.w)
-        if single_column:
-            # Text may need the full safe width for a long line or large font;
-            # the max_content_width heuristic is only for two-column diagrams.
-            col_w = min(safe.w, max(single_col_w, size.w))
-            left_x = right_x = safe.x
+        if wide:
+            area = safe
+            key = LANE_TEXT if lane == LANE_TEXT else LANE_VISUAL
         else:
-            # Two-column desktop layout is used only when the element keeps its
-            # full font size inside a half-width column.
-            two_col_w = max(0.0, min(self.config.column_width, (safe.w - gap) / 2.0))
-            if two_col_w + EPS < size.w:
-                col_w = single_col_w
-                left_x = right_x = safe.x
-            else:
-                col_w = two_col_w
-                left_x = safe.x
-                right_x = safe.x + col_w + gap
-                if right_x + self.config.min_width > safe.x2:
-                    col_w = single_col_w
-                    left_x = right_x = safe.x
+            area = lane_rect(lane, self.config)
+            key = LANE_TEXT if lane == LANE_TEXT else LANE_VISUAL
 
-        def _cursor_y(*keys: str) -> float:
+        def _cursor_y() -> float:
             ys = [
-                float(self.state.region_cursors[key][1])
-                for key in keys
-                if key in self.state.region_cursors
+                float(self.state.region_cursors[k][1])
+                for k in (key,)
+                if k in self.state.region_cursors
             ]
-            return max(ys) if ys else float(safe.y)
+            return max(ys) if ys else float(area.y)
 
-        def _empty(key: str, x: float) -> tuple[str, Rect, bool]:
-            x = max(safe.x, min(x, safe.x2 - max(size.w, self.config.min_width)))
-            width = max(0.0, min(col_w, safe.x2 - x))
-            return key, Rect(x, safe.y2, width, 0.0), True
-
-        def _col(key: str, x: float, keys: tuple[str, ...]) -> tuple[str, Rect, bool]:
-            y = _cursor_y(*keys)
-            if y + size.h > safe.y2 + EPS:
-                # Never wrap text back to the top. A zero-height region forces a
-                # clean no_space result; the caller clears the board and retries.
-                return _empty(key, x)
-            if section_break:
-                y += self.config.section_gap
-            if y + size.h > safe.y2 + EPS:
-                return _empty(key, x)
-            if single_column and self.config.exclusion_rect is not None:
-                # Flow band overlaps the avatar: write immediately RIGHT of
-                # the avatar itself (only the avatar box is off-limits)
-                # instead of failing the page for the whole band height.
-                ex = self.config.exclusion_rect
-                if y < ex.y2 and y + size.h > ex.y and x < ex.x2 + gap:
-                    x = ex.x2 + gap
-            x = max(safe.x, min(x, safe.x2 - max(size.w, self.config.min_width)))
-            width = max(0.0, min(col_w, safe.x2 - x))
-            return key, Rect(x, y, width, max(0.0, safe.y2 - y)), False
-
-        single = left_x == right_x
-        if single:
-            key = "main_column" if single_column else (
-                "left_column" if prefer_left else "main_column"
-            )
-            keys = ("left_column", "main_column") if single_column else (key,)
-            placed = _col(key, left_x, keys)
-            return placed[0], placed[1]
-
-        left = _col("left_column", left_x, ("left_column",))
-        right = _col("main_column", right_x, ("main_column",))
-        candidates = (left, right)
-        # Continue the most-filled column that still has room. This keeps the
-        # flow stable when the layout state is rebuilt from saved elements.
-        continuing = [
-            item for item in candidates
-            if not item[2]
-            and item[1].w + EPS >= size.w
-            and item[0] in self.state.region_cursors
-        ]
-        if continuing:
-            best = max(continuing, key=lambda item: self.state.region_cursors[item[0]][1])
-            return best[0], best[1]
-        # Fresh flow starts in the left column; move right only when the left
-        # column is exhausted or cannot hold the element at full font size.
-        for item in candidates:
-            if not item[2] and item[1].w + EPS >= size.w:
-                return item[0], item[1]
-        return candidates[0][0], candidates[0][1]
+        y = _cursor_y()
+        if section_break:
+            y += self.config.section_gap
+        if y + size.h > area.y2 + EPS:
+            # The lane is full: a zero-height region forces a clean no_space
+            # result so the caller can allocate fresh workspace instead of
+            # wrapping back to the top (which would overlap older lines).
+            return key, Rect(area.x, area.y2, area.w, 0.0)
+        x = area.x
+        if self.config.exclusion_rect is not None:
+            # The avatar box is never writable: continue immediately right of
+            # it when the flow band reaches it, re-wrapping into the narrower
+            # remaining width instead of sliding back over the avatar.
+            ex = self.config.exclusion_rect
+            if y < ex.y2 and y + size.h > ex.y and x < ex.x2 + gap:
+                x = ex.x2 + gap
+        x = max(area.x, x)
+        width = max(0.0, min(area.w, area.x2 - x))
+        return key, Rect(x, y, width, max(0.0, area.y2 - y))
 
     def _advance_flow(self, region: str, rect: Rect, *, section_break: bool) -> None:
         if region == "right_of_avatar":
-            # Beside-avatar writes continue the main column downward from
-            # their actual position instead of leaving the cursor stale.
-            region = "main_column"
-        if region not in {"main_column", "left_column"}:
+            region = LANE_TEXT
+        if region in {"main_column", "left_column"}:
+            region = LANE_TEXT
+        if region not in {LANE_TEXT, LANE_VISUAL}:
             return
         gap = self.config.section_gap if section_break else self.config.element_gap
         y = rect.y2 + gap
-        if y + self.config.min_height > self.config.safe.y2:
-            y = self.config.safe.y2
+        area = lane_rect(region, self.config)
+        if y + self.config.min_height > area.y2:
+            y = area.y2
         self.state.region_cursors[region] = (rect.x, y)
 
     def _group_bounds(self, items: list[dict[str, Any]]) -> Rect:
@@ -1367,6 +1450,121 @@ def layout_plan(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Continuous world coordinates
+# ---------------------------------------------------------------------------
+
+#: Mirrors ``BoardWorldLayout`` in Flutter
+#: (``app/lib/blackboard/model/board_world.dart``): legacy workspaces are packed
+#: by real content width, persisted origins always win, origins only grow.
+WORLD_GAP = 0.02
+WORLD_MIN_ADVANCE = 0.30
+WORLD_MAX_ADVANCE = 1.0
+WORLD_RIGHT_MARGIN = 0.04
+
+
+def _persisted_world_origins(document: Mapping[str, Any] | None) -> dict[int, float]:
+    origins: dict[int, float] = {0: 0.0}
+    if not document:
+        return origins
+    for page in document.get("pages") or []:
+        if not isinstance(page, Mapping):
+            continue
+        try:
+            index = int(page.get("page_index"))
+            origin = float(page.get("world_origin_x"))
+        except (TypeError, ValueError):
+            continue
+        if index >= 0 and math.isfinite(origin):
+            origins[index] = origin
+    world = document.get("world")
+    if isinstance(world, Mapping):
+        raw = world.get("origins")
+        if isinstance(raw, Mapping):
+            for key, value in raw.items():
+                try:
+                    index = int(key)
+                    origin = float(value)
+                except (TypeError, ValueError):
+                    continue
+                if index >= 0 and math.isfinite(origin):
+                    origins[index] = origin
+    return origins
+
+
+def world_origins(document: Mapping[str, Any] | None) -> dict[int, float]:
+    """World origin of every workspace, persisted or migrated.
+
+    Legacy lessons only stored ``page_index``. Their workspaces are packed by
+    the width of the content they actually hold, so a text-only column advances
+    by its text width instead of a fixed page grid. The result is deterministic
+    and monotonic: two workspaces can never overlap.
+    """
+    persisted = _persisted_world_origins(document)
+    by_page: dict[int, list[Mapping[str, Any]]] = {}
+    max_page = 0
+    for element in (document or {}).get("elements", []) or []:
+        if not isinstance(element, Mapping) or element.get("removed_at_sequence") is not None:
+            continue
+        page = _element_page_index(element)
+        by_page.setdefault(page, []).append(element)
+        max_page = max(max_page, page)
+    if persisted:
+        max_page = max(max_page, max(persisted))
+    origins: dict[int, float] = {}
+    cursor = 0.0
+    for page in range(max_page + 1):
+        persisted_origin = persisted.get(page)
+        origin = cursor if persisted_origin is None else max(cursor, persisted_origin)
+        origins[page] = _r(origin)
+        # Already-known next origin: no need to re-measure this workspace.
+        next_persisted = persisted.get(page + 1)
+        if next_persisted is not None:
+            cursor = max(cursor, next_persisted)
+            continue
+        right = 0.0
+        has_content = False
+        for element in by_page.get(page, []):
+            rect = rect_from_element(element)
+            if rect is None:
+                continue
+            right = max(right, rect.x2)
+            has_content = True
+        advance = (
+            WORLD_MIN_ADVANCE
+            if not has_content
+            else min(WORLD_MAX_ADVANCE, max(WORLD_MIN_ADVANCE, right + WORLD_RIGHT_MARGIN))
+        )
+        cursor = origin + advance + WORLD_GAP
+    return origins
+
+
+def world_right_edge(document: Mapping[str, Any] | None) -> float:
+    """Right edge of every visible element in world coordinates."""
+    origins = world_origins(document)
+    right = 0.0
+    for element in (document or {}).get("elements", []) or []:
+        if not isinstance(element, Mapping) or element.get("removed_at_sequence") is not None:
+            continue
+        rect = rect_from_element(element)
+        if rect is None:
+            continue
+        origin = origins.get(_element_page_index(element), 0.0)
+        right = max(right, origin + rect.x2)
+    return _r(right)
+
+
+def world_origin_for_new_workspace(document: Mapping[str, Any] | None) -> float:
+    """Origin of the next workspace: immediately right of existing content.
+
+    This is continuous allocation, not a page counter: the origin depends on
+    what was actually written, and nothing is ever cleared to make room. The
+    margin matches the legacy migration formula so a persisted origin can
+    never sit left of the packed cursor.
+    """
+    return _r(world_right_edge(document) + WORLD_RIGHT_MARGIN + WORLD_GAP)
+
+
 __all__ = [
     "BODY_FONT_NORM_H",
     "BOARD_REGIONS",
@@ -1391,9 +1589,14 @@ __all__ = [
     "estimate_table_size",
     "estimate_text_size",
     "layout_plan",
+    "lane_for",
+    "lane_rect",
     "place_action",
     "region_occupancy",
     "region_rect",
+    "world_origin_for_new_workspace",
+    "world_origins",
+    "world_right_edge",
 ]
 
 # Alias kept explicit so consumers can discover the single coordinate space.

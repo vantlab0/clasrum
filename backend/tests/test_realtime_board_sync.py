@@ -486,6 +486,9 @@ async def test_page_transition_request_dedupes_and_rejects_stale() -> None:
     payload = transitions[0]["event"]["payload"]
     assert payload["from_page"] == 0 and payload["to_page"] == 1
     assert payload["transition_id"] == "pt-1"
+    # The allocation carries its continuous world origin so reconnecting
+    # clients compose the same canvas instead of re-deriving a page grid.
+    assert payload["world_origin_x"] >= 0.44
 
     # Stale request (at_sequence already covered) allocates nothing.
     ws.sent.clear()

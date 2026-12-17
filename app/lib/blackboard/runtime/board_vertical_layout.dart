@@ -20,15 +20,28 @@ typedef BoardMeasuredBounds = BoardRect? Function(BoardElement element);
 class BoardVerticalLayout {
   const BoardVerticalLayout._();
 
-  /// Portrait-ish viewports get vertical reading mode.
+  /// Portrait-ish viewports get vertical reading mode only on tablets.
   static const double aspectRatioThreshold = 0.8;
+
+  /// Shortest viewport side (logical px) at or above which a portrait screen
+  /// is a tablet. Phones never use the vertical layout: the live classroom is
+  /// landscape-first (see `DeviceOrientationPolicy`), so a portrait phone
+  /// shows the rotate-device screen instead of a rearranged board.
+  static const double tabletMinShortestSide = 600.0;
 
   static const double sideMargin = 0.05; // ~90% content width on mobile
   static const double topMargin = 0.05;
   static const double blockGap = 0.024;
 
-  static bool isNarrow(Size size) =>
+  /// True for portrait-shaped viewports (regardless of device class).
+  static bool isPortraitViewport(Size size) =>
       size.height > 0 && size.width / size.height < aspectRatioThreshold;
+
+  /// True when the board should reflow into a vertical reading layout.
+  /// Tablets in portrait keep it; phones never do.
+  static bool isNarrow(Size size) =>
+      isPortraitViewport(size) &&
+      math.min(size.width, size.height) >= tabletMinShortestSide;
 
   /// Normalized rect (board coordinates) occupied by the tutor avatar
   /// overlay: [avatarSize] square at the left edge, [bottomGap] above the

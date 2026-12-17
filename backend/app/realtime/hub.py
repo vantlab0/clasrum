@@ -3327,7 +3327,10 @@ class LessonRealtimeHub:
                     lesson_id, transition_id, at_sequence, socket.last_page_transition_at_sequence,
                 )
                 return None
-            from app.board.layout import board_layout_lock as _layout_lock
+            from app.board.layout import (
+                board_layout_lock as _layout_lock,
+                world_origin_for_new_workspace,
+            )
 
             board = self._board or BoardService()
             board.set_publisher(self)
@@ -3361,6 +3364,7 @@ class LessonRealtimeHub:
                             "transition_id": transition_id,
                             "reason": reason,
                             "at_sequence": at_sequence,
+                            "world_origin_x": world_origin_for_new_workspace(document),
                         },
                         source=BoardEventSource.SYSTEM,
                         animate=False,

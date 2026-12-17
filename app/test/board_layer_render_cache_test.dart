@@ -123,10 +123,17 @@ void main() {
     ));
     await tester.pump();
 
-    // The far text is outside the visible rect; it must not be painted, but a
-    // conservative measurement still exists for extent/follow/fullness.
+    // The far text is outside the visible rect; it must not be painted. Its
+    // extent still participates in content bounds through the document's
+    // deterministic bounds estimator (the painter no longer scans offscreen
+    // elements: visible-region rendering goes through the spatial index).
     expect(BlackboardView.debugPaintedElementCount, lessThanOrEqualTo(2));
-    expect(controller.renderCache.bounds['far'], isNotNull);
+    final contentBounds = controller.measuredContentBounds(
+      verticalExtent: 2.82,
+      clampToExtent: false,
+    );
+    expect(contentBounds, isNotNull);
+    expect(contentBounds!.bottom, greaterThan(2.5));
     expect(tester.takeException(), isNull);
   });
 

@@ -302,4 +302,51 @@ void main() {
       expect(() => c.dispose(), returnsNormally);
     });
   });
+
+  group('infinite world navigation', () {    test('horizontal clamping spans the whole world, not one viewport', () {
+      final c = BoardViewportController(forceAutoPan: true)
+        ..onViewportSizeChanged(const Size(400, 800))
+        ..setHorizontalExtent(6.0)
+        ..onContentBoundsChanged(const BoardRect(0, 0, 6.0, 1.0));
+      c.setViewport(const Offset(4.75, 0), 1.0);
+      expect(c.offset.dx, closeTo(4.75, 1e-6));
+      c.setViewport(const Offset(99, 0), 1.0);
+      expect(c.offset.dx, closeTo(5.0, 1e-6));
+    });
+
+    test('follow keeps the newest content on screen, not the world centre', () async {
+      final c = BoardViewportController(forceAutoPan: true)
+        ..onViewportSizeChanged(const Size(400, 800))
+        ..setHorizontalExtent(8.0);
+      // A long world whose latest content sits at x=7.4: centring the union
+      // would park at 3.5 and hide the lesson.
+      await c.followLatestContent(
+        contentBounds: const BoardRect(0, 0, 7.6, 1.0),
+        animate: false,
+      );
+      final visible = c.visibleRect;
+      expect(visible.right, greaterThanOrEqualTo(7.4));
+      expect(visible.x, greaterThan(5.0));
+    });
+
+    test('student exploration suspends following until they return', () {
+      final c = BoardViewportController(forceAutoPan: true)
+        ..onViewportSizeChanged(const Size(400, 800))
+        ..setHorizontalExtent(4.5)
+        ..onContentBoundsChanged(const BoardRect(0, 0, 4.0, 1.0));
+      c.onManualInteractionStart();
+      expect(c.followLatest, isFalse);
+      c.resumeFollow(snapToLatest: true);
+      expect(c.followLatest, isTrue);
+      expect(c.offset.dx, greaterThan(0));
+    });
+
+    test('animateToWorldX addresses a world position without a page index', () async {
+      final c = BoardViewportController()
+        ..onViewportSizeChanged(const Size(400, 800))
+        ..setHorizontalExtent(5.0);
+      await c.animateToWorldX(2.5, animate: false);
+      expect(c.offset.dx, closeTo(2.5, 1e-6));
+    });
+  });
 }
