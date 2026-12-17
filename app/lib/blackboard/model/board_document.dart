@@ -93,6 +93,7 @@ class BoardDocument {
     this.activePage = 0,
     Map<int, String>? pageIds,
     List<String> warnings = const <String>[],
+    this.canvasMode = false,
   })  : _pageIds = Map<int, String>.unmodifiable(
           pageIds ?? const <int, String>{0: 'page_0'},
         ),
@@ -267,10 +268,39 @@ class BoardDocument {
 
   final Map<int, String> _pageIds;
 
+  /// Display-only mode: every page is rendered side by side on one horizontal
+  /// canvas (page N is shifted by N board widths). The reducer always works on
+  /// the raw document; this flag only affects paint/lookup helpers.
+  final bool canvasMode;
+
+  BoardDocument asCanvas() => BoardDocument(
+        sessionId: sessionId,
+        revision: revision,
+        lastSequence: lastSequence,
+        elements: _elements,
+        appliedEventIds: _appliedEventIds,
+        appliedFingerprints: _appliedFingerprints,
+        createdAt: createdAt,
+        updatedAt: updatedAt,
+        activePage: activePage,
+        pageIds: _pageIds,
+        warnings: _warnings,
+        canvasMode: true,
+      );
+
+  BoardElement _displayElement(BoardElement element) {
+    if (!canvasMode) return element;
+    final position = element.position;
+    if (position == null) return element;
+    return element.copyWith(
+      position: BoardPoint(position.x + element.pageIndex, position.y),
+    );
+  }
+
   bool isOnActivePage(BoardElement element) =>
       element.isVisible &&
       !element.isHidden &&
-      element.pageIndex == activePage;
+      (canvasMode || element.pageIndex == activePage);
 
   /// Page id for [pageIndex] (defaults to `page_<index>`).
   String pageIdFor(int pageIndex) => _pageIds[pageIndex] ?? 'page_$pageIndex';
@@ -339,7 +369,7 @@ class BoardDocument {
   /// Elements actually displayed: live elements of the active page.
   /// (Previous-page elements remain in [elements] for history.)
   Iterable<BoardElement> get visibleElements =>
-      _elements.values.where(isOnActivePage);
+      _elements.values.where(isOnActivePage).map(_displayElement);
 
   /// Paint order: level ascending, then insertion order within the level.
   List<BoardElement> get elementsInPaintOrder {
@@ -348,7 +378,7 @@ class BoardDocument {
     var index = 0;
     for (final entry in entries) {
       if (isOnActivePage(entry.value)) {
-        visible.add(MapEntry<int, BoardElement>(index, entry.value));
+        visible.add(MapEntry<int, BoardElement>(index, _displayElement(entry.value)));
       }
       index++;
     }
@@ -367,7 +397,7 @@ class BoardDocument {
     final result = <BoardElement>[];
     for (final element in _elements.values) {
       if (isOnActivePage(element) && element.level == layer)
-        result.add(element);
+        result.add(_displayElement(element));
     }
     result.sort((a, b) {
       final byZ = a.zIndex.compareTo(b.zIndex);
@@ -415,14 +445,22 @@ class BoardDocument {
   }) {
     final element = _elements[id];
     if (element == null || !isOnActivePage(element)) return null;
-    BoardRect? fit(BoardRect rect) =>
-        clampToExtent ? rect.clampToExtent(verticalExtent) : rect;
+    final shift = canvasMode ? element.pageIndex.toDouble() : 0.0;
+    final horizontalExtent = canvasMode ? maxPage + 1.0 : 1.0;
+    BoardRect? fit(BoardRect rect, {bool alreadyShifted = false}) {
+      final shifted = alreadyShifted || shift == 0
+          ? rect
+          : BoardRect(rect.x + shift, rect.y, rect.w, rect.h);
+      return clampToExtent
+          ? shifted.clampToExtent(verticalExtent, horizontalExtent: horizontalExtent)
+          : shifted;
+    }
     // Renderer measurements take precedence for every element kind: equations,
     // graphs, draw plans and wrapped labels can all overflow their declared
     // boxes, and the virtual extent must grow from what was actually painted.
     final measured = measuredBounds?[id];
     if (measured != null && !measured.isEmpty) {
-      return fit(measured);
+      return fit(measured, alreadyShifted: true);
     }
     final declared = element.declaredBounds;
     if (declared != null && !declared.isEmpty) {

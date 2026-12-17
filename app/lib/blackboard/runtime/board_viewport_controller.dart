@@ -75,6 +75,7 @@ class BoardViewportController extends ChangeNotifier {
   Size? _viewportSize;
   BoardRect? _contentBounds;
   double _contentExtent = 1.0;
+  double _horizontalExtent = 1.0;
   Offset _normalizedOffset = Offset.zero;
   double _normalizedScale = 1.0;
   bool _followLatest = true;
@@ -92,6 +93,7 @@ class BoardViewportController extends ChangeNotifier {
   Size? get viewportSize => _viewportSize;
   BoardRect? get contentBounds => _contentBounds;
   double get contentExtent => _contentExtent;
+  double get horizontalExtent => _horizontalExtent;
   Offset get offset => _normalizedOffset;
   double get scale => _normalizedScale;
   bool get followLatest => _followLatest;
@@ -107,10 +109,33 @@ class BoardViewportController extends ChangeNotifier {
   BoardRect get visibleRect => _visibleRectFor(_normalizedOffset, _normalizedScale);
 
   BoardRect _visibleRectFor(Offset offset, double scale) {
-    final visibleW = (1.0 / scale).clamp(0.0, 1.0);
+    final visibleW = (1.0 / scale).clamp(0.0, _horizontalExtent);
     final visibleH = (1.0 / scale).clamp(0.0, _contentExtent);
     final clamped = _clampOffsetValue(offset, scale: scale);
     return BoardRect(clamped.dx, clamped.dy, visibleW, visibleH);
+  }
+
+  /// Grow the scrollable canvas to [pages] board widths. Existing content is
+  /// preserved; the viewport can now pan/scroll sideways to it.
+  void setHorizontalExtent(double pages) {
+    final next = math.max(1.0, pages);
+    if ((next - _horizontalExtent).abs() < 1e-6) return;
+    _horizontalExtent = next;
+    _normalizedOffset = _clampOffsetValue(_normalizedOffset);
+    notifyListeners();
+  }
+
+  /// Animate the viewport to the left edge of [page] (0-based board page).
+  Future<void> animateToPage(int page, {bool animate = true}) {
+    if (_animationController == null) {
+      setViewport(Offset(page.toDouble(), _normalizedOffset.dy), _normalizedScale);
+      return Future<void>.value();
+    }
+    return _animateTo(
+      Offset(page.toDouble(), _normalizedOffset.dy),
+      _normalizedScale,
+      animate: animate,
+    );
   }
 
   // -------------------------------------------------------- configuration --
@@ -375,12 +400,12 @@ class BoardViewportController extends ChangeNotifier {
 
   Offset _clampOffsetValue(Offset offset, {double? scale}) {
     final effectiveScale = math.min(math.max(scale ?? _normalizedScale, minScale), maxScale);
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, 1.0);
+    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
     final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
 
     var minX = 0.0;
     var minY = 0.0;
-    var maxX = (1.0 - visibleW).clamp(0.0, 1.0);
+    var maxX = (_horizontalExtent - visibleW).clamp(0.0, _horizontalExtent);
     var maxY = (_contentExtent - visibleH).clamp(0.0, _contentExtent);
 
     final bounds = _contentBounds;

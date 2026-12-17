@@ -21,7 +21,9 @@ class BoardTransform {
     this.offset,
     this.scale,
     double logicalExtent = 1.0,
-  }) : logicalExtent = math.max(1.0, logicalExtent);
+    double horizontalExtent = 1.0,
+  })  : logicalExtent = math.max(1.0, logicalExtent),
+        horizontalExtent = math.max(1.0, horizontalExtent);
 
   /// Builds a transform that paints normalized `0..1` coordinates into
   /// [region] of [base]. Used by generated drawing plans, whose payload
@@ -43,6 +45,7 @@ class BoardTransform {
       ),
       scale: 1.0,
       logicalExtent: base.logicalExtent,
+      horizontalExtent: base.horizontalExtent,
     );
   }
 
@@ -55,6 +58,7 @@ class BoardTransform {
     double minInset = 10,
     double topExtraInset = 0,
     double logicalExtent = 1.0,
+    double horizontalExtent = 1.0,
   }) {
     final width = size.width.isFinite && size.width > 0 ? size.width : 1.0;
     final height = size.height.isFinite && size.height > 0 ? size.height : 1.0;
@@ -63,6 +67,7 @@ class BoardTransform {
       return BoardTransform._(
         Size(width, height),
         Rect.fromLTWH(0, 0, width, height),
+        horizontalExtent: horizontalExtent,
       );
     }
     final inset = math.max(minInset, math.min(width, height) * insetFactor);
@@ -76,6 +81,7 @@ class BoardTransform {
       Size(width, height),
       rect,
       logicalExtent: logicalExtent,
+      horizontalExtent: horizontalExtent,
     );
   }
 
@@ -95,6 +101,11 @@ class BoardTransform {
   /// Virtual vertical board extent in normalized board units. 1.0 is a single
   /// screen; larger values mean the board scrolls vertically.
   final double logicalExtent;
+
+  /// Virtual horizontal board extent in normalized board units. 1.0 is one
+  /// board width; larger values mean the canvas scrolls sideways across
+  /// preserved board pages.
+  final double horizontalExtent;
 
   double get width => contentRect.width;
   double get height => contentRect.height;
@@ -120,11 +131,13 @@ class BoardTransform {
     Offset offset, {
     required double scale,
     required double logicalExtent,
+    double horizontalExtent = 1.0,
   }) {
     final extent = math.max(1.0, logicalExtent);
+    final horizontal = math.max(1.0, horizontalExtent);
     final visibleW = (1.0 / scale).clamp(0.0, 1.0);
     final visibleH = (1.0 / scale).clamp(0.0, extent);
-    final maxX = (1.0 - visibleW).clamp(0.0, 1.0);
+    final maxX = (horizontal - visibleW).clamp(0.0, horizontal);
     final maxY = (extent - visibleH).clamp(0.0, extent);
     return Offset(offset.dx.clamp(0.0, maxX), offset.dy.clamp(0.0, maxY));
   }
@@ -135,6 +148,7 @@ class BoardTransform {
       viewportOffset,
       scale: viewportScale,
       logicalExtent: logicalExtent,
+      horizontalExtent: horizontalExtent,
     );
     return BoardRect(clamped.dx, clamped.dy, visibleWidth, visibleHeight);
   }
@@ -199,7 +213,7 @@ class BoardTransform {
 
   bool containsNormalized(BoardPoint point) =>
       point.x >= 0 &&
-      point.x <= 1 &&
+      point.x <= horizontalExtent &&
       point.y >= 0 &&
       point.y <= logicalExtent;
 
@@ -215,6 +229,7 @@ class BoardTransform {
     Offset? offset,
     double? scale,
     double? logicalExtent,
+    double? horizontalExtent,
   }) {
     return BoardTransform._(
       size,
@@ -222,6 +237,7 @@ class BoardTransform {
       offset: offset ?? this.offset,
       scale: scale ?? this.scale,
       logicalExtent: logicalExtent ?? this.logicalExtent,
+      horizontalExtent: horizontalExtent ?? this.horizontalExtent,
     );
   }
 
@@ -234,6 +250,7 @@ class BoardTransform {
         newSize,
         insetFactor: insetFactor,
         logicalExtent: logicalExtent ?? this.logicalExtent,
+        horizontalExtent: horizontalExtent,
       );
 
   @override
@@ -243,14 +260,16 @@ class BoardTransform {
       other.contentRect == contentRect &&
       other.offset == offset &&
       other.scale == scale &&
-      other.logicalExtent == logicalExtent;
+      other.logicalExtent == logicalExtent &&
+      other.horizontalExtent == horizontalExtent;
 
   @override
   int get hashCode =>
-      Object.hash(size, contentRect, offset, scale, logicalExtent);
+      Object.hash(size, contentRect, offset, scale, logicalExtent, horizontalExtent);
 
   @override
   String toString() =>
       'BoardTransform(size=$size, content=$contentRect, offset=$offset, '
-      'scale=$scale, logicalExtent=$logicalExtent)';
+      'scale=$scale, logicalExtent=$logicalExtent, '
+      'horizontalExtent=$horizontalExtent)';
 }

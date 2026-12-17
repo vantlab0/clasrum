@@ -143,12 +143,14 @@ class BoardRect {
   BoardRect clamp01() => clampToExtent(1.0);
 
   /// Clamps this rect into the normalized board space, allowing vertical
-  /// content to extend below y=1 when the board has a virtual scroll extent.
-  BoardRect clampToExtent(double verticalExtent) {
+  /// content to extend below y=1 when the board has a virtual scroll extent
+  /// and horizontal content to extend past x=1 for multi-page canvases.
+  BoardRect clampToExtent(double verticalExtent, {double horizontalExtent = 1.0}) {
     final maxY = math.max(1.0, verticalExtent);
-    final left = x.clamp(0.0, 1.0);
+    final maxX = math.max(1.0, horizontalExtent);
+    final left = x.clamp(0.0, maxX);
     final top = y.clamp(0.0, maxY);
-    final r = right.clamp(0.0, 1.0);
+    final r = right.clamp(0.0, maxX);
     final b = bottom.clamp(0.0, maxY);
     return BoardRect(
         left, top, math.max(0.0, r - left), math.max(0.0, b - top));

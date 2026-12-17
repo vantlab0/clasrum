@@ -37,16 +37,15 @@ void main() {
     expect(liveScreen, contains('Microphone permission is required to speak.'));
   });
 
-  test('full board automatically shifts left to a fresh blank board', () {
+  test('full board appends a page to the horizontal canvas', () {
     // Fullness asks the server for a fresh page (idempotent transition id);
-    // the committed transition event drives the two-page slide.
+    // the committed transition extends the canvas and scrolls to the new page.
     expect(liveScreen, contains('_requestFreshPage(snapshot.sequence)'));
     expect(liveScreen, contains('requestPageTransition('));
-    expect(liveScreen, contains('_beginBoardPageShift(event)'));
-    expect(liveScreen, contains('_transitionOldPageController'));
-    expect(liveScreen, contains('_boardShiftController'));
-    expect(liveScreen, contains('Transform.translate'));
-    expect(liveScreen, contains('_maybeFinishBoardShiftAfterClear'));
+    expect(liveScreen, contains('_onCanvasPageTransition(event)'));
+    expect(liveScreen, contains('setHorizontalExtent('));
+    expect(liveScreen, contains('animateToPage('));
+    expect(liveScreen, contains('canvasMode: true'));
     expect(liveScreen, contains('ackPageTransition('));
   });
 

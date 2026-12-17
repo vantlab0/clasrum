@@ -176,11 +176,15 @@ class BlackboardView extends StatelessWidget {
     this.interactive = true,
     this.viewportController,
     this.avatarExclusion,
+    this.canvasMode = false,
   });
 
   final BlackboardController controller;
   final bool interactive;
   final BoardViewportController? viewportController;
+
+  /// Render every preserved page side by side on one horizontal canvas.
+  final bool canvasMode;
 
   /// Normalized rect occupied by the tutor avatar overlay. Narrow-screen
   /// reflow keeps content out of it (right-side switch, else below it).
@@ -221,9 +225,11 @@ class BlackboardView extends StatelessWidget {
                 offset: viewport.offset,
                 scale: viewport.scale,
                 logicalExtent: viewport.contentExtent,
+                horizontalExtent: viewport.horizontalExtent,
               );
             }
-            final document = controller.document;
+            final document =
+                canvasMode ? controller.document.asCanvas() : controller.document;
             final narrow = _isNarrowBoard(size);
             final reflow = BoardVerticalLayout.positions(
               document: document,
@@ -264,6 +270,7 @@ class BlackboardView extends StatelessWidget {
                 Positioned.fill(
                   child: _LatexOverlay(
                     controller: controller,
+                    document: document,
                     transform: transform,
                     reflow: reflow,
                     speechTokenHighlights: controller.speechTokenHighlights,
@@ -371,12 +378,14 @@ class _RenderMeasuredEquation extends RenderProxyBox {
 class _LatexOverlay extends StatefulWidget {
   const _LatexOverlay({
     required this.controller,
+    required this.document,
     required this.transform,
     required this.reflow,
     this.speechTokenHighlights = const <String, Set<int>>{},
   });
 
   final BlackboardController controller;
+  final BoardDocument document;
   final BoardTransform transform;
   final Map<String, BoardPoint> reflow;
 
@@ -390,7 +399,7 @@ class _LatexOverlay extends StatefulWidget {
 class _LatexOverlayState extends State<_LatexOverlay> {
   @override
   Widget build(BuildContext context) {
-    final document = widget.controller.document;
+    final document = widget.document;
     final equations =
         document.elementsInPaintOrder.where((e) => e.isLatex || e.hasRichText || e.isTable);
     return IgnorePointer(
