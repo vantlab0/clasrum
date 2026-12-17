@@ -86,7 +86,14 @@ and ends with </svg>.
 
 Visual language: hand-drawn, freehand educational style, as if a skilled teacher sketched
 it live. Organic slightly-imperfect strokes, natural curves, clear labels, generous
-spacing, bright distinguishable colours on a white/light background.
+spacing, bright distinguishable colours on a TRANSPARENT background.
+
+Colour and background rules (mandatory):
+- The board behind the drawing is black. Do NOT draw a background rectangle, page fill
+  or backdrop of any kind; the background must stay transparent.
+- Never use black, gray, white or any dark/neutral colour for strokes, fills, arrows or
+  labels. Use bright educational colours only (cyan, yellow, green, pink, orange,
+  violet, chalk blue).
 
 Hard SVG rules:
 - Include xmlns="http://www.w3.org/2000/svg" and viewBox="0 0 800 500".

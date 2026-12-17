@@ -4,7 +4,11 @@ from __future__ import annotations
 import pytest
 
 from app.teaching.contracts import DrawingRequest
-from app.teaching.drawing import SvgDrawingService, allocate_region
+from app.teaching.drawing import (
+    SvgDrawingService,
+    allocate_region,
+    normalize_illustration_svg,
+)
 from app.teaching.errors import DrawingGenerationError
 from app.teaching.providers import MockTeachingModelProvider, ProviderUnavailable
 
@@ -103,6 +107,47 @@ async def test_json_wrapped_svg_is_tolerated():
     service = SvgDrawingService(provider, max_correction_attempts=0)
     result = await service.generate(_request())
     assert "<svg" in result.svg_content
+
+
+@pytest.mark.asyncio
+async def test_illustration_is_transparent_with_bright_ink():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
+        '<rect x="0" y="0" width="800" height="500" fill="#FFFFFF"/>'
+        '<rect x="100" y="100" width="200" height="120" fill="none" stroke="#000000"/>'
+        '<text x="120" y="90" fill="gray">Mass</text>'
+        '<line x1="0" y1="0" x2="10" y2="10" stroke="#2979FF"/>'
+        "</svg>"
+    )
+    provider = MockTeachingModelProvider([svg])
+    result = await SvgDrawingService(provider, max_correction_attempts=0).generate(_request())
+    lowered = result.svg_content.lower()
+    for bad in ("#000000", "#ffffff", "gray", "black", "white"):
+        assert bad not in lowered, bad
+    assert "#2979ff" in lowered, "already-bright colours are preserved"
+    # The full-canvas background rectangle is gone; only the shape remains.
+    assert result.svg_content.count("<rect") == 1
+
+
+def test_normalize_illustration_svg_remaps_inline_style():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">'
+        '<text style="fill:#000000;font-size:20px">Force</text>'
+        "</svg>"
+    )
+    out = normalize_illustration_svg(svg)
+    assert "#000000" not in out
+    assert "font-size:20px" in out
+
+
+def test_normalize_illustration_svg_is_idempotent():
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">'
+        '<rect x="50" y="50" width="100" height="60" stroke="#808080"/>'
+        "</svg>"
+    )
+    once = normalize_illustration_svg(svg)
+    assert normalize_illustration_svg(once) == once
 
 
 def test_region_prefers_right_of_the_latest_text():

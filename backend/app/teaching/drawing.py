@@ -21,8 +21,9 @@ import logging
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Iterable
+from xml.etree import ElementTree as ET
 
-from app.board.svg_sanitizer import SvgInfo, validate_svg
+from app.board.svg_sanitizer import SVG_NS, SvgInfo, validate_svg
 from app.config import Settings, get_settings
 from app.teaching.contracts import (
     DrawingRequest,
@@ -197,6 +198,161 @@ def allocate_region(
 
 def svg_content_hash(svg: str) -> str:
     return hashlib.sha256(svg.encode("utf-8")).hexdigest()
+
+
+#: Bright, high-contrast teaching colours for a black board. No black, gray or
+#: white ever survives illustration normalization.
+BRIGHT_ILLUSTRATION_PALETTE: tuple[str, ...] = (
+    "#00D9FF",  # cyan
+    "#FFD740",  # yellow
+    "#76FF03",  # green
+    "#FF6EC7",  # pink
+    "#9CC9E3",  # chalk blue
+    "#FFB300",  # amber
+    "#B388FF",  # violet
+    "#FF8A65",  # coral
+)
+_NEUTRAL_NAMED = frozenset(
+    {
+        "black", "white", "gray", "grey", "silver", "darkgray", "darkgrey",
+        "lightgray", "lightgrey", "dimgray", "dimgrey", "gainsboro",
+        "whitesmoke", "snow", "ivory", "currentcolor",
+    }
+)
+
+
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1] if "}" in tag else tag
+
+
+def _parse_rgb(value: str) -> tuple[int, int, int] | None:
+    raw = str(value or "").strip().lower()
+    if raw.startswith("#"):
+        digits = raw[1:]
+        if len(digits) == 3:
+            digits = "".join(char * 2 for char in digits)
+        if len(digits) in (6, 8):
+            try:
+                return tuple(int(digits[i : i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+            except ValueError:
+                return None
+    if raw.startswith("rgb"):
+        numbers = [part for part in raw.replace("%", "").split(",") if part.strip().isdigit()]
+        if len(numbers) >= 3:
+            return tuple(int(part) for part in numbers[:3])  # type: ignore[return-value]
+    return None
+
+
+def _is_dark_or_neutral(value: object) -> bool:
+    """True for black/white/gray and any low-saturation or dark colour."""
+    raw = str(value or "").strip().lower()
+    if not raw or raw in {"none", "transparent"} or raw.startswith("url("):
+        return False
+    if raw.split()[0] in _NEUTRAL_NAMED:
+        return True
+    rgb = _parse_rgb(raw)
+    if rgb is None:
+        return False
+    high, low = max(rgb), min(rgb)
+    return high < 120 or (high - low) < 32
+
+
+def _as_float(value: object) -> float | None:
+    raw = str(value or "").strip().rstrip("%")
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def _viewbox_size(root: ET.Element) -> tuple[float, float] | None:
+    view_box = str(root.attrib.get("viewBox") or "").replace(",", " ").split()
+    if len(view_box) == 4:
+        try:
+            width, height = float(view_box[2]), float(view_box[3])
+            if width > 0 and height > 0:
+                return width, height
+        except ValueError:
+            pass
+    width = _as_float(root.attrib.get("width"))
+    height = _as_float(root.attrib.get("height"))
+    if width and height:
+        return width, height
+    return None
+
+
+def _is_background_rect(element: ET.Element, viewbox: tuple[float, float]) -> bool:
+    width, height = viewbox
+    x = _as_float(element.attrib.get("x", 0)) or 0.0
+    y = _as_float(element.attrib.get("y", 0)) or 0.0
+    w = _as_float(element.attrib.get("width"))
+    h = _as_float(element.attrib.get("height"))
+    if w is None or h is None:
+        return False
+    covers = (
+        x <= width * 0.02
+        and y <= height * 0.02
+        and w >= width * 0.95
+        and h >= height * 0.95
+    )
+    if not covers:
+        return False
+    fill = element.attrib.get("fill")
+    # Missing fill defaults to black; white/black/gray or none backgrounds are
+    # never wanted on a transparent board.
+    return fill is None or _is_dark_or_neutral(fill) or str(fill).strip().lower() == "none"
+
+
+def _normalize_style(value: str, counter: list[int]) -> str:
+    kept: list[str] = []
+    for declaration in str(value or "").split(";"):
+        if ":" not in declaration:
+            continue
+        prop, _, raw = declaration.partition(":")
+        prop, raw = prop.strip(), raw.strip()
+        if not raw:
+            continue
+        if prop in {"fill", "stroke", "stop-color", "color"} and _is_dark_or_neutral(raw):
+            raw = BRIGHT_ILLUSTRATION_PALETTE[counter[0] % len(BRIGHT_ILLUSTRATION_PALETTE)]
+            counter[0] += 1
+        kept.append(f"{prop}:{raw}")
+    return ";".join(kept)
+
+
+def normalize_illustration_svg(svg: str) -> str:
+    """Transparent background + bright-only palette for educational SVGs.
+
+    Removes full-canvas background rectangles and remaps every black, white,
+    gray or low-saturation colour to a bright teaching colour. Already-bright
+    colours are preserved.
+    """
+    try:
+        root = ET.fromstring(svg)
+    except ET.ParseError:
+        return svg
+    viewbox = _viewbox_size(root)
+    if viewbox is not None:
+        for parent in list(root.iter()):
+            for child in list(parent):
+                if _local_name(child.tag) == "rect" and _is_background_rect(child, viewbox):
+                    parent.remove(child)
+    counter = [0]
+    for element in root.iter():
+        for attr in ("fill", "stroke", "stop-color", "color"):
+            if attr in element.attrib and _is_dark_or_neutral(element.attrib[attr]):
+                element.set(
+                    attr,
+                    BRIGHT_ILLUSTRATION_PALETTE[counter[0] % len(BRIGHT_ILLUSTRATION_PALETTE)],
+                )
+                counter[0] += 1
+        if "style" in element.attrib:
+            cleaned = _normalize_style(element.attrib["style"], counter)
+            if cleaned:
+                element.set("style", cleaned)
+            else:
+                del element.attrib["style"]
+    ET.register_namespace("", SVG_NS)
+    return ET.tostring(root, encoding="unicode", short_empty_elements=True).strip()
 
 
 def region_size_for_complexity(complexity: str) -> tuple[float, float]:
@@ -449,6 +605,11 @@ class SvgDrawingService:
             last_svg = raw
             try:
                 info: SvgInfo = validate_svg(raw)
+                # Illustrations go on a black board: no background fill and no
+                # black/gray ink. Bright colours are preserved.
+                normalized = normalize_illustration_svg(info.svg)
+                if normalized != info.svg:
+                    info = validate_svg(normalized)
             except ValueError as exc:
                 last_error = str(exc)
                 logger.info(
@@ -489,8 +650,10 @@ __all__ = [
     "DEFAULT_REGION_W",
     "MIN_REGION_H",
     "MIN_REGION_W",
+    "BRIGHT_ILLUSTRATION_PALETTE",
     "SvgDrawingService",
     "allocate_region",
+    "normalize_illustration_svg",
     "region_below_text",
     "region_beside_text",
     "region_size_for_complexity",
