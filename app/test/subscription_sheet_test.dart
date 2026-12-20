@@ -14,7 +14,8 @@ import 'package:pwony/features/subscription/subscription_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeStoreBilling implements StoreBilling {
-  _FakeStoreBilling() : _controller = StreamController<List<PurchaseDetails>>.broadcast();
+  _FakeStoreBilling()
+      : _controller = StreamController<List<PurchaseDetails>>.broadcast();
 
   final StreamController<List<PurchaseDetails>> _controller;
 
@@ -62,12 +63,32 @@ void main() {
     );
   });
 
+  Map<String, dynamic> product({
+    required String code,
+    required String kind,
+    required String name,
+    required int minutes,
+    required int price,
+  }) =>
+      <String, dynamic>{
+        'code': code,
+        'kind': kind,
+        'name': name,
+        'description': name,
+        'minutes': minutes,
+        'allowance_seconds': minutes * 60,
+        'price_minor': price,
+        'currency': 'USD',
+        'provider': 'default',
+        'active': true,
+        'detail': <String, dynamic>{},
+      };
+
   Map<String, dynamic> overviewJson({
     int totalSeconds = 5400,
     int subscriptionSeconds = 3600,
     int prepaidSeconds = 1800,
     bool withMembership = true,
-    bool checkoutAvailable = true,
   }) =>
       <String, dynamic>{
         'wallet': <String, dynamic>{
@@ -93,43 +114,45 @@ void main() {
         'consumed_seconds': 1200,
         'products': <String, dynamic>{
           'credit_packs': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'code': 'hour_single',
-              'kind': 'credit_pack',
-              'name': 'Single hour',
-              'description': '60 minutes',
-              'minutes': 60,
-              'price_minor': 1299,
-              'currency': 'USD',
-            },
+            product(
+              code: 'hour_single',
+              kind: 'credit_pack',
+              name: 'Single hour',
+              minutes: 60,
+              price: 1299,
+            ),
           ],
           'subscriptions': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'code': 'student',
-              'kind': 'subscription',
-              'name': 'Student',
-              'minutes': 120,
-              'price_minor': 1999,
-              'currency': 'USD',
-            },
-            <String, dynamic>{
-              'code': 'pro',
-              'kind': 'subscription',
-              'name': 'Pro',
-              'minutes': 240,
-              'price_minor': 3999,
-              'currency': 'USD',
-            },
+            product(
+              code: 'student',
+              kind: 'subscription',
+              name: 'Student',
+              minutes: 120,
+              price: 1999,
+            ),
+            product(
+              code: 'pro',
+              kind: 'subscription',
+              name: 'Pro',
+              minutes: 240,
+              price: 3999,
+            ),
+            product(
+              code: 'premium',
+              kind: 'subscription',
+              name: 'Premium',
+              minutes: 540,
+              price: 7999,
+            ),
           ],
           'topups': <Map<String, dynamic>>[
-            <String, dynamic>{
-              'code': 'topup_30',
-              'kind': 'topup',
-              'name': '30 minutes',
-              'minutes': 30,
-              'price_minor': 499,
-              'currency': 'USD',
-            },
+            product(
+              code: 'topup_30',
+              kind: 'topup',
+              name: '30 minutes',
+              minutes: 30,
+              price: 499,
+            ),
           ],
         },
         'history': <Map<String, dynamic>>[
@@ -146,7 +169,7 @@ void main() {
           },
         ],
         'providers': <String, bool>{
-          'paddle': checkoutAvailable,
+          'paddle': true,
           'google_play': false,
           'bachs': false,
         },
@@ -159,7 +182,6 @@ void main() {
   http.Client fakeClient({
     int totalSeconds = 5400,
     bool withMembership = true,
-    bool checkoutAvailable = true,
     Map<String, dynamic>? checkoutResponse,
   }) {
     return MockClient((request) async {
@@ -169,7 +191,6 @@ void main() {
           jsonEncode(overviewJson(
             totalSeconds: totalSeconds,
             withMembership: withMembership,
-            checkoutAvailable: checkoutAvailable,
           )),
           200,
           headers: <String, String>{'content-type': 'application/json'},
@@ -195,70 +216,108 @@ void main() {
     });
   }
 
-  Widget harness(http.Client client, {StoreBilling? storeBilling}) {
+  Widget harness(http.Client client) {
     return MaterialApp(
       home: Scaffold(
         body: SubscriptionSheet(
           config: config,
           storage: storage,
           httpClient: client,
-          storeBilling: storeBilling ?? _FakeStoreBilling(),
+          storeBilling: _FakeStoreBilling(),
         ),
       ),
     );
   }
 
-  testWidgets('shows tutoring time first, then plans, packs, top-ups and history',
-      (tester) async {
-    tester.view.physicalSize = const Size(420, 1200);
+  void phone(WidgetTester tester, {Size size = const Size(420, 1000)}) {
+    tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
+  }
 
+  testWidgets('renders the frosted plan structure from backend data',
+      (tester) async {
+    phone(tester);
     await tester.pumpWidget(harness(fakeClient()));
     await tester.pumpAndSettle();
 
-    expect(find.text('Tutoring time'), findsOneWidget);
-    expect(find.text('1h 30m'), findsOneWidget);
-    expect(find.text('Membership 1h 0m  •  Prepaid 30m'), findsOneWidget);
-    expect(find.text('Renews Jan 15, 2027'), findsWidgets);
-    expect(find.text('Memberships'), findsOneWidget);
-    expect(find.text('Prepaid packages'), findsOneWidget);
-    expect(find.text('Top-ups'), findsOneWidget);
-    expect(find.textContaining('expires 90 days'), findsOneWidget);
-    expect(find.text('Purchase history'), findsOneWidget);
-    expect(find.textContaining('VAT'), findsOneWidget);
-    expect(find.text('Student'), findsOneWidget);
-    expect(find.text('Pro'), findsOneWidget);
-    expect(find.text(r'$19.99'), findsOneWidget);
-    expect(find.text(r'$12.99'), findsWidgets);
+    expect(find.text('The Ultimate AI Subscription'), findsOneWidget);
+    expect(
+      find.text('Available now: 1h 30m  ·  plan 1h 0m  ·  prepaid 30m'),
+      findsOneWidget,
+    );
+    // Four tabs: three memberships plus the hourly pack.
+    for (final label in <String>['Student', 'Pro', 'Premium', 'Single hour']) {
+      expect(find.text(label), findsWidgets, reason: label);
+    }
+    expect(find.text('Everything in Student, and:'), findsOneWidget);
+    expect(find.text('Most popular'), findsOneWidget);
+    expect(find.text('2x'), findsOneWidget);
+    expect(find.text('more tutoring time compared to Student'), findsOneWidget);
+    expect(find.text('AI Benefits'), findsOneWidget);
+    expect(find.text('Grok Live Voice tutor'), findsOneWidget);
+    expect(find.text('Infinite native blackboard'), findsOneWidget);
+    expect(find.text(r'$39.99'), findsOneWidget);
+    expect(find.text(r'$12.99'), findsOneWidget);
+    expect(find.text(r'Renews at $39.99 a month, cancel anytime'), findsOneWidget);
+    expect(find.text('Start Pro membership'), findsOneWidget);
+    expect(find.textContaining('Pro membership · active'), findsOneWidget);
+    expect(find.text('Subscription Terms'), findsOneWidget);
+    expect(find.text('Privacy Policy'), findsOneWidget);
+    expect(find.text('Cancel anytime'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('switching tabs updates the hero, copy and CTA', (tester) async {
+    phone(tester);
+    await tester.pumpWidget(harness(fakeClient()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Premium').first);
+    await tester.pumpAndSettle();
+    expect(find.text('4.5x'), findsOneWidget);
+    expect(find.text('Everything in Pro, and:'), findsOneWidget);
+    expect(find.text('Start Premium membership'), findsOneWidget);
+    expect(find.text(r'Renews at $79.99 a month, cancel anytime'), findsOneWidget);
+
+    await tester.tap(find.text('Single hour').first);
+    await tester.pumpAndSettle();
+    expect(find.text('60 min'), findsOneWidget);
+    expect(find.text('Everything in Premium, and:'), findsOneWidget);
+    expect(find.text('Get 60 tutoring minutes'), findsOneWidget);
+    expect(find.textContaining('One-time purchase'), findsOneWidget);
+  });
+
+  testWidgets('selecting the second billing card updates notice and CTA',
+      (tester) async {
+    phone(tester);
+    await tester.pumpWidget(harness(fakeClient()));
+    await tester.pumpAndSettle();
+    expect(find.text('Start Pro membership'), findsOneWidget);
+    await tester.tap(find.text('one-time'));
+    await tester.pumpAndSettle();
+    expect(find.text('Get 60 tutoring minutes'), findsOneWidget);
+    expect(find.textContaining('One-time purchase'), findsOneWidget);
   });
 
   testWidgets('low time shows an explicit warning', (tester) async {
-    tester.view.physicalSize = const Size(420, 1200);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
+    phone(tester);
     await tester.pumpWidget(harness(fakeClient(totalSeconds: 240)));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Low tutoring time'), findsOneWidget);
+    expect(find.text('LOW TIME'), findsOneWidget);
+    expect(find.text('top up to keep learning'), findsOneWidget);
   });
 
-  testWidgets('no membership still shows packs and top-ups', (tester) async {
-    tester.view.physicalSize = const Size(420, 1200);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
+  testWidgets('no membership still renders the plan and packs', (tester) async {
+    phone(tester);
     await tester.pumpWidget(harness(fakeClient(withMembership: false)));
     await tester.pumpAndSettle();
-    expect(find.text('Prepaid packages'), findsOneWidget);
-    expect(find.text('Renews Jan 15, 2027'), findsNothing);
+    expect(find.text('Single hour'), findsWidgets);
+    expect(find.textContaining('membership ·'), findsNothing);
   });
 
-  testWidgets('opens as a modal bottom sheet and closes', (tester) async {
-    tester.view.physicalSize = const Size(420, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
-
+  testWidgets('opens as a modal drawer and closes', (tester) async {
+    phone(tester, size: const Size(420, 900));
     await tester.pumpWidget(
       MaterialApp(
         home: Builder(
@@ -287,15 +346,12 @@ void main() {
 
   testWidgets('buying a store product on a non-Android target explains the platform',
       (tester) async {
-    tester.view.physicalSize = const Size(420, 1200);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.reset);
+    phone(tester);
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
-
     await tester.pumpWidget(harness(fakeClient()));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Buy').first);
+    await tester.tap(find.text('Start Pro membership'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Android app'), findsOneWidget);
   });
