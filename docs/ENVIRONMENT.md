@@ -1,121 +1,203 @@
-# Environment configuration
+# Environment & Deployment
 
-Copy `.env.example` to `.env` at the repo root (or `backend/.env`). All values
-are read by `backend/app/config.py::Settings`.
+Everything Clasrum needs at runtime: provider configuration, local setup,
+testing, and production deployment.
 
-## Engine selector
+## 1. Runtime requirements
+
+* Python 3.11+ (developed on 3.12)
+* Node-free Flutter 3.24+ toolchain for the app
+* SQLite for development/tests, PostgreSQL 16 for production
+* Network access to the xAI realtime API and the DashScope compatible endpoint
+
+No whisper.cpp binary, TTS service or local ASR model is required any more.
+
+## 2. Environment variables
+
+Copy `.env.example` to `.env` (repo root or `backend/.env`). The backend reads
+both, with real environment variables taking precedence.
+
+### Core
 
 | variable | default | meaning |
 |---|---|---|
-| `TEACHING_ENGINE` | `qwen_realtime` | `qwen_realtime` = legacy hub; `segment` = Session Orchestrator on the same WebSocket |
+| `APP_NAME` | `míngbai` | display name |
+| `ENVIRONMENT` | `development` | `development`, `test`, `production` |
+| `DEBUG` | `true` | debug logging |
+| `API_PREFIX` | `/api/v1` | REST prefix |
+| `DATABASE_URL` | `sqlite+aiosqlite:///./dev.db` | SQLAlchemy async URL |
+| `DB_ECHO` | `false` | SQL logging |
+| `JWT_SECRET` | dev default | **must** be a strong ≥32-char secret in production |
+| `JWT_EXPIRES_MINUTES` | `20160` | access-token lifetime |
+| `CORS_ORIGINS` | `["*"]` | allowed origins |
+| `REGISTRATION_DISABLED` | `false` | refuse new accounts when true |
+| `MEDIA_ROOT` | `data/uploads` | attachment storage |
+| `BOARD_SNAPSHOT_INTERVAL_EVENTS` | `40` | snapshot cadence |
+| `BOARD_SNAPSHOT_KEEP` | `5` | snapshots retained per lesson |
 
-## Teaching model (Qwen 3.7 Flash)
+### Grok Live Voice (tutor)
 
-| variable | default | notes |
+| variable | default | meaning |
 |---|---|---|
-| `TEACHING_MODEL` | `qwen3.7-flash` | roadmap, segments, answers, SVG |
-| `TEACHING_BASE_URL` | DashScope compatible endpoint | OpenAI-compatible `/chat/completions` |
-| `TEACHING_API_KEY` | empty | falls back to `NOTES_API_KEY` then `QWEN_API_KEY` |
-| `TEACHING_TIMEOUT_SECONDS` | `90` | per request |
-| `TEACHING_MAX_RETRIES` | `2` | 429/5xx/timeout only |
-| `TEACHING_MAX_CONCURRENCY` | `4` | teaching requests |
-| `DRAWING_MAX_CONCURRENCY` | `2` | independent drawing requests |
-| `DRAWING_TIMEOUT_SECONDS` | `120` | drawing request |
-| `DRAWING_MAX_CORRECTION_ATTEMPTS` | `1` | invalid SVG repairs |
-| `DRAWING_CACHE_SIZE` | `64` | identical illustration cache |
-| `TEACHING_SPECULATIVE_SEGMENTS` | `0` | future segments (0–2); off by default — live measurement showed no cache hits |
-| `TEACHING_CONTEXT_RECENT_SEGMENTS` | `4` | compact context window |
+| `GROK_LIVE_API_KEY` | — | **required for live lessons**; server-side only |
+| `GROK_LIVE_BASE_URL` | `wss://api.x.ai/v1/realtime` | provider endpoint |
+| `GROK_LIVE_MODEL` | `grok-voice-latest` | pin a versioned model in production if desired |
+| `GROK_LIVE_VOICE` | `eve` | provider voice id |
+| `GROK_LIVE_REASONING_EFFORT` | `high` | `high` or `none` |
+| `GROK_LIVE_CONNECT_TIMEOUT_SECONDS` | `25` | socket open timeout |
+| `GROK_LIVE_HANDSHAKE_TIMEOUT_SECONDS` | `20` | `session.updated` timeout |
+| `GROK_LIVE_INPUT_SAMPLE_RATE` | `16000` | mic PCM16 rate |
+| `GROK_LIVE_OUTPUT_SAMPLE_RATE` | `24000` | speech output rate |
+| `GROK_LIVE_VAD_SILENCE_MS` | `800` | silence before a turn ends |
+| `GROK_LIVE_VAD_THRESHOLD` | `0.5` | VAD activation threshold |
+| `GROK_LIVE_MAX_RECONNECT_ATTEMPTS` | `3` | bounded provider reconnects |
+| `GROK_LIVE_RESUMPTION` | `true` | reuse the provider conversation id |
 
-## Tutor speech (Grok TTS)
+The key is never compiled into Flutter and never sent to the client.
 
-| variable | default | notes |
+### Qwen 3.7 Flash (DRAW + notes)
+
+| variable | default | meaning |
 |---|---|---|
-| `SPEECH_PROVIDER` | `grok` | `mock` in tests |
-| `GROK_TTS_API_KEY` | empty | required for real speech |
-| `GROK_TTS_BASE_URL` | `https://api.x.ai/v1` | xAI Voice API base (`/tts`) |
-| `GROK_TTS_VOICE` | `helios` | voice id from `GET /v1/tts/voices` |
-| `GROK_TTS_TIMEOUT_SECONDS` | `60` | |
-| `GROK_TTS_SAMPLE_RATE` | `24000` | PCM16 mono output |
-| `GROK_TTS_STREAMING` | `true` | use the streaming TTS WebSocket; REST fallback |
+| `QWEN_API_KEY` | — | shared DashScope key (legacy name) |
+| `QWEN_FLASH_API_KEY` | falls back to `QWEN_API_KEY` | preferred key name |
+| `QWEN_FLASH_MODEL` | `qwen3.7-flash` | text model |
+| `QWEN_FLASH_BASE_URL` | DashScope compatible endpoint | OpenAI-compatible base URL |
+| `QWEN_FLASH_TIMEOUT_SECONDS` | `120` | per request |
+| `QWEN_FLASH_MAX_RETRIES` | `2` | bounded retries |
+| `QWEN_FLASH_MAX_CONCURRENCY` | `4` | concurrent requests |
+| `DRAWING_MAX_CONCURRENCY` | `2` | independent DRAW requests |
+| `DRAWING_TIMEOUT_SECONDS` | `120` | DRAW request timeout |
+| `DRAWING_MAX_CORRECTION_ATTEMPTS` | `1` | exactly one controlled correction |
+| `DRAWING_CACHE_SIZE` | `64` | illustration cache entries |
+| `NOTES_MODEL` / `NOTES_BASE_URL` / `NOTES_API_KEY` | Qwen Flash | structured notes |
 
-## Student transcription (self-hosted Whisper.cpp)
+### Supabase, Bachs, media
 
-Student recordings are transcribed **locally** by whisper.cpp. There is no
-external ASR provider, API key or `/audio/transcriptions` request.
+`SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE`,
+`SUPABASE_JWKS_URL`, `SUPABASE_SECRET_KEY` (server only); `BACHS_API_KEY`,
+`BACHS_WEBHOOK_SECRET`, `BACHS_API_BASE_URL`, `SUBSCRIPTIONS_ENABLED`,
+`SUBSCRIPTION_PRICE_USD_CENTS`, `SUBSCRIPTION_PERIOD_MINUTES`,
+`BACHS_SUBSCRIPTION_PRODUCT_ID`; `YOUTUBE_API_KEY`, `UNSPLASH_ACCESS_KEY`,
+`PEXELS_API_KEY`.
 
-| variable | default | notes |
-|---|---|---|
-| `WHISPER_BINARY` | `whisper-cli` | absolute path to the whisper.cpp CLI (or a name on `PATH`) |
-| `WHISPER_MODEL_PATH` | `models/ggml-base.en.bin` | local ggml model file |
-| `WHISPER_LANGUAGE` | `en` | English initially; any whisper language code |
-| `WHISPER_THREADS` | `4` | CPU threads per transcription |
-| `WHISPER_TIMEOUT_SECONDS` | `120` | process timeout (killed on expiry) |
-| `WHISPER_MAX_CONCURRENCY` | `1` | parallel transcriptions (CPU-bound; keep 1–2) |
-
-### Installation (backend host)
+## 3. Local development
 
 ```bash
-# 1. Build whisper.cpp (https://github.com/ggerganov/whisper.cpp)
-git clone --depth 1 https://github.com/ggerganov/whisper.cpp /opt/whisper.cpp
-cd /opt/whisper.cpp
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DWHISPER_BUILD_TESTS=OFF
-cmake --build build -j"$(nproc)" --config Release --target whisper-cli
-
-# 2. Download an English model (base.en ≈ 142 MB; small.en ≈ 466 MB)
-mkdir -p models
-curl -L --fail -o models/ggml-base.en.bin \
-  https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+cd backend
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp ../.env.example ../.env     # fill JWT_SECRET, GROK_LIVE_API_KEY, QWEN_FLASH_API_KEY
+.venv/bin/python -m uvicorn app.main:app --reload --port 8000
 ```
 
-Model binaries are **not** committed to the repository. Point
-`WHISPER_MODEL_PATH` at wherever the model is stored on the host.
-
-### Runtime and health checks
+Tables are created automatically in development/test; Alembic owns production
+schema.
 
 ```bash
-# CLI sanity check
-/opt/whisper.cpp/build/bin/whisper-cli -m /opt/whisper.cpp/models/ggml-base.en.bin \
-  -f /opt/whisper.cpp/samples/jfk.wav -nt -np
-
-# App readiness (binary + model present, no model load)
-curl -s https://<host>/healthz/whisper
-# {"provider":"whisper_cpp","binary_found":true,"model_found":true,"ready":true,...}
+cd app
+flutter pub get
+flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000
 ```
 
-Audio handling: Flutter sends PCM16 mono; the transcriber resamples to
-whisper.cpp's 16 kHz requirement with linear interpolation, wraps it in a WAV
-container in a temporary file, runs the local process and deletes the file.
-Turns are capped at 120 s; empty recordings return an empty transcript without
-spawning a process. Transcription only happens after `audio.stop {submitted}`,
-never continuously while the tutor speaks.
+## 4. Testing
 
-Run the backend (and the health check) as the same OS user that can read the
-binary and model. If the CLI cannot locate its shared libraries, set
-`LD_LIBRARY_PATH=/opt/whisper.cpp/build/bin` for the service or install with
-`cmake --install build --prefix /usr/local`.
+```bash
+# Backend: SQLite, fake providers, no network
+cd backend && .venv/bin/python -m pytest -q
 
-## Existing settings still used
+# Flutter: static analysis + widget/unit tests
+cd app && flutter analyze && flutter test
+```
 
-`QWEN_API_KEY`, `QWEN_REALTIME_URL`, `QWEN_MODEL`, `QWEN_VOICE` for the legacy
-engine; `DATABASE_URL`, `JWT_SECRET`, `CORS_ORIGINS`; Bachs subscription keys
-for the live-session gate; `BOARD_SNAPSHOT_INTERVAL_EVENTS`,
-`BOARD_SNAPSHOT_KEEP`.
+Useful focused suites:
 
-## Production notes
+```bash
+cd backend && .venv/bin/python -m pytest -q tests/test_world_layout.py tests/test_board_tools.py tests/test_grok_adapter.py
+cd app && flutter test test/board_world_continuous_test.dart test/board_viewport_controller_test.dart test/contract_parity_test.dart
+```
 
-- Missing teaching key → the lesson socket closes with `4010` (no offline
-  fallback).
-- Missing TTS key → the lesson continues silently with an explicit
-  `speech.cancelled(provider_error)` event; it never fakes audio.
-- Missing whisper.cpp binary/model → the interruption still stops the tutor;
-  transcription fails explicitly and the question falls back to an explicit
-  "no transcript" prompt. `/healthz/whisper` reports readiness.
-- Provider usage is persisted in `provider_usage_records`
-  (`whisper_cpp` rows carry local request/audio/failure/latency metrics, never
-  external ASR cost); the client is never trusted to authorize paid usage, and
-  live sessions remain gated server-side by the subscription check.
-- whisper.cpp runs as a child of the backend service: size the systemd
-  `MemoryMax` for the Python process **plus** the model (the template uses 1G
-  for `base.en`; increase for `small.en`/larger).
+Real provider validation (only with credentials):
 
+```bash
+cd backend && .venv/bin/python scripts/live_validation.py
+```
 
+The unit suites never call xAI or DashScope; they use fake WebSocket/HTTP
+transports. A passing suite does **not** prove the live provider works.
+
+## 5. Deployment
+
+### Docker Compose
+
+```bash
+export POSTGRES_PASSWORD=... JWT_SECRET=... GROK_LIVE_API_KEY=... QWEN_FLASH_API_KEY=...
+docker compose up --build -d
+```
+
+The `migrate` service runs `alembic upgrade head` before the backend starts.
+The backend is exposed on `:8000`; put nginx/TLS in front of it.
+
+### systemd + nginx (single VPS)
+
+1. Install PostgreSQL and create the database/user.
+2. Copy the repo to `/opt/pwony` (or your path), create the venv and install
+   `backend/requirements.txt`.
+3. Write `/opt/pwony/backend/.env` from `production.env.template` and
+   `chmod 600` it. Set a strong `JWT_SECRET`, `GROK_LIVE_API_KEY`,
+   `QWEN_FLASH_API_KEY` and `DATABASE_URL`.
+4. Install `production.systemd.service` as `/etc/systemd/system/pwony.service`,
+   then `systemctl daemon-reload && systemctl enable --now pwony`.
+5. Install `production.nginx.conf`, adjust the domain and web root, reload nginx.
+6. Build and upload the Flutter web bundle (below).
+
+The backend must bind behind a reverse proxy; never expose the provider keys in
+client builds.
+
+### Flutter web (`/clasrum/`)
+
+```bash
+cd app
+flutter build web --release --base-href /clasrum/ \
+  --dart-define=API_BASE_URL=https://your-domain \
+  --dart-define=SUPABASE_URL=... \
+  --dart-define=SUPABASE_ANON_KEY=...
+```
+
+Upload `build/web/*` to the web root (`/var/www/pwony-classroom/`) and reload
+nginx. `scripts/build_web.sh` wraps this; `scripts/deploy.py` automates the
+whole VPS flow (SSH, upload, Alembic, web build, systemd).
+
+### Flutter APK
+
+```bash
+cd app
+flutter build apk --release \
+  --dart-define=API_BASE_URL=https://your-domain \
+  --dart-define=SUPABASE_URL=... \
+  --dart-define=SUPABASE_ANON_KEY=...
+```
+
+Artifact: `build/app/outputs/flutter-apk/app-release.apk`.
+
+## 6. Database migrations
+
+Alembic lives in `backend/alembic`. Apply with:
+
+```bash
+cd backend && .venv/bin/python -m alembic upgrade head
+```
+
+Historical migrations are never removed, including the segment-engine tables
+from `0011`. The active Grok engine does not write those tables; they are kept
+so existing production data is not deleted. Board documents are JSON, so the
+world-coordinate change needs no schema migration: old documents are projected
+at read time.
+
+## 7. CI
+
+`.github/workflows/backend.yml` runs ruff (E9), compileall, `alembic upgrade
+head`, and pytest. `.github/workflows/flutter.yml` runs `flutter analyze lib`,
+`flutter test`, and builds the release APK + web bundle with the configured
+`API_BASE_URL` / Supabase dart-defines. `secret-scanning.yml` runs gitleaks on
+every push/PR.

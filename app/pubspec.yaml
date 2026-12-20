@@ -1,7 +1,7 @@
 name: pwony
 description: >-
-  míngbai — a premium private classroom where a realtime AI tutor teaches live on a
-  chalk blackboard.
+  Clasrum — a native Flutter classroom where a Grok Live Voice tutor teaches
+  live on an infinite horizontal chalk blackboard.
 publish_to: 'none'
 version: 1.0.0+1
 

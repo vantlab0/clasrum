@@ -167,15 +167,19 @@ def main() -> int:
         # No secrets are hardcoded; everything sensitive comes from the environment.
         qwen_api_key = os.environ.get("CLASRUM_QWEN_API_KEY", "").strip()
         notes_api_key = os.environ.get("CLASRUM_NOTES_API_KEY", "").strip() or qwen_api_key
-        director_api_key = os.environ.get("CLASRUM_BOARD_DIRECTOR_API_KEY", "").strip() or notes_api_key
-        qwen_realtime_url = os.environ.get(
-            "CLASRUM_QWEN_REALTIME_URL",
-            "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime",
+        qwen_flash_base_url = os.environ.get(
+            "CLASRUM_QWEN_FLASH_BASE_URL",
+            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
         ).strip()
         notes_base_url = os.environ.get(
             "CLASRUM_NOTES_BASE_URL",
-            "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",
+            qwen_flash_base_url,
         ).strip()
+        grok_live_api_key = os.environ.get("CLASRUM_GROK_LIVE_API_KEY", "").strip()
+        grok_live_model = os.environ.get(
+            "CLASRUM_GROK_LIVE_MODEL", "grok-voice-latest"
+        ).strip()
+        grok_live_voice = os.environ.get("CLASRUM_GROK_LIVE_VOICE", "eve").strip()
         supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
         env_content = f"""# Managed by scripts/deploy.py — production settings
 APP_NAME=míngbai
@@ -193,22 +197,37 @@ CORS_ORIGINS=["*"]
 SUPABASE_URL={supabase_url}
 SUPABASE_JWT_AUDIENCE=authenticated
 
+# --- Qwen 3.7 Flash: SVG illustration authoring only -------------------
 QWEN_API_KEY={qwen_api_key}
-QWEN_REALTIME_URL={qwen_realtime_url}
-QWEN_MODEL=qwen3.8-omni-flash-realtime
-QWEN_VOICE=Andre
-QWEN_INPUT_SAMPLE_RATE=16000
-QWEN_OUTPUT_SAMPLE_RATE=24000
-QWEN_TURN_DETECTION=semantic_vad_ec
-QWEN_VAD_SILENCE_MS=900
+QWEN_FLASH_MODEL=qwen3.7-flash
+QWEN_FLASH_BASE_URL={qwen_flash_base_url}
+QWEN_FLASH_API_KEY={qwen_api_key}
+QWEN_FLASH_TIMEOUT_SECONDS=120
+QWEN_FLASH_MAX_RETRIES=2
+QWEN_FLASH_MAX_CONCURRENCY=4
+
+# --- Grok Live Voice: speech-to-speech tutor ---------------------------
+GROK_LIVE_API_KEY={grok_live_api_key}
+GROK_LIVE_BASE_URL=wss://api.x.ai/v1/realtime
+GROK_LIVE_MODEL={grok_live_model}
+GROK_LIVE_VOICE={grok_live_voice}
+GROK_LIVE_REASONING_EFFORT=high
+GROK_LIVE_INPUT_SAMPLE_RATE=16000
+GROK_LIVE_OUTPUT_SAMPLE_RATE=24000
+GROK_LIVE_VAD_SILENCE_MS=800
+GROK_LIVE_VAD_THRESHOLD=0.5
+GROK_LIVE_MAX_RECONNECT_ATTEMPTS=3
+GROK_LIVE_RESUMPTION=true
+
+# --- DRAW --------------------------------------------------------------
+DRAWING_MAX_CONCURRENCY=2
+DRAWING_TIMEOUT_SECONDS=120
+DRAWING_MAX_CORRECTION_ATTEMPTS=1
+DRAWING_CACHE_SIZE=64
 
 NOTES_MODEL=qwen3.7-flash
 NOTES_BASE_URL={notes_base_url}
 NOTES_API_KEY={notes_api_key}
-BOARD_DIRECTOR_MODEL=qwen3.7-flash
-BOARD_DIRECTOR_BASE_URL={notes_base_url}
-BOARD_DIRECTOR_TIMEOUT_SECONDS=90
-BOARD_DIRECTOR_API_KEY={director_api_key}
 
 BOARD_SNAPSHOT_INTERVAL_EVENTS=40
 BOARD_SNAPSHOT_KEEP=5

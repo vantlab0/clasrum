@@ -458,7 +458,10 @@ def estimate_text_size(
     natural = max(0.08, longest * char_width + 0.02)
     width = min(usable, max(natural, metrics.fraction * 3))
     lines = _wrapped_line_count(text, width - 0.02, char_width)
-    height = lines * font * metrics.line_height + 0.012
+    # Conservative safety factor: the backend estimate must never be shorter
+    # than the chalk renderer's real wrapped height, or the next block could
+    # be placed on top of this one.
+    height = lines * font * metrics.line_height * 1.12 + 0.012
     return _r(clamp_world_width(width)), _r(clamp_world_height(height))
 
 

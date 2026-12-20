@@ -5,8 +5,8 @@ library conversation_voice_client;
 /// Conversation voice is conversation-scoped, NOT lesson-scoped: it connects
 /// to ``GET /api/v1/ws/conversations/{conversation_id}/voice?token=<jwt>`` and
 /// uses server VAD (continuous, always-open mic) instead of the classroom
-/// mic.unlock push-to-talk gate. The Qwen API key never reaches the client —
-/// the backend bridges to Qwen Realtime.
+/// mic.unlock push-to-talk gate. The xAI API key never reaches the client —
+/// the backend bridges to Grok Live Voice.
 ///
 /// Server→client (JSON text frames):
 ///   connected            {lease_id, lesson_id}

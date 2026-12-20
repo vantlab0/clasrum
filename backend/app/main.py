@@ -40,7 +40,7 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s %(message)s",
 )
 logging.getLogger("app").setLevel(logging.INFO)
-logging.getLogger("app.realtime").setLevel(logging.INFO)
+logging.getLogger("app.voice").setLevel(logging.INFO)
 
 _STATUS_TO_CODE: dict[int, str] = {
     400: ErrorCode.INVALID_ARGUMENTS,
@@ -51,7 +51,7 @@ _STATUS_TO_CODE: dict[int, str] = {
     409: ErrorCode.CONFLICT,
     422: ErrorCode.INVALID_ARGUMENTS,
     429: ErrorCode.RATE_LIMITED,
-    503: ErrorCode.QWEN_UNAVAILABLE,
+    503: ErrorCode.TUTOR_UNAVAILABLE,
 }
 
 

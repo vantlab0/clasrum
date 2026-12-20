@@ -380,7 +380,10 @@ class BoardTools:
 
         async with layout.board_layout_lock(lesson_id):
             document = await self.board.reconstruct_document(db, lesson_id)
-            manager = layout.BlackboardLayoutManager(document)
+            manager = layout.BlackboardLayoutManager(
+                document,
+                extra_occupied=layout.active_reservations(lesson_id),
+            )
             planned: list[tuple[dict[str, Any], layout.Rect]] = []
             # Plan every block before committing anything: a bad table cannot
             # leave half a write behind.
@@ -607,7 +610,10 @@ class BoardTools:
 
         async with layout.board_layout_lock(lesson_id):
             document = await self.board.reconstruct_document(db, lesson_id)
-            manager = layout.BlackboardLayoutManager(document)
+            manager = layout.BlackboardLayoutManager(
+                document,
+                extra_occupied=layout.active_reservations(lesson_id),
+            )
             try:
                 rect, region = manager.place_visual(
                     width=width,

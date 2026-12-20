@@ -121,6 +121,7 @@ class GrokSession:
         self.connected_at: float = 0.0
         self.last_event_at: float = 0.0
         self.reconnect_attempts = 0
+        self._started = False
 
     # -- lifecycle ---------------------------------------------------------
     @property
@@ -152,16 +153,17 @@ class GrokSession:
         )
         self._closed = asyncio.Event()
         self.connected_at = time.monotonic()
-        # The server announces the session immediately; consume it before
-        # applying our configuration so the handshake is deterministic.
-        created = await self._wait_for({"session.created", "session.updated"}, timeout)
-        if created.get("type") == "session.created":
-            session = created.get("session")
-            if isinstance(session, dict):
-                self.session_id = str(session.get("id") or "") or None
+        # Apply our configuration immediately; session.created may arrive
+        # before or after it, and is consumed by the handshake loop if so.
         await self.update_session()
-        await self._wait_for({"session.updated"}, max(1.0, float(self.settings.grok_live_handshake_timeout_seconds)))
-        if self.config.kickoff_text:
+        await self._wait_for(
+            {"session.updated"},
+            max(1.0, float(self.settings.grok_live_handshake_timeout_seconds)),
+        )
+        if self.config.kickoff_text and not self._started:
+            # Seed the first turn only once: a reconnect must not re-greet or
+            # re-teach from the beginning.
+            self._started = True
             await self.send_text(self.config.kickoff_text)
             await self.request_response()
 
@@ -185,6 +187,11 @@ class GrokSession:
             etype = str(event.get("type") or "")
             if etype == "error":
                 raise GrokProtocolError(_error_message(event))
+            if etype == "session.created":
+                session = event.get("session")
+                if isinstance(session, dict):
+                    self.session_id = str(session.get("id") or "") or None
+                continue
             if etype in types:
                 return event
             # Buffer anything else (audio can arrive before session.updated on

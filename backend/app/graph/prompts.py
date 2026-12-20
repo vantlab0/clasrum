@@ -1,4 +1,4 @@
-"""Teacher system-prompt builder for the Qwen Realtime session.
+"""Teacher system-prompt builders shared by the voice tutor.
 
 The prompt is built from the lesson plan + current concept + remaining time +
 retrieved student memory, and embeds:
@@ -187,29 +187,26 @@ tools while you speak.
 no code fences, no URLs, no raw LaTeX; plain spoken words.
 """
 
-#: Compact persona sent to the classroom (Qwen Realtime) model. The separate
+#: Compact persona sent to the classroom voice model. The separate
 #: MiniGPT prompts below are unchanged and do not use this block.
 LECTURER_PERSONA = "\n\n".join((LECTURER_PERSONALITY, SPOKEN_DELIVERY))
 
 #: Essential classroom rules, stated once. Recovery/initial/resume prompts
 #: must not repeat these rules — they only add the current interaction state.
 CLASSROOM_TEACHING_RULES = """\
-Teach in long continuous stretches: speak for several minutes (a \
-full explanation portion), writing board lines as you \
-reach them; keep talking — only interruption \
-stops you. Silence \u2260 answer: never \
-praise as if answered or repeat your turn. Call \
-wait_for_student only after a direct question genuinely needing an answer \
-(unlocks the student's microphone); never rhetorical. Barge-in: stop talking \
-immediately, listen, answer, continue.
-Board (text only): title already on board — never repeat lines. Never restate a written line in other words/symbols; each new line adds a step. \
-Batch writes: call write_on_board for the next few lines \
-calls FIRST then explain them together — no tiny fragments. One short line/call (~1-8 \
-words; anchor_phrase = words you say next). Definitions \
-style=definition. LaTeX paired \\(...\\)/$$...$$ on board only; never bare TeX commands in text. Never claim \
-you wrote unless ok:true. One tool at a time; wait for its result; \
-Never invent tool names outside the provided tools. lesson_next_concept only \
-when genuinely complete; lesson_finish when done.
+Teach in continuous stretches while you speak, writing board content as you \
+reach it; keep talking unless the student interrupts. \
+Silence \u2260 answer: never praise as if answered or repeat your turn. \
+Pause naturally after a direct question and let the student answer \
+(server-side voice activity detection handles the turn); never talk over them. \
+Barge-in: stop talking immediately, listen, answer, continue.
+Board tool: write_to_board for text, equations, tables and lists. The title is \
+already on the board: never repeat lines, and never restate a written line in \
+other words/symbols; each new block adds a step. Batch related lines into one \
+call, then explain them together. Definitions use kind=definition; LaTeX goes \
+in kind=equation blocks. Never claim you wrote unless the tool result is ok. \
+One or two calls at a time; wait for the result. Never invent tool names \
+outside the provided tools (write_to_board, draw_on_board).
 """
 
 _MAX_NAME_CHARS = 80
@@ -324,9 +321,9 @@ def build_classroom_instructions(
             "batch briefly in plain words (what this step does and why), then "
             "the next batch, until the final answer is highlighted. "
             "Keep it tight and to the point: short explanations, no repetition, "
-            "no stalling for the student (no checks or wait_for_student; ask "
+            "no stalling for the student: ask one question at a time and stop "
             "only if the problem genuinely needs missing information). "
-            "When solved: one-line recap, then call lesson_finish. Never start "
+            "When solved: one-line recap, then wrap up the lesson. Never start "
             "another problem."
         )
     else:
@@ -408,7 +405,7 @@ def build_pedagogy_section(
         current = items[idx] if 0 <= idx < len(items) else {}
         lines.append(
             f"Classwork in progress ({idx + 1}/{len(items)}): {current.get('prompt') or ''} "
-            "Present ONE question at a time, wait with wait_for_student(wait_kind='classwork'), "
+            "Present ONE question at a time, then pause naturally for the answer, "
             "record spoken submissions with lesson_submit_classwork, then lesson_advance_classwork. "
             "Silence never completes classwork."
         )
@@ -655,7 +652,7 @@ def build_minigpt_voice_instructions(
     plan: dict[str, Any] | None = None,
     remaining_minutes: int | None = None,
 ) -> str:
-    """Build Qwen Realtime instructions for a MinGPT conversation voice session.
+    """Build Grok Live Voice instructions for a MinGPT conversation voice session.
 
     Continuous, barge-in-capable voice dialogue (server VAD, always-open mic),
     personalized from the student's long-term memory and the conversation's

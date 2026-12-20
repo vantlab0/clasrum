@@ -1,6 +1,6 @@
 # Supabase Authentication Foundation (Phase 7)
 
-This document describes the Supabase auth/profile foundation added to míngbai (Flutter + existing FastAPI/Qwen backend). **Authentication screens are not implemented in this phase.**
+This document describes the Supabase auth/profile foundation added to Clasrum (Flutter + FastAPI backend). **Authentication screens are not implemented in this phase.**
 
 ## 1. Flutter configuration (build-time, no secrets committed)
 
@@ -91,7 +91,7 @@ Configure in the Supabase project dashboard (values depend on your app/deep-link
 - **Auth settings**: review session/JWT settings as needed for your environment. If backend verification of Supabase JWTs is enabled (see below), ensure backend has the correct Supabase JWT secret / verification configuration for the same project.
 - **Social providers (Google/Apple)**: only configure/enable when provider credentials and Supabase setup are actually available; do not expose non-functional buttons (no auth UI added in this phase).
 
-## 7. Backend compatibility (existing FastAPI + realtime Qwen)
+## 7. Backend compatibility (existing FastAPI + realtime stack)
 
 - Existing backend continues to identify users via bearer JWT -> local `users` record (`resolve_student` / `decode_access_token`).
 - Flutter now forwards the active Supabase access token into stored bearer token when signed in via Supabase, so existing REST/WS callers send it automatically.

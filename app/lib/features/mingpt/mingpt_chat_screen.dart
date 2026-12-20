@@ -545,7 +545,7 @@ class _MinGptChatScreenState extends State<MinGptChatScreen> {
   /// Voice mode — connect to the existing speech-to-text implementation.
   void startVoiceMode() => _toggleSpeech();
 
-  /// Live voice-only mode: conversation-scoped realtime session with the Qwen
+  /// Live voice-only mode: conversation-scoped realtime session with the Grok
   /// Realtime model (server VAD, continuous dialogue, barge-in).
   ///
   /// Creates/ensures a backend voice session bound to the conversation, opens

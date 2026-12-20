@@ -18,7 +18,7 @@ router = APIRouter(tags=["health"])
 
 @router.get("/healthz", response_model=dtos.HealthResponse)
 async def healthz(db: DbSession):
-    """Report process, database and Qwen configuration state."""
+    """Report process, database and model-provider configuration state."""
     settings = get_settings()
     try:
         await db.execute(text("SELECT 1"))
@@ -30,6 +30,7 @@ async def healthz(db: DbSession):
             version=settings.version,
             db="error",
             qwen_configured=settings.qwen_configured,
+            grok_configured=settings.grok_configured,
         )
         return JSONResponse(status_code=503, content=payload.model_dump(mode="json"))
     return dtos.HealthResponse(
@@ -37,4 +38,5 @@ async def healthz(db: DbSession):
         version=settings.version,
         db=db_status,
         qwen_configured=settings.qwen_configured,
+        grok_configured=settings.grok_configured,
     )

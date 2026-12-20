@@ -1,182 +1,148 @@
-# míngbai
+# Clasrum
 
-An AI-powered private classroom: the student speaks with a tutor that **teaches
-out loud while writing, drawing and solving on a native Flutter blackboard**.
-Qwen Realtime is the teacher, LangGraph is the lesson/learning-memory engine,
-FastAPI is the control plane, and the blackboard is rendered natively in Flutter
-(`CustomPainter` layers — no WebView, no HTML canvas, no screenshots).
+A native AI classroom: the student speaks with a tutor that **teaches out loud
+while writing on an infinite horizontal blackboard**.
 
-```
-┌──────────────────────── Flutter (Android / iOS) ────────────────────────┐
-│ Home · Notes · Profile            Live tutorial                         │
-│   │  REST /api/v1                 │  WebSocket /api/v1/ws/lessons/{id}   │
-│   │                               ├── board events  ─► layered painters │
-│   │                               ├── audio deltas  ─► PCM playback     │
-│   │                               └── transcript / lesson state          │
-└───┼───────────────────────────────┼─────────────────────────────────────┘
-    ▼                               ▼
-┌──────────────────────── FastAPI backend ────────────────────────────────┐
-│ REST · WS hub · auth/ownership · transcripts · notes generation         │
-│   │                              ▲                                      │
-│   │ board events (validated)     │ audio / transcripts / tool calls     │
-│   ▼                              │                                      │
-│ Tool registry (28 native fns) ──► Qwen Realtime session (WebSocket)      │
-│   │                                                                     │
-│   ▼                                                                     │
-│ LangGraph StateGraph + Store (Postgres checkpointing)                   │
-└─────────────────────────────────────────────────────────────────────────┘
-                  PostgreSQL (lessons, board doc/events, transcripts, notes)
-```
+* **Grok Live Voice** is the speech-to-speech tutor.
+* **Qwen 3.7 Flash** authors educational SVG illustrations for DRAW.
+* **Flutter** owns the native board, gestures, camera, microphone and playback.
+* **FastAPI** is the gateway, tool executor and layout/persistence authority.
+* **PostgreSQL** stores lessons, board events, snapshots, transcripts and notes.
+
+There is one teaching architecture and one board model: a continuous horizontal
+world with a fixed vertical height. No Excalidraw, no embedded WebView
+whiteboard, no separately hosted board, no page navigation and no vertical board
+scrolling.
 
 ## Repository layout
 
 | path | contents |
 |---|---|
-| `backend/` | FastAPI service, Qwen adapter, tool registry, LangGraph graph + memory, Alembic, pytest |
+| `backend/` | FastAPI service, Grok Live Voice gateway, Qwen Flash drawing service, world layout engine, Alembic, pytest |
 | `app/` | Flutter application: 3-tab shell, live classroom, native blackboard engine |
-| `docs/CONTRACTS.md` | **authoritative** wire contracts (events, tools, REST, WS, DB ownership) |
-| `docs/ARCHITECTURE.md` | component/data-flow design, reliability and teaching loop |
+| `docs/CONTRACTS.md` | **authoritative** wire contracts (board events, tools, REST, WS, DB ownership) |
+| `docs/ARCHITECTURE.md` | component/data-flow design, world model, voice lifecycle, reliability |
+| `docs/ENVIRONMENT.md` | provider configuration, deployment and testing |
 | `docs/contracts/event_types.json` | machine-readable contract fixture used by both test suites |
 | `docker-compose.yml` | PostgreSQL + backend container |
 
 ## Quickstart — backend
 
-Python 3.11+ (the repo was developed on 3.12).
+Python 3.11+ (developed on 3.12).
 
-```powershell
-cd pwony
-python -m venv .venv
-.\.venv\Scripts\pip install -r backend\requirements.txt
-copy .env.example .env            # edit JWT_SECRET / QWEN_API_KEY as needed
-
+```bash
 cd backend
-..\.venv\Scripts\python -m uvicorn app.main:app --reload --port 8000
+python -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp ../.env.example ../.env    # set JWT_SECRET, GROK_LIVE_API_KEY, QWEN_API_KEY
+.venv/bin/python -m uvicorn app.main:app --reload --port 8000
 ```
 
 * `http://127.0.0.1:8000/healthz` → `{ "status": "ok", ... }`
 * Interactive docs: `http://127.0.0.1:8000/docs`
-* Default development database is SQLite (`./dev.db`) so no Postgres is needed.
-* Realtime lessons require a DashScope API key (`QWEN_API_KEY`); there is no
-  offline tutor fallback.
+* Development defaults to SQLite (`./dev.db`); no Postgres needed.
+* A live lesson needs `GROK_LIVE_API_KEY`; DRAW needs a DashScope key
+  (`QWEN_FLASH_API_KEY` or `QWEN_API_KEY`). There is no offline tutor fallback.
 
-Production: `docker compose up --build` (PostgreSQL 16 + backend with
-`AsyncPostgresSaver`/`AsyncPostgresStore` durable LangGraph persistence).
+Production: `docker compose up --build` (PostgreSQL 16 + backend with durable
+LangGraph persistence).
 
 ## Quickstart — Flutter app
 
-Flutter 3.24+ with an Android emulator or iOS simulator.
+Flutter 3.24+ with an Android/iOS emulator or a browser.
 
-```powershell
-cd pwony\app
+```bash
+cd app
 flutter pub get
 flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000   # Android emulator
-# iOS simulator: --dart-define=API_BASE_URL=http://127.0.0.1:8000
+# iOS simulator / desktop: --dart-define=API_BASE_URL=http://127.0.0.1:8000
 ```
 
 `10.0.2.2` is the host machine as seen from the Android emulator; on a physical
-device use your machine's LAN IP and make sure the backend binds `0.0.0.0`.
+device use your machine's LAN IP and bind the backend to `0.0.0.0`.
 
 ## How a lesson works
 
 1. **Home** → student types a topic, picks level + duration → `POST /api/v1/lessons`.
-2. Backend creates the lesson row, initialises the **LangGraph** lesson state
-   (retrieving long-term mastery/observations first), builds a concept plan.
-3. Flutter opens `/api/v1/ws/lessons/{id}`. Backend opens the **Qwen Realtime**
-   session with scripted teacher instructions + all native tool definitions.
-4. Audio and board events stream **concurrently**: the tutor speaks while
-   `board_*` function calls are validated, persisted as structured events
-   (`sequence`, `event_id`, normalized coordinates) and pushed to Flutter, which
-   animates chalk writing/drawing in order.
-5. Student barges in (`session.interrupt`): playback truncates, the tutor adapts;
-   LangGraph keeps the authoritative teaching state.
-6. **End lesson** → transcript is already persisted; the app asks
-   *"Would you like me to generate structured lesson notes from this tutorial?"*
-   Consent → structured notes are generated and stored **separately** from the
-   raw transcript.
-7. **Notes** lists sessions + structured notes; the session popup offers
-   **View notes** and **Continue Live Session**. **Profile** holds settings and a
-   full data-deletion control.
+2. The backend creates the lesson, initialises the LangGraph lesson state and
+   builds a concept plan.
+3. Flutter opens `/api/v1/ws/lessons/{id}`. The backend authenticates the
+   student, takes the lesson lease and opens **Grok Live Voice** with the tutor
+   instructions and exactly two tools: `write_to_board` and `draw_on_board`.
+4. The student speaks naturally. Grok answers in real time (speech-to-speech,
+   server VAD, barge-in). When it teaches, it calls WRITE; the backend validates,
+   measures, places the content in the world and persists one board event per
+   block. When a picture helps, it calls DRAW; Qwen Flash authors the SVG, the
+   backend sanitizes it, reserves a region and persists one `svg_illustration`.
+5. Flutter applies board events in sequence order and paints natively. The
+   horizontal camera follows new content; dragging right revisits earlier
+   material without interrupting the tutor.
+6. **End lesson** → transcript is already persisted; the app can generate
+   structured notes with consent. **Notes** lists sessions and notes;
+   **Profile** holds settings, subscription and data deletion.
 
-## Blackboard
+## The board
 
-Six native layers, one `BoardDocument` of structured elements, snapshot +
-append-only event history:
+One continuous surface:
 
-1. matte `#171817` chalkboard background with subtle texture
-2. chalk handwriting (progressive stroke reveal)
-3. LaTeX equations (`flutter_math_fork`, progressive by section)
-4. diagrams/drawings (paths, shapes, flowcharts, circuits, forces, biology)
-5. graphs (coordinate systems, sampled functions, points, labels)
-6. highlights/annotations that reference existing element ids
+* `x ≥ 0` grows without bound to the right (board-height units),
+* `y` is fixed to the board height (`0..1`),
+* the camera moves horizontally only,
+* content flows down a reading column and opens a new region to the right when
+  the column is full,
+* illustrations can sit beside the text they explain,
+* related and unrelated elements never overlap (backend reservation +
+  commit-time guard),
+* old page-based lessons are projected deterministically into the same world
+  at read time, so no history is lost.
 
-The AI never touches widgets: `Qwen → function call → backend validation →
-board event → Flutter renderer`. Malformed or out-of-order operations can never
-corrupt the board.
+## Providers
+
+| role | provider | config |
+|---|---|---|
+| Tutor voice (speech-to-speech) | xAI Grok Live Voice | `GROK_LIVE_API_KEY`, `GROK_LIVE_MODEL`, `GROK_LIVE_VOICE` |
+| SVG illustration (DRAW) | Qwen 3.7 Flash | `QWEN_FLASH_API_KEY` / `QWEN_API_KEY`, `QWEN_FLASH_MODEL`, `QWEN_FLASH_BASE_URL` |
+| Notes / flashcards / quiz | Qwen 3.7 Flash | `NOTES_MODEL`, `NOTES_BASE_URL`, `NOTES_API_KEY` |
+
+The xAI key never leaves the backend. Flutter only talks to our WebSocket.
 
 ## Tests
 
-```powershell
+```bash
 # backend (SQLite, no external services)
-cd backend; ..\.venv\Scripts\python -m pytest -q
+cd backend && .venv/bin/python -m pytest -q
 
-# flutter logic + widgets
-cd app; flutter analyze; flutter test
+# Flutter logic + widgets
+cd app && flutter analyze && flutter test
 ```
 
 Contract parity is enforced by `backend/tests/test_contract_parity.py` and
 `app/test/contract_parity_test.dart`, both reading
 `docs/contracts/event_types.json`.
 
-## Status / scope
+Real Grok/Qwen API calls are only exercised when credentials are configured
+(`backend/scripts/live_validation.py`); the unit suites use fake transports.
 
-Implemented in this repository: full backend (auth, lessons, realtime pipeline,
-tool registry, board persistence, LangGraph memory/state, notes generation,
-transcripts), the native Flutter blackboard engine, and the three-tab application
-with the live tutorial experience. Profile is intentionally an interim version —
-its final specification is defined separately (see PRD §3.3). Exact physical DB
-indexes may evolve with Alembic migrations.
+## Deploying the Flutter web app (`/clasrum/`)
 
-## Security
-
-* Every lesson/transcript/note/board/memory record is scoped to the authenticated
-  student; ownership is verified server-side on every access.
-* Tool calls are schema-validated; no eval/SQL/filesystem/shell/network tool is
-  exposed to the model.
-* The Qwen API key stays in the backend; clients only get lesson-scoped JWTs.
-* `DELETE /api/v1/me/data` removes the student's lessons, transcripts, board
-  history, notes and learning memory.
-
-## Deploying the Flutter web app (/clasrum/)
-
-The web build is served from **`https://realtime.avelut.xyz/clasrum/`**, not
-the domain root. `flutter build web` defaults to `<base href="/">`, which makes
-the browser resolve `manifest.json`, `flutter_bootstrap.js`, `main.dart.js`,
-`favicon.png`, `icons/...`, `canvaskit/...` against the domain root → 404 and a
-blank page.
-
-**Always build with `--base-href /clasrum/`.** Use the wrapper script:
+The web build is served from `https://realtime.avelut.xyz/clasrum/`, so always
+build with `--base-href /clasrum/`:
 
 ```bash
 scripts/build_web.sh            # flutter build web --release --base-href /clasrum/
 ```
 
-Verify `build/web/index.html` contains `<base href="/clasrum/">`, then upload
-`build/web/*` to the web root (`/var/www/pwony-classroom/`) and reload nginx.
-`scripts/deploy.py` already builds with `/clasrum/` and configures nginx for
-`location /clasrum/ { alias /var/www/pwony-classroom/; }`.
+Verify `build/web/index.html` contains `<base href="/clasrum/">`, upload
+`build/web/*` to the web root and reload nginx. `scripts/deploy.py` does this
+automatically. See `docs/ENVIRONMENT.md` for the full deployment procedure.
 
-If you cannot rebuild/redeploy right away, hotfix an already-deployed build on
-the VPS (only the `<base href>` line is wrong):
+## Security
 
-```bash
-sudo WEB_ROOT=/var/www/pwony-classroom /path/to/scripts/hotfix_base_href.sh
-# or directly:
-sudo sed -i -E 's#<base[[:space:]]+href="[^"]*"#<base href="/clasrum/"#' \
-  /var/www/pwony-classroom/index.html
-```
-
-The nginx config also keeps the legacy `/classroom/` path as a redirect to
-`/clasrum/`; note it's spelled **clasrum**. Confirm assets resolve:
-`curl -I https://realtime.avelut.xyz/clasrum/manifest.json` → `200`, and
-`curl -I https://realtime.avelut.xyz/clasrum/flutter_bootstrap.js` → `200`.
-\"# pwony\"  
+* Every lesson/transcript/note/board/memory record is scoped to the
+  authenticated student; ownership is verified server-side on every access.
+* Tool arguments are schema-validated; no eval/SQL/filesystem/shell/network
+  tool is exposed to the model.
+* SVG is sanitized with an allow-list before persistence and rendering.
+* Provider keys stay in the backend; clients only get lesson-scoped JWTs.
+* `DELETE /api/v1/me/data` removes the student's lessons, transcripts, board
+  history, notes and learning memory.

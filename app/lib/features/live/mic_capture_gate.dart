@@ -95,7 +95,7 @@ class MicCaptureGate {
     return true;
   }
 
-  /// Continuous provider-VAD feeding (Qwen docs): while `turn_detection` is
+  /// Continuous provider-VAD feeding (Grok docs): while `turn_detection` is
   /// enabled the client keeps appending audio *during* model responses; the
   /// server segments speech and interrupts (`interrupt_response`). No local
   /// echo/resume gating — browser AEC + provider semantic VAD filter bleed.

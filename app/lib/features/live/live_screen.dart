@@ -656,7 +656,7 @@ class _LiveScreenState extends State<LiveScreen>
         // speaking NOW over the tail, and the tail must never resume after
         // their utterance. The microphone stream is deliberately NOT
         // touched (no stop/restart, no barge-in audio.start): capture
-        // stays continuous and the frames already flowing to Qwen are the
+        // stays continuous and the frames already flowing to Grok are the
         // student's utterance. Repeated events are idempotent --
         // interrupt() re-marks the same response stale and keepNewer:false
         // only discards pre-interruption audio.
@@ -1107,9 +1107,9 @@ class _LiveScreenState extends State<LiveScreen>
   void _handleAudioDelta(RealtimeMessage message) {
     // A new tutor response starts: in manual mode suspend mic capture +
     // forwarding so an open answer window cannot transmit tutor audio back
-    // to Qwen. In provider-VAD mode the recorder must stay LIVE: suspending
+    // to Grok. In provider-VAD mode the recorder must stay LIVE: suspending
     // here killed capture ~0.8s after opening (only ~20 frames reached
-    // Qwen) and made interruptions impossible. The echo classifier +
+    // Grok) and made interruptions impossible. The echo classifier +
     // provider semantic VAD handle tutor bleed instead.
     if (_micPhase == _MicPhase.listening && !_serverVadEnabled) {
       unawaited(_suspendMicCapture('tutor_response_started'));
@@ -1166,7 +1166,7 @@ class _LiveScreenState extends State<LiveScreen>
   String? _responseIdFromPayload(Map<String, dynamic> payload) {
     final value = payload['response_id'] ?? payload['responseId'];
     if (value == null) return null;
-    // Qwen uses ids like "resp_abc123". int.tryParse always returned null,
+    // Grok uses ids like "resp_abc123". int.tryParse always returned null,
     // making stale-response filtering inert. Keep them as opaque strings.
     return value.toString();
   }
@@ -1458,7 +1458,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// touching the microphone stream. Background: provider semantic VAD
   /// deliberately ignores filler/backchannels ("hmm", "uhm") and sometimes
   /// misses short onsets entirely (live logs 2026-12-12), so the tutor
-  /// talked over the student for seconds. Frames keep flowing to Qwen
+  /// talked over the student for seconds. Frames keep flowing to Grok
   /// continuously, so the provider still segments/answers the utterance;
   /// stopping the speaker also removes bleed from the mic. Late deltas of
   /// the flushed response are dropped by the playback stale-mark. This is
@@ -1478,7 +1478,7 @@ class _LiveScreenState extends State<LiveScreen>
     // Tell the backend too: cancel tutor generation server-side and arm
     // its fallback commit for the buffered utterance. The provider often
     // never segments audio recorded over tutor bleed, so without this the
-    // student's words stop the tutor locally but never reach Qwen as a
+    // student's words stop the tutor locally but never reach Grok as a
     // turn (live 2026-12-12 18:10). The mic stream is not restarted; the
     // passive listen reopen only re-arms the backend turn (frames keep
     // flowing, provider buffer is preserved).
@@ -1750,7 +1750,7 @@ class _LiveScreenState extends State<LiveScreen>
           if (chunk.length.isOdd) {
             chunk = Uint8List.sublistView(chunk, 0, chunk.length - 1);
           }
-          // Avelut policy: single gate decides whether frames reach Qwen.
+          // Avelut policy: single gate decides whether frames reach Grok.
           final now = DateTime.now();
           final tutorActive = _isAiPlaybackActive ||
               _audioPlayback.isPlaying ||
@@ -1830,7 +1830,7 @@ class _LiveScreenState extends State<LiveScreen>
         // playing interrupts immediately. Manual mode opens a fresh turn
         // (_autoBargeIn); provider-VAD mode only flushes local playback
         // (_flushPlaybackForLocalSpeech) because continuous frames already
-        // reach Qwen and provider semantic VAD may ignore filler onsets
+        // reach Grok and provider semantic VAD may ignore filler onsets
         // ("hmm"/"uhm") that a human conversational partner would yield to.
         // This is also the fallback for image lessons forced into manual VAD.
         final tutorActiveForBarge = _isAiPlaybackActive ||
@@ -2108,7 +2108,7 @@ class _LiveScreenState extends State<LiveScreen>
     }
     if (!_speechDetected && _micGate.peakLevel < 0.08) {
       // Nothing speech-like was captured (silent hold / no voice): committing
-      // a silent buffer makes Qwen's Semantic VAD reject it with an error.
+      // a silent buffer makes Grok's Semantic VAD reject it with an error.
       // Discard instead -- the backend resumes teaching (barge-in) or keeps
       // the question window open (answer) for a retry.
       _ptt.cancelTurn();

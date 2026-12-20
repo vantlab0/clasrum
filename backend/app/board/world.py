@@ -57,6 +57,10 @@ def is_world_element(element: Mapping[str, Any]) -> bool:
             return True
         if payload.get("world_space") is True:
             return True
+        if isinstance(payload.get("world_position"), Mapping):
+            return True
+        if payload.get("world_x") is not None and payload.get("world_y") is not None:
+            return True
     return False
 
 

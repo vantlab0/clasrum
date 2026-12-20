@@ -104,6 +104,7 @@ class HealthResponse(WireModel):
     version: str
     db: str
     qwen_configured: bool
+    grok_configured: bool = False
 
 
 class ErrorBody(WireModel):

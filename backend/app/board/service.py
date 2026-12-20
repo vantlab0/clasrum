@@ -24,7 +24,7 @@ Invariants implemented here
   last ``settings.board_snapshot_keep`` snapshots are kept. Reconstructing the
   board from ``latest snapshot + later events`` always equals a full replay.
 * **Publishing is post-commit and best-effort.** The realtime hub is injected as
-  a :class:`BoardEventPublisher` (protocol, no import of ``app.realtime``), so
+  a :class:`BoardEventPublisher` (protocol, no import of the voice layer), so
   the persistence path never fails because a socket is gone.
 
 The document reducer (:func:`apply_event_to_document`) is pure and mirrors what
@@ -222,7 +222,7 @@ def _rfc3339(dt: datetime) -> str:
 
 
 # ---------------------------------------------------------------------------
-# publishing protocol (implemented by app.realtime.hub.LessonRealtimeHub)
+# publishing protocol (implemented by app.voice.lesson.LessonVoiceHub)
 # ---------------------------------------------------------------------------
 
 

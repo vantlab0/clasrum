@@ -151,7 +151,7 @@ class _ResponseState {
 /// synced events, including text writes, follow their measured playback
 /// position so future content never appears before its explanation.
 ///
-/// Accuracy is segment-level, not word-level: Qwen exposes transcript
+/// Accuracy is segment-level, not word-level: The provider exposes transcript
 /// deltas/done and sequenced audio but no word timestamps, and native
 /// players expose remaining-frames rather than an exact playhead. The
 /// server manifest carries measured segment marks (see board_sync.py);

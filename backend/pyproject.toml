@@ -1,7 +1,7 @@
 [project]
 name = "pwony-backend"
 version = "0.1.0"
-description = "AI Personal Classroom backend: FastAPI + Qwen Realtime + LangGraph"
+description = "AI Personal Classroom backend: FastAPI + Grok Live Voice + Qwen Flash + LangGraph"
 requires-python = ">=3.11"
 readme = "../README.md"
 

@@ -48,29 +48,27 @@ services:
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-classroom}:${POSTGRES_PASSWORD}@postgres:5432/classroom
       ENVIRONMENT: production
       JWT_SECRET: ${JWT_SECRET}
+      # Qwen 3.7 Flash: SVG illustration authoring only.
       QWEN_API_KEY: ${QWEN_API_KEY:-}
+      QWEN_FLASH_MODEL: ${QWEN_FLASH_MODEL:-qwen3.7-flash}
+      QWEN_FLASH_BASE_URL: ${QWEN_FLASH_BASE_URL:-https://dashscope-intl.aliyuncs.com/compatible-mode/v1}
+      QWEN_FLASH_API_KEY: ${QWEN_FLASH_API_KEY:-}
       NOTES_API_KEY: ${NOTES_API_KEY:-}
-      # Segment teaching engine (default stays the legacy realtime engine).
-      TEACHING_ENGINE: ${TEACHING_ENGINE:-qwen_realtime}
-      TEACHING_MODEL: ${TEACHING_MODEL:-qwen3.7-flash}
-      TEACHING_BASE_URL: ${TEACHING_BASE_URL:-https://dashscope-intl.aliyuncs.com/compatible-mode/v1}
-      TEACHING_API_KEY: ${TEACHING_API_KEY:-}
-      GROK_TTS_API_KEY: ${GROK_TTS_API_KEY:-}
-      GROK_TTS_BASE_URL: ${GROK_TTS_BASE_URL:-https://api.x.ai/v1}
-      GROK_TTS_VOICE: ${GROK_TTS_VOICE:-helios}
-      GROK_TTS_STREAMING: ${GROK_TTS_STREAMING:-true}
-      # Self-hosted Whisper.cpp (mounted read-only below).
-      WHISPER_BINARY: ${WHISPER_BINARY:-/opt/whisper.cpp/build/bin/whisper-cli}
-      WHISPER_MODEL_PATH: ${WHISPER_MODEL_PATH:-/opt/whisper.cpp/models/ggml-base.en.bin}
-      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
-      WHISPER_THREADS: ${WHISPER_THREADS:-2}
-      WHISPER_TIMEOUT_SECONDS: ${WHISPER_TIMEOUT_SECONDS:-120}
-      WHISPER_MAX_CONCURRENCY: ${WHISPER_MAX_CONCURRENCY:-1}
+      # Grok Live Voice: backend-managed speech-to-speech session.
+      GROK_LIVE_API_KEY: ${GROK_LIVE_API_KEY:-}
+      GROK_LIVE_BASE_URL: ${GROK_LIVE_BASE_URL:-wss://api.x.ai/v1/realtime}
+      GROK_LIVE_MODEL: ${GROK_LIVE_MODEL:-grok-voice-latest}
+      GROK_LIVE_VOICE: ${GROK_LIVE_VOICE:-eve}
+      GROK_LIVE_REASONING_EFFORT: ${GROK_LIVE_REASONING_EFFORT:-high}
+      GROK_LIVE_VAD_SILENCE_MS: ${GROK_LIVE_VAD_SILENCE_MS:-800}
+      GROK_LIVE_VAD_THRESHOLD: ${GROK_LIVE_VAD_THRESHOLD:-0.5}
+      # DRAW concurrency/quality bounds.
+      DRAWING_MAX_CONCURRENCY: ${DRAWING_MAX_CONCURRENCY:-2}
+      DRAWING_TIMEOUT_SECONDS: ${DRAWING_TIMEOUT_SECONDS:-120}
+      DRAWING_MAX_CORRECTION_ATTEMPTS: ${DRAWING_MAX_CORRECTION_ATTEMPTS:-1}
+      DRAWING_CACHE_SIZE: ${DRAWING_CACHE_SIZE:-64}
     ports:
       - "8000:8000"
-    volumes:
-      # Local whisper.cpp build + ggml model (never baked into the image or repo).
-      - /opt/whisper.cpp:/opt/whisper.cpp:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz')\""]
       interval: 15s

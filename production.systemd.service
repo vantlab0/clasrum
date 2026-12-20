@@ -33,9 +33,9 @@ ReadWritePaths=/opt/pwony/backend/data /opt/pwony/backend/logs /tmp
 PrivateTmp=true
 
 # Resource limits (prevent resource exhaustion)
-# Whisper.cpp runs as a child process (base.en model + runtime), so the old
-# 512M ceiling risks OOM during transcription; raise further for small.en.
-MemoryMax=1G
+# The live voice bridge is I/O-bound; 768M is ample without the old
+# whisper.cpp child process.
+MemoryMax=768M
 CPUQuota=80%
 # Timeout for graceful shutdown
 TimeoutStopSec=10

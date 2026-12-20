@@ -606,7 +606,8 @@ class KvConfig(IdMixin, TimestampMixin, Base):
 
 
 # ---------------------------------------------------------------------------
-# Segment-based teaching engine (Qwen 3.7 Flash + Grok TTS + Whisper.cpp)
+# Historical segment-engine tables (retained for production data; the
+# Grok Live Voice architecture no longer writes them)
 #
 # Every row is lesson-scoped; the lesson's student_id remains the ownership
 # root.  JSON columns hold validated contract objects (never raw model text),

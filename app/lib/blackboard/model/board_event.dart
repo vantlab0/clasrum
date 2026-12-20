@@ -1112,7 +1112,7 @@ class BoardEvent {
   final String? groupId;
   final String? parentId;
 
-  /// Speech-synchronized reveal metadata (phrase-level): the Qwen response
+  /// Speech-synchronized reveal metadata (phrase-level): the tutor response
   /// that owns this event, the spoken phrase it belongs to, and the
   /// synchronization mode. Null on replay/snapshot/system events, which
   /// reveal immediately.

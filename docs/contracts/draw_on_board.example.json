@@ -1,0 +1,8 @@
+{
+  "description": "A block on a frictionless surface pushed to the right by a force arrow; show the normal force upward and weight downward.",
+  "style": "educational_freehand",
+  "detail": "medium",
+  "labels": ["Applied force", "Normal force", "Weight"],
+  "title": "Forces on a sliding block",
+  "placement": "auto"
+}

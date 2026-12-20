@@ -18,7 +18,9 @@ class ErrorCode:
     INVALID_ARGUMENTS = "invalid_arguments"
     VALIDATION_ERROR = "validation_error"
     RATE_LIMITED = "rate_limited"
-    QWEN_UNAVAILABLE = "qwen_unavailable"
+    TUTOR_UNAVAILABLE = "tutor_unavailable"
+    # Legacy alias retained for older persisted logs/clients.
+    QWEN_UNAVAILABLE = TUTOR_UNAVAILABLE
     INTERNAL_ERROR = "internal_error"
     PAYMENTS_UNAVAILABLE = "payments_unavailable"
 
@@ -32,7 +34,7 @@ STATUS_FOR_CODE: dict[str, int] = {
     ErrorCode.INVALID_ARGUMENTS: 422,
     ErrorCode.VALIDATION_ERROR: 422,
     ErrorCode.RATE_LIMITED: 429,
-    ErrorCode.QWEN_UNAVAILABLE: 503,
+    ErrorCode.TUTOR_UNAVAILABLE: 503,
     ErrorCode.INTERNAL_ERROR: 500,
     ErrorCode.PAYMENTS_UNAVAILABLE: 503,
 }
@@ -126,8 +128,12 @@ def rate_limited(message: str = "Too many requests", **kwargs: Any) -> ApiError:
     return ApiError(429, ErrorCode.RATE_LIMITED, message, retryable=True, **kwargs)
 
 
-def qwen_unavailable(message: str = "Realtime tutor is unavailable", **kwargs: Any) -> ApiError:
-    return ApiError(503, ErrorCode.QWEN_UNAVAILABLE, message, retryable=True, **kwargs)
+def tutor_unavailable(message: str = "Live tutor is unavailable", **kwargs: Any) -> ApiError:
+    return ApiError(503, ErrorCode.TUTOR_UNAVAILABLE, message, retryable=True, **kwargs)
+
+
+# Backward-compatible alias.
+qwen_unavailable = tutor_unavailable
 
 
 def internal_error(message: str = "Internal server error", **kwargs: Any) -> ApiError:

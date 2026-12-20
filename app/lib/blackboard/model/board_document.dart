@@ -712,13 +712,20 @@ class BoardDocument {
     return max;
   }
 
-  Map<String, dynamic> toJson() => <String, dynamic>{
-        'session_id': sessionId,
-        'revision': revision,
-        'last_sequence': lastSequence,
-        'elements':
-            _elements.values.map((element) => element.toJson()).toList(),
-        'active_page': activePage,
+  Map<String, dynamic> toJson() {
+    // Page metadata is legacy replay state: emit it only when the document
+    // actually carries historical workspaces, so world documents stay clean.
+    final hasLegacyPages = activePage > 0 ||
+        _pageIds.length > 1 ||
+        _worldOrigins.length > 1 ||
+        _elements.values.any((element) => element.pageIndex > 0);
+    return <String, dynamic>{
+      'session_id': sessionId,
+      'revision': revision,
+      'last_sequence': lastSequence,
+      'elements': _elements.values.map((element) => element.toJson()).toList(),
+      if (hasLegacyPages) 'active_page': activePage,
+      if (hasLegacyPages)
         'pages': <Map<String, dynamic>>[
           for (var i = 0; i <= _legacyMaxPage; i++)
             <String, dynamic>{
@@ -727,6 +734,7 @@ class BoardDocument {
               if (_worldOrigins.containsKey(i)) 'world_origin_x': _worldOrigins[i],
             },
         ],
+      if (hasLegacyPages)
         'world': <String, dynamic>{
           'origins': <String, double>{
             for (final entry in _worldOrigins.entries)
@@ -734,15 +742,16 @@ class BoardDocument {
           },
           'extent': worldExtent,
         },
-        if (_appliedEventIds.isNotEmpty)
-          'applied_event_ids': _appliedEventIds.toList(growable: false),
-        if (_appliedFingerprints.isNotEmpty)
-          'applied_fingerprints': _appliedFingerprints.toList(growable: false),
-        if (createdAt != null)
-          'created_at': createdAt!.toUtc().toIso8601String(),
-        if (updatedAt != null)
-          'updated_at': updatedAt!.toUtc().toIso8601String(),
-      };
+      if (_appliedEventIds.isNotEmpty)
+        'applied_event_ids': _appliedEventIds.toList(growable: false),
+      if (_appliedFingerprints.isNotEmpty)
+        'applied_fingerprints': _appliedFingerprints.toList(growable: false),
+      if (createdAt != null)
+        'created_at': createdAt!.toUtc().toIso8601String(),
+      if (updatedAt != null)
+        'updated_at': updatedAt!.toUtc().toIso8601String(),
+    };
+  }
 
   BoardDocument withSession(String newSessionId) => BoardDocument(
         sessionId: newSessionId,

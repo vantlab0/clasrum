@@ -203,7 +203,7 @@ class AiAudioPlaybackController extends ChangeNotifier {
 
   final Queue<_AudioChunk> _queue = Queue<_AudioChunk>();
 
-  /// Sequences are per Qwen response: each response restarts at 0. Tracking
+  /// Sequences are per tutor response: each response restarts at 0. Tracking
   /// them globally used to drop every frame of the next turn.
   final Map<String, int> _lastSequenceByResponse = <String, int>{};
   String? _lastError;

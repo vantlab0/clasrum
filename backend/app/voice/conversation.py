@@ -5,7 +5,7 @@ Endpoint: ``GET /api/v1/ws/conversations/{conversation_id}/voice?token=...``
 A conversation is a ``lessons`` row with ``session_metadata.conversation_kind
 = "mini_gpt"``; its LangGraph thread id is the conversation id.  This module
 keeps the existing conversation/notes/memory services and replaces only the
-voice transport (Qwen Realtime -> Grok Live Voice).
+voice transport (now Grok Live Voice).
 """
 from __future__ import annotations
 

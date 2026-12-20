@@ -39,13 +39,16 @@ immediately; do not reuse them.** Values are intentionally NOT reproduced here.
    switch deploy to SSH key auth (`CLASRUM_SSH_KEY_FILE`), remove password login.
 2. **Sudo password** (same VPS account) → rotate; use a dedicated deploy user
    with a narrowly scoped `NOPASSWD` sudoers entry.
-3. **Qwen/DashScope API key(s)** used for notes + board director → revoke in the
-   provider console and reissue; store only as `QWEN_API_KEY` / `NOTES_API_KEY`
-   / `BOARD_DIRECTOR_API_KEY` secrets.
-4. **Supabase publishable key** → publishable keys are not secrets, but re-issue
-   to be safe and inject via CI secrets; never commit. Service-role keys must
-   never reach the client; rotate if any service-role key was committed.
-5. **JWT secret** (`JWT_SECRET`) → set a fresh strong value; this invalidates
+3. **Qwen/DashScope API key(s)** used for DRAW/SVG + notes → revoke in the
+   provider console and reissue; store only as `QWEN_FLASH_API_KEY` /
+   `QWEN_API_KEY` / `NOTES_API_KEY` secrets.
+4. **xAI Grok Live Voice API key** → revoke in the xAI console and reissue;
+   store only as the server-side `GROK_LIVE_API_KEY`.
+5. **Supabase publishable key** → publishable keys are not secrets, but
+   re-issue to be safe and inject via CI secrets; never commit. Service-role
+   keys must never reach the client; rotate if any service-role key was
+   committed.
+6. **JWT secret** (`JWT_SECRET`) → set a fresh strong value; this invalidates
    all previously issued tokens. The weak placeholders in committed templates
    were never production values; still rotate.
 

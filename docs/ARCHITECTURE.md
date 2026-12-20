@@ -1,164 +1,254 @@
-# Architecture
+# Clasrum Architecture
 
-This document explains **why** the system is shaped the way it is. Wire-level
-rules live in [`CONTRACTS.md`](CONTRACTS.md); the segment-teaching contracts are
-summarized in §12 there and detailed in [`TEACHING_ENGINE.md`](TEACHING_ENGINE.md).
-
-The codebase is mid-migration between two engines:
-
-| engine | selector | status |
-|---|---|---|
-| Legacy realtime tutor (Qwen Realtime owns teaching) | `TEACHING_ENGINE=qwen_realtime` (default) | working, retained |
-| Segment teaching engine (Qwen 3.7 Flash + Grok TTS + self-hosted Whisper + Session Orchestrator) | `TEACHING_ENGINE=segment` | implemented and tested; enable per environment |
-
-Both engines share the same authenticated lesson WebSocket, the same board
-event log and the same Flutter renderer. There is no second transport and no
-second board implementation.
-
-## 1. Components and responsibility boundaries
-
-| component | owns | never does |
-|---|---|---|
-| Flutter app | rendering (text, LaTeX, SVG, drawing plans), audio device I/O, microphone capture, local board document, animations, acknowledgements | server state, prompt logic, direct AI access, id/sequence allocation |
-| FastAPI backend | auth/ownership, lesson lifecycle, provider custody, contract validation, persistence, orchestration, billing | UI layout, executing model-authored code |
-| Qwen 3.7 Flash (teaching) | roadmap, LessonSegments, explanations, student answers, DRAW/WRITE intent | geometry, ids, persistence, direct board mutation |
-| Qwen 3.7 Flash (drawing) | one SVG illustration per DRAW request | teaching, speech, board placement |
-| Session Orchestrator | lesson cursor, segment queue, speech/board task coordination, interruption stack, completion policy | rendering, provider transport details |
-| Grok TTS (`SpeechProvider`) | tutor audio chunks | teaching decisions |
-| Whisper.cpp (local transcription) | student speech → text | lesson progression |
-| BoardService | append-only board event log, sequence allocation, snapshots, document reduction | teaching decisions |
-| LangGraph (legacy path) | pedagogical checkpoint state in the legacy engine | speaking, drawing, board geometry |
-
-Principle: **the teaching model is never the source of truth.** All model output
-that changes state passes through a validated, persisted boundary.
-
-## 2. Segment teaching flow
+Clasrum is a native Flutter classroom with a speech-to-speech AI tutor that
+teaches on an infinite horizontal blackboard.
 
 ```
-Flutter                FastAPI                          Qwen 3.7 Flash
-  │ WS connect          │                                    │
-  ├────────────────────►│ auth + ownership + billing gate     │
-  │◄─ session.ready ────┤ (board snapshot, cursor, audio cfg) │
-  │                     │                                    │
-  │                     │ Session Orchestrator               │
-  │                     ├── roadmap request ────────────────►│
-  │                     │◄──────────────── roadmap JSON ─────┤
-  │◄ lesson.plan.ready ─┤                                    │
-  │                     ├── segment request ────────────────►│
-  │                     │◄──── LessonSegment (speech+WRITE/DRAW)
-  │◄ segment.ready ─────┤                                    │
-  │                     │                                    │
-  │                     ├── Grok TTS (speech task) ──► audio.delta
-  │                     ├── WRITE → BoardService ────► board.event
-  │                     ├── DRAW → drawing request ─────────►│ (independent)
-  │                     │◄──────────────── SVG ──────────────┤
-  │                     │   validate → board.event (svg_illustration)
-  │◄ board.svg.ready ───┤                                    │
-  │◄ board.event ───────┤                                    │
-  │ ack ───────────────►│                                    │
-  │                     │ completion policy satisfied        │
-  │                     └── next segment (speculative queue)  │
-  │                     │                                    │
-  │ student speaks      │                                    │
-  │ audio ─────────────►│ local Whisper → interrupt state machine│
-  │◄ tutor.interrupted ─┤ (speech cancelled immediately)      │
-  │                     ├── answer segment ─────────────────►│
-  │◄ tutor.answer.started                                    │
-  │◄ tutor.resumed ─────┤ resume from saved lesson cursor     │
+┌──────────────────────── Flutter (Android / iOS / Web) ─────────────────┐
+│ Home · Notes · Profile                Live classroom                    │
+│   │ REST /api/v1                      │ WS /api/v1/ws/lessons/{id}      │
+│   │                                  ├── board events → world painters  │
+│   │                                  ├── audio deltas → PCM playback     │
+│   │                                  └── transcripts / teacher state     │
+│   │          BoardDocument · BoardTransform · BoardViewportController    │
+└───┼──────────────────────────────────┼──────────────────────────────────┘
+    ▼                                  ▼
+┌──────────────────────── FastAPI backend ───────────────────────────────┐
+│ auth/ownership · leases · billing · transcripts · snapshots             │
+│   │                                                                    │
+│   ├── Grok Live Voice gateway ──► wss://api.x.ai/v1/realtime            │
+│   │      (speech-to-speech, server VAD, WRITE/DRAW tools)                │
+│   │                                                                    │
+│   ├── Board tool executor ──► world layout engine ──► board event log    │
+│   │                                                                    │
+│   └── DRAW ──► Qwen 3.7 Flash ──► SVG sanitizer ──► svg_illustration     │
+└────────────────────────────────────────────────────────────────────────┘
+                    PostgreSQL (lessons, board events, snapshots, notes)
 ```
 
-Key properties:
+There is exactly **one** teaching architecture. The previous Qwen Realtime
+engine and the segment-based teaching engine were removed; no `TEACHING_ENGINE`
+switch remains.
 
-* Speech and drawing are independent asyncio tasks. Neither awaits the other.
-* A DRAW result is delivered the moment it validates, even if its speech
-  anchor has passed or the lesson has advanced (`speech_only`).
-* The orchestrator, not the model, assigns segment/operation ids, sequence
-  numbers, board placement and workspace/world identity.
-* Interruption cancels speech and speculative work, never completed board
-  objects.
+## 1. Component responsibilities
 
-## 3. Legacy realtime flow (retained)
+### Flutter (`app/`)
 
-When `TEACHING_ENGINE=qwen_realtime`, `LessonRealtimeHub` keeps the previous
-behaviour: Qwen Realtime handles conversation, tool calls and native audio, with
-LangGraph checkpointing the pedagogical state. The legacy hub is documented by
-`docs/CONTRACTS.md` §6. It remains available so production is never sacrificed
-for architectural cleanliness.
+* Owns the whole mobile experience, the native blackboard rendering engine,
+  microphone capture, PCM playback, board gestures and the horizontal camera.
+* Renders text, LaTeX, tables and SVG natively (`CustomPainter`,
+  `flutter_math_fork`, `flutter_svg`). There is no WebView, no Excalidraw and no
+  separately hosted whiteboard.
+* Speaks only the application protocol in `docs/CONTRACTS.md` §7; Grok event
+  names never cross into the client.
 
-## 4. Board model
+### FastAPI (`backend/`)
 
-`BoardDocument` is the durable state: `elements {id → element}` plus
-`revision`/`last_sequence`. Every mutation is an append-only
-`lesson_board_events` row with a stable `event_id` and per-session `sequence`
-allocated inside a transaction. Snapshots (structured JSON, never images) are
-written every 40 events (configurable) or on pause/end, keeping the last 5.
+* Authentication/authorization, lesson ownership and leases.
+* Grok realtime WebSocket gateway and tool execution.
+* Qwen request orchestration for DRAW.
+* Board validation, world-coordinate layout authority and persistence.
+* WebSocket event distribution, snapshots, replay and backfill.
+* Billing and provider usage accounting.
+* MinGPT conversation voice through the same Grok adapter.
 
-Reconstruction: latest snapshot (`document`, `last_sequence`) + events with
-`sequence > last_sequence`. Flutter's reducer is pure and idempotent, so replay,
-reconnect and duplicate delivery converge to the same document.
+### Grok Live Voice
 
-Positions are normalized `[0,1]`; `BoardTransform` is the only place normalized
-coordinates become pixels.
+The conversational agent: real-time speech-to-speech, natural turn taking,
+interruption handling, and the decision to call `write_to_board` or
+`draw_on_board`. Configured with `GROK_LIVE_MODEL` (default
+`grok-voice-latest`) and `GROK_LIVE_VOICE`.
 
-### Board objects
+### Qwen 3.7 Flash
 
-On top of the event log, the segment engine uses a unified object contract
-(`app/board/objects.py`, CONTRACTS §13):
+An independent text-model provider used for educational SVG illustration
+authoring when DRAW is requested, plus the existing structured-notes features.
+It receives a natural-language drawing description and returns SVG. It never
+controls board coordinates or conversation state.
 
-| type | owner | content | rendered by |
-|---|---|---|---|
-| `text` | ai/system | bounded text + style | native chalk text |
-| `equation` | ai/system | LaTeX | `flutter_math_fork` |
-| `svg_illustration` | ai/system | validated SVG + hash + viewBox | `flutter_svg`/`vector_graphics` |
-| `annotation` | student only | normalized freehand points | board painter |
+## 2. The continuous board world
 
-The content unions are closed (`extra="forbid"`), so no executable rendering
-instructions can enter the document. Student annotations are isolated by
-ownership: AI management operations refuse to erase them.
+### 2.1 Coordinate model
 
-## 5. Teaching memory and continuity
+* `x ≥ 0`, unbounded to the right, in **board-height units**.
+* `y ∈ [0, 1]`, the fixed vertical content area.
+* One world unit = one viewport height, so x and y share one scale and the
+  board never stretches with the device aspect ratio.
+* `cameraY` is the constant 0. `cameraX` is the only camera axis. The visible
+  world width is `viewportWidth / viewportHeight`.
+* One authoritative transform (`BoardTransform`) maps world → pixels for every
+  renderer, hit test, SVG placement, text measurement and annotation.
+* The painter clips to the board bounds; the spatial index culls everything
+  outside the camera slice, so lesson length never costs full-board repaints.
 
-* The **lesson cursor** (`LessonCursor`: roadmap section, segment sequence,
-  phase, pending question) is the resume position. It is persisted in
-  `lesson_teaching_sessions` with the orchestrator snapshot and open
-  `lesson_interruption_frames`.
-- **Long-term memory** remains the existing student mastery/observation store
-  (legacy graph path) and is summarized into a bounded prompt context.
-- **Session archive** (transcripts, board events, notes) is independent of the
-  engine so it survives state pruning and engine switches.
+### 2.2 Layout engine (`backend/app/board/layout.py`)
 
-## 6. Reliability model
+The backend is the placement authority. A layout pass reads the world-projected
+document and:
 
-| failure | behaviour |
-|---|---|
-| WS drop | client reconnects with backoff; `session.ready` carries the board snapshot; `board.backfill` replays the gap; teaching session row keeps the cursor |
-| backend restart | lesson rows, board events/snapshots, teaching session snapshot and interruption frames survive; the orchestrator restores and emits `session.recovering`/`session.restored` |
-| duplicate board event | unique `event_id`/`(lesson, sequence)`; client reducer ignores `sequence <= applied` |
-| out-of-order event | client buffers gaps and requests backfill; server emits strictly increasing sequence |
-| invalid model output | contract validation rejects it; one bounded repair; nothing executes or renders |
-| invalid/unsafe SVG | sanitizer rejects; one controlled correction; then `board.operation.failed` and teaching continues |
-| drawing timeout / outage | DRAW fails independently; speech and WRITE continue; recoverable error event |
-| TTS outage | `speech.cancelled` with provider error; board teaching continues (honest degradation) |
-| transcription failure | interruption still stops the tutor; the question falls back to an explicit "no transcript" prompt |
-| duplicate teaching event | backend-owned event ids + per-lesson sequence; client acknowledges idempotently |
-| two clients same lesson | segment engine lease: newest socket takes over; old gets `session.interrupted` + close 4001 |
-| billing exhausted | `billing.exhausted` + close 4021 (server-side gate, never client-trusted) |
+1. measures the element (text style metrics mirror Flutter's
+   `ChalkTextStyleSpec`; equations and tables have their own estimators),
+2. tries to place it below the preceding content in the current reading column,
+3. lets an illustration sit beside the explanation it belongs to when the
+   remaining horizontal space allows it (semantic `related_to` / side hint),
+4. scans downward for the first collision-free slot,
+5. when the column is full, opens a new region to the right of everything
+   written so far and continues at the top,
+6. reserves the rectangle atomically and persists a durable flow cursor in the
+   element payload (`layout_cursor`), so placement is deterministic across
+   reconnects without mutable document state.
 
-## 7. Ownership and deletion
+Concurrency:
 
-`lessons.student_id` is the ownership root. Every read/write path resolves the
-lesson and compares `lesson.student_id` to the JWT subject; client-supplied ids
-are never trusted. `DELETE /api/v1/me/data` cascades lessons → transcripts →
-board events/snapshots → notes/assessments and the new teaching tables
-(roadmaps, segments, operations, utterances, interruption frames, sessions,
-provider usage via `ON DELETE CASCADE`/`SET NULL`).
+* `board_layout_lock(lesson_id)` serialises placement+commit in one process.
+* A slow DRAW reserves its provisional region (`reserve_world_region`) before
+  releasing the lock for generation; a concurrent WRITE sees it as an obstacle.
+* `BoardService.append_event` re-validates at commit time against the
+  persisted document (the cross-process guard) and relocates a stale position
+  into free world space instead of persisting an overlap.
 
-## 8. Deliberate non-goals
+Nothing is ever erased to make room. The world simply extends to the right.
 
-* No second WebSocket transport for teaching events.
-* No WebView/HTML/canvas board, no screenshots or image-based board.
-* No model-authored executable code, widget trees or arbitrary SVG attributes.
-* No duplicate lesson-state copies: board events/snapshots are authoritative
-  for the board; the teaching session snapshot is authoritative for the
-  segment cursor.
-* No automatic structured notes without explicit student consent.
+### 2.3 Viewport (`BoardViewportController`)
+
+* `cameraX`, fixed `cameraY = 0`, no zoom.
+* Manual drag pans horizontally; drag right reveals earlier content, drag left
+  explores later content.
+* Auto-follow tracks the newest AI content and animates (never jumps) when a
+  new writing region appears.
+* Manual exploration suspends following; the AI keeps writing in the
+  background. "Back to live" explicitly returns to the newest content.
+* Navigation clamps to `[0, maxCameraX]`; the last camera position can be saved
+  and restored.
+
+### 2.4 Legacy migration
+
+Old documents are projected at read time with `LEGACY_ASPECT = 16/9`; page
+origins come from persisted workspace origins or deterministic content packing.
+The same formula exists in `backend/app/board/world.py` and
+`app/lib/blackboard/model/board_world.dart`, so backend and client agree.
+Historical events, snapshots and Alembic migrations are never deleted.
+
+## 3. Voice session lifecycle
+
+```
+Flutter                FastAPI                         Grok
+  │ connect + token      │                               │
+  ├─────────────────────►│ auth + ownership + lease       │
+  │                      ├──────────────────────────────►│ connect (server-side key)
+  │                      │◄──────────────────────────────┤ session.created
+  │                      ├──────────────────────────────►│ session.update
+  │                      │◄──────────────────────────────┤ session.updated
+  │◄── session.ready ────┤                               │
+  │◄── mic.unlock ───────┤                               │
+  ├── PCM16 frames ─────►├── input_audio_buffer.append ──►│
+  │                      │◄── speech_started / stopped ───┤ server VAD
+  │                      │◄── audio + transcript deltas ──┤
+  │◄── audio.delta ──────┤                               │
+  │◄── transcript.entry ─┤                               │
+  │                      │◄── function_call arguments ────┤
+  │                      ├── execute WRITE/DRAW            │
+  │                      ├── board event → Flutter         │
+  │                      ├── function_call_output ───────►│
+  │                      ├── response.create (continue) ──►│
+  │◄── board.event ──────┤                               │
+```
+
+* The microphone is hands-free: one unlock at session start, server VAD
+  segments turns, and barge-in cancels the active response.
+* Tool execution is asynchronous relative to the event stream, but a
+  continuation is requested only after every call of that response settles.
+* Results are cached per `call_id`, so replayed function calls never execute
+  twice.
+* Interruptions cancel uncommitted generation; committed board content is
+  never rolled back.
+* On provider disconnect the adapter reconnects with bounded attempts and the
+  provider conversation id when resumption is enabled. The board is restored
+  from snapshot + event log, so no board operation is lost.
+* Billing runs as a prepaid-minute ticker on the lesson socket; when the
+  subscription pool is exhausted the lesson ends server-side and the socket
+  closes with code `4021`.
+
+## 4. Board event pipeline
+
+`Grok tool call → BoardTools validation → world layout → BoardService.append_event
+→ DB transaction (sequence allocation, idempotency, commit-time guard) →
+publish to live sockets → Flutter BoardDocument reducer → native painter`.
+
+Properties:
+
+* append-only, gap-free per-lesson sequences,
+* stable event/element ids and idempotent `event_id` replay,
+* snapshot + replay + backfill for reconnect,
+* soft deletion so replay is stable,
+* the AI never touches widgets and the client never allocates ids.
+
+## 5. Tools exposed to Grok
+
+Exactly two (see `docs/CONTRACTS.md` §5):
+
+* `write_to_board` — structured teaching content (headings, paragraphs,
+  definitions, bullet/numbered lists, tables, LaTeX equations, style, colour,
+  alignment, groups).
+* `draw_on_board` — a natural-language illustration brief executed by Qwen
+  Flash, sanitized, placed and persisted as one `svg_illustration` object.
+
+No shell, SQL, filesystem, HTTP, graph primitive or SVG-authoring tool is
+exposed.
+
+## 6. Security and reliability
+
+* API credentials are backend-only; Flutter receives lesson-scoped JWTs.
+* Every lesson/board/transcript/note write verifies ownership.
+* Tool arguments are validated by closed pydantic schemas before any mutation.
+* SVG is sanitized by an allow-list: no scripts, `foreignObject`, `image`,
+  `use`, external `url()`, DTD/entities, event handlers, unbounded dimensions or
+  excessive complexity.
+* Request timeouts and bounded retries wrap Grok, Qwen and the drawing cache.
+* Idempotency: board `event_id`, tool `call_id` cache, sequence uniqueness.
+* Session leases: a newer socket supersedes an older one (close `4001`).
+* WebSocket disconnects are handled; mic interruptions cancel playback;
+  active Grok responses are cancelled on barge-in; committed content survives.
+* Provider usage and failures are logged/recorded.
+
+## 7. What was removed and what was kept
+
+Removed:
+
+* Qwen Realtime teaching engine (`app/realtime/`, adapter, VAD/response gating,
+  rollover, page-transition protocol),
+* segment teaching engine (`app/teaching/` planner, segments, orchestrator,
+  speech/TTS, Whisper transcription, session board/writer),
+* Grok TTS and Whisper.cpp ASR flows,
+* page-based board navigation, two-lane layout and vertical board scrolling,
+* `TEACHING_ENGINE` switching and its debug REST endpoints.
+
+Kept:
+
+* authentication, ownership, Supabase compatibility, notes, flashcards, quiz,
+  videos, courses, uploads, profile, subscription/billing and the LangGraph
+  lesson state/memory,
+* board event log, reducer, snapshots, replay and historical event rendering,
+* SVG sanitizer and the Qwen Flash SVG drawing service,
+* Flutter native renderers (chalk text, LaTeX, tables, SVG, drawing plans),
+  audio capture/playback and caching infrastructure.
+
+## 8. Database ownership
+
+| data | owner | notes |
+|---|---|---|
+| users, profiles, mastery, observations | auth/graph | unchanged |
+| lessons, plans, checkpoints | lessons/graph | checkpoint is a resume index |
+| board events and snapshots | board service | source of board truth |
+| transcripts | lesson transcript service | append-only |
+| notes | notes service | structured notes + voice captures |
+| subscriptions/usage | billing | prepaid-minute gate |
+| provider usage | voice bridge | per-lesson counters |
+
+## 9. Non-goals
+
+* No vertical board scrolling, page boundaries or page navigation.
+- No Excalidraw, embedded WebView whiteboard or externally hosted board.
+* No second teaching engine or provider switch.
+* No model-authored Flutter widgets, executable rendering instructions or
+  low-level drawing commands from Grok.

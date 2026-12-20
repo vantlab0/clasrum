@@ -104,6 +104,52 @@ CLOSE_LESSON_ENDED = 4004
 CLOSE_PROVIDER_UNAVAILABLE = 4010
 CLOSE_BILLING_EXHAUSTED = 4021
 
+#: Application-level WebSocket vocabulary (provider-neutral). Flutter never
+#: sees Grok event names; these are the only frames it receives.
+SERVER_MESSAGE_TYPES = frozenset(
+    {
+        "connected",
+        MSG_SESSION_READY,
+        MSG_BOARD_EVENT,
+        MSG_BOARD_EVENTS,
+        MSG_BOARD_SNAPSHOT,
+        "drawing.lifecycle",
+        MSG_AUDIO_DELTA,
+        MSG_AUDIO_DONE,
+        MSG_AUDIO_TRUNCATED,
+        MSG_USER_SPEECH_STARTED,
+        MSG_MIC_UNLOCK,
+        MSG_MIC_LOCK,
+        MSG_TEACHER_STATE,
+        MSG_TRANSCRIPT_ENTRY,
+        MSG_LESSON_STATE,
+        MSG_SESSION_INTERRUPTED,
+        MSG_SESSION_ENDED,
+        MSG_BILLING_TICK,
+        MSG_BILLING_EXHAUSTED,
+        "session.recovering",
+        "session.restored",
+        "viewport.focus",
+        MSG_ERROR,
+        MSG_PONG,
+    }
+)
+CLIENT_MESSAGE_TYPES = frozenset(
+    {
+        "binary_pcm16",
+        CLIENT_AUDIO_START,
+        CLIENT_AUDIO_STOP,
+        CLIENT_SESSION_INTERRUPT,
+        CLIENT_SESSION_END,
+        CLIENT_BOARD_REQUEST_SNAPSHOT,
+        CLIENT_BOARD_BACKFILL,
+        CLIENT_BOARD_CLEAR,
+        CLIENT_BOARD_LAYOUT_CONTEXT,
+        CLIENT_PING,
+        "mic.diag",
+    }
+)
+
 MAX_TOOL_RESULT_CHARS = 4000
 
 
@@ -852,6 +898,23 @@ class LessonVoiceSession:
             call.response_id = str(event.get("response_id") or self.active_response_id or "")
         self.response_calls.setdefault(call.response_id, set()).add(call_id)
         if call.task is not None:
+            # A replayed event must never execute the tool twice, but the
+            # cached result can be re-sent if the first delivery may have been
+            # lost. No second continuation is requested.
+            if (
+                call.task.done()
+                and call.call_id in self.tool_results
+                and self.grok is not None
+                and self.grok.is_connected
+            ):
+                try:
+                    await self.grok.send_tool_output(
+                        call.call_id,
+                        self.tool_results[call.call_id],
+                        request_continuation=False,
+                    )
+                except Exception:  # pragma: no cover
+                    logger.debug("cached tool output resend failed", exc_info=True)
             return
         call.task = asyncio.create_task(self._run_tool(call), name=f"tool-{call_id}")
         self.tool_tasks.add(call.task)
@@ -918,6 +981,24 @@ class LessonVoiceSession:
         response_id = str(
             (response or {}).get("id") if isinstance(response, Mapping) else ""
         ) or str(event.get("response_id") or self.active_response_id or "")
+        # Authoritative output manifest fallback: if the provider only reports
+        # function calls at response.done, execute them now (idempotent).
+        if isinstance(response, Mapping):
+            for item in response.get("output") or []:
+                if not isinstance(item, Mapping) or item.get("type") != "function_call":
+                    continue
+                call_id = str(item.get("call_id") or item.get("id") or "")
+                if not call_id:
+                    continue
+                await self._submit_call(
+                    {
+                        "call_id": call_id,
+                        "item_id": item.get("id"),
+                        "name": item.get("name"),
+                        "arguments": item.get("arguments"),
+                        "response_id": response_id,
+                    }
+                )
         await self._count_usage(event, response_id)
         await _send_json(
             self.websocket,
@@ -1222,8 +1303,17 @@ class LessonVoiceHub:
 
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
-        if session is not None:
-            await session.send_board_event(event)
+        if session is None:
+            return
+        if event.get("transient"):
+            # Progressive-drawing lifecycle signals are not board mutations;
+            # keep them on the dedicated client channel.
+            await _send_json(
+                session.websocket,
+                {"type": "drawing.lifecycle", "event": event},
+            )
+            return
+        await session.send_board_event(event)
 
     async def publish_board_snapshot(self, lesson_id: str, envelope: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
@@ -1252,6 +1342,8 @@ __all__ = [
     "CLOSE_LESSON_ENDED",
     "CLOSE_PROVIDER_UNAVAILABLE",
     "CLOSE_SUPERSEDED",
+    "CLIENT_MESSAGE_TYPES",
     "LessonVoiceHub",
     "LessonVoiceSession",
+    "SERVER_MESSAGE_TYPES",
 ]

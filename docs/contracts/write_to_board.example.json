@@ -1,0 +1,33 @@
+{
+  "blocks": [
+    {
+      "kind": "heading",
+      "text": "Newton's Second Law",
+      "level": 1,
+      "color": "blue",
+      "underline": true
+    },
+    {
+      "kind": "paragraph",
+      "text": "The net force on an object equals its mass times acceleration: \\(F = ma\\).",
+      "bold": false,
+      "highlight": false
+    },
+    { "kind": "equation", "latex": "F = m a" },
+    {
+      "kind": "bullet_list",
+      "items": ["Force is a vector", "Mass resists acceleration"]
+    },
+    {
+      "kind": "table",
+      "caption": "Units",
+      "columns": [{ "label": "Quantity" }, { "label": "Unit" }],
+      "rows": [
+        [{ "text": "Force", "header": true }, { "text": "N" }],
+        [{ "text": "Mass" }, { "text": "kg" }]
+      ]
+    }
+  ],
+  "group_id": "newton-2",
+  "section_break": true
+}

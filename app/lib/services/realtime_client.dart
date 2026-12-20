@@ -72,7 +72,7 @@ class RealtimeMessage {
       : null;
   String? get audioData => payload['data'] as String?;
 
-  /// Owning Qwen response id for audio frames (scopes sequence tracking).
+  /// Owning tutor response id for audio frames (scopes sequence tracking).
   String? get responseId =>
       (payload['response_id'] ?? payload['responseId'])?.toString();
   int? get audioSampleRate => payload['sample_rate'] is int
