@@ -46,8 +46,21 @@ def test_ci_runs_all_suites() -> None:
     flutter_ci = _read(".github/workflows/flutter.yml")
     assert "flutter test" in flutter_ci
     assert "flutter analyze" in flutter_ci
-    assert "flutter build apk --release" in flutter_ci
     assert "flutter build web --release" in flutter_ci
+    # APK releases live only in the signed Android Release workflow.
+    assert "flutter build apk" not in flutter_ci
+
+    android_release = _read(".github/workflows/android-release.yml")
+    assert "flutter build apk --release" in android_release
+    assert "actions/upload-artifact" in android_release
+    assert "ANDROID_KEYSTORE_BASE64" in android_release
+    assert "runs-on: ubuntu-latest" in android_release
+
+    android_repair = _read(".github/workflows/android-repair.yml")
+    assert "workflow_run" in android_repair
+    assert "opencode run --standalone" in android_repair
+    assert "actions: read" in android_repair
+    assert "issues: write" in android_repair
 
     backend_ci = _read(".github/workflows/backend.yml")
     assert "pytest -q" in backend_ci

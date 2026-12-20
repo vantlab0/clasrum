@@ -168,17 +168,12 @@ Upload `build/web/*` to the web root (`/var/www/pwony-classroom/`) and reload
 nginx. `scripts/build_web.sh` wraps this; `scripts/deploy.py` automates the
 whole VPS flow (SSH, upload, Alembic, web build, systemd).
 
-### Flutter APK
+### Android APK
 
-```bash
-cd app
-flutter build apk --release \
-  --dart-define=API_BASE_URL=https://your-domain \
-  --dart-define=SUPABASE_URL=... \
-  --dart-define=SUPABASE_ANON_KEY=...
-```
-
-Artifact: `build/app/outputs/flutter-apk/app-release.apk`.
+Android APKs are built **only by GitHub Actions** (`.github/workflows/android-release.yml`)
+on GitHub-hosted runners. Do not build release APKs on the VPS or a local
+development server. Download the signed artifact from the workflow run; see
+`docs/CI_ANDROID.md` for signing secrets, artifact names and monitoring.
 
 ## 6. Database migrations
 
@@ -198,6 +193,9 @@ at read time.
 
 `.github/workflows/backend.yml` runs ruff (E9), compileall, `alembic upgrade
 head`, and pytest. `.github/workflows/flutter.yml` runs `flutter analyze lib`,
-`flutter test`, and builds the release APK + web bundle with the configured
-`API_BASE_URL` / Supabase dart-defines. `secret-scanning.yml` runs gitleaks on
+`flutter test` and builds the web bundle. Android APK releases are owned by
+`.github/workflows/android-release.yml` (signed, GitHub-hosted runners only);
+`.github/workflows/android-repair.yml` diagnoses and repairs failed Android
+builds with a real coding agent. See `docs/CI_ANDROID.md` for secrets,
+artifacts, monitoring and repair setup. `secret-scanning.yml` runs gitleaks on
 every push/PR.
