@@ -369,13 +369,15 @@ class BoardAnimationScheduler {
       case BoardEventType.writeDefinition:
         return const Duration(milliseconds: 1300);
       case BoardEventType.writeBulletList:
-        return const Duration(milliseconds: 1400);
+        return const Duration(milliseconds: 1100);
       case BoardEventType.writeTable:
         return const Duration(milliseconds: 900);
       case BoardEventType.updateText:
         return const Duration(milliseconds: 430);
       case BoardEventType.writeEquation:
-        return const Duration(milliseconds: 1400);
+        // Equations are read, not traced: keep the chalk beat but do not hold
+        // the queue (and a following SVG) for over a second.
+        return const Duration(milliseconds: 1000);
       case BoardEventType.updateEquation:
         return const Duration(milliseconds: 520);
       case BoardEventType.highlightEquation:

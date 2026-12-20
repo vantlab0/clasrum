@@ -7,6 +7,7 @@ import '../model/board_document.dart';
 import '../model/board_event.dart';
 import '../model/board_geometry.dart';
 import '../render/board_render_cache.dart';
+import '../render/svg_picture_cache.dart';
 import 'animation_scheduler.dart';
 import 'event_queue.dart';
 
@@ -231,11 +232,27 @@ class BlackboardController extends ChangeNotifier {
     loadSnapshot(replay);
   }
 
+  /// Starts asynchronous work that the element will need when its turn comes.
+  ///
+  /// SVG illustrations are decoded off the main render path today only when
+  /// they first paint; decoding at enqueue time overlaps the decode with the
+  /// reveal queue, so the illustration shows the moment it is reached.
+  void _prewarm(BoardEvent event) {
+    if (event.kind != BoardEventType.svgIllustration) return;
+    final svg = event.payload['svg'];
+    if (svg is String && svg.isNotEmpty) {
+      SvgPictureCache.instance.request(svg);
+    }
+  }
+
   /// Enqueues a live event: ordered, deduplicated, gap-buffered.
   void enqueue(BoardEvent event) {
     if (_disposed || !_acceptsEvent(event)) return;
     final accepted = _queue.enqueue(event);
-    if (accepted) _pump();
+    if (accepted) {
+      _prewarm(event);
+      _pump();
+    }
   }
 
   /// Enqueues a batch (`board.events` replay frame).
@@ -244,6 +261,7 @@ class BlackboardController extends ChangeNotifier {
     for (final event in events) {
       if (!_acceptsEvent(event)) continue;
       _queue.enqueue(event);
+      _prewarm(event);
     }
     _pump();
   }
@@ -286,6 +304,7 @@ class BlackboardController extends ChangeNotifier {
       if (!_acceptsEvent(event)) continue;
       _instantEventIds.add(event.eventId);
       _queue.enqueue(event);
+      _prewarm(event);
     }
     _pump();
   }
@@ -403,9 +422,24 @@ class BlackboardController extends ChangeNotifier {
           continue;
         }
 
-        final duration = element.requestedDurationMs == null
+        var duration = element.requestedDurationMs == null
             ? null
             : Duration(milliseconds: element.requestedDurationMs!);
+        // Never let chalk animation fall behind the tutor: when events are
+        // already waiting, cap the current reveal so the board catches up
+        // (the SVG illustration in particular appears as soon as its
+        // preceding beat finishes instead of queueing seconds behind).
+        final backlog = _queue.pendingCount;
+        if (backlog > 0 && kind != BoardEventType.svgIllustration) {
+          final cap = backlog >= 4
+              ? const Duration(milliseconds: 220)
+              : backlog >= 2
+                  ? const Duration(milliseconds: 320)
+                  : const Duration(milliseconds: 450);
+          final effective = duration ??
+              BoardAnimationScheduler.defaultDurationFor(kind);
+          if (effective > cap) duration = cap;
+        }
         if (kind == BoardEventType.moveElement) {
           final from = beforeElement?.position;
           final to = element.position;
