@@ -106,7 +106,7 @@ class Settings(BaseSettings):
     grok_live_api_key: str = ""
     grok_live_base_url: str = "wss://api.x.ai/v1/realtime"
     grok_live_model: str = "grok-voice-latest"
-    grok_live_voice: str = "eve"
+    grok_live_voice: str = "Zagan"
     #: "high" gives the best teaching quality; "none" minimises latency.
     grok_live_reasoning_effort: str = "high"
     grok_live_connect_timeout_seconds: float = 25.0

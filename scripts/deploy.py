@@ -179,7 +179,7 @@ def main() -> int:
         grok_live_model = os.environ.get(
             "CLASRUM_GROK_LIVE_MODEL", "grok-voice-latest"
         ).strip()
-        grok_live_voice = os.environ.get("CLASRUM_GROK_LIVE_VOICE", "eve").strip()
+        grok_live_voice = os.environ.get("CLASRUM_GROK_LIVE_VOICE", "Zagan").strip()
         supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
         env_content = f"""# Managed by scripts/deploy.py — production settings
 APP_NAME=míngbai

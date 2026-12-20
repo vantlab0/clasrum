@@ -42,7 +42,7 @@ both, with real environment variables taking precedence.
 | `GROK_LIVE_API_KEY` | — | **required for live lessons**; server-side only |
 | `GROK_LIVE_BASE_URL` | `wss://api.x.ai/v1/realtime` | provider endpoint |
 | `GROK_LIVE_MODEL` | `grok-voice-latest` | pin a versioned model in production if desired |
-| `GROK_LIVE_VOICE` | `eve` | provider voice id |
+| `GROK_LIVE_VOICE` | `Zagan` | provider voice id |
 | `GROK_LIVE_REASONING_EFFORT` | `high` | `high` or `none` |
 | `GROK_LIVE_CONNECT_TIMEOUT_SECONDS` | `25` | socket open timeout |
 | `GROK_LIVE_HANDSHAKE_TIMEOUT_SECONDS` | `20` | `session.updated` timeout |

@@ -280,6 +280,11 @@ def test_teacher_instructions_include_learning_description():
     assert "Emphasise visual intuition before derivatives." in instructions
     assert "write_to_board" in instructions
     assert "draw_on_board" in instructions
+    # Delivery personality: slow, expressive and playful without changing the
+    # teaching architecture.
+    assert "Take it slow" in instructions
+    assert "playful" in instructions.lower()
+    assert "joke" in instructions.lower()
 
 
 async def test_flashcard_generation_accepts_description(

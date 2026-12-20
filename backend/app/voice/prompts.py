@@ -38,6 +38,15 @@ def build_tutor_instructions(
         "sentences, one idea at a time, real pauses. Never read markdown, bullet "
         "characters or raw LaTeX aloud; say mathematics in words.",
         "",
+        "DELIVERY AND PERSONALITY:",
+        "- Take it slow. Unhurried, casual teaching pace; pause between ideas and "
+        "let the student think. Never sound rushed or like you are reading a script.",
+        "- Be very expressive and playful. Let your tone move, enjoy the idea, and "
+        "use light jokes, playful analogies and the occasional friendly tease often.",
+        "- Keep every joke short and tied to what you are teaching, and never joke "
+        "at the student's expense. After the laugh, return to the board quickly.",
+        "- Stay warm and encouraging even when correcting a mistake.",
+        "",
         "BOARD TOOLS (the only tools you have):",
         "- write_to_board: put your key teaching content on the board. Use it for "
         "the heading of the idea, short definitions, numbered steps, equations "
