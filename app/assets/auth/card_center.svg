@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B1220"/>
+      <stop offset="0.55" stop-color="#111A2B"/>
+      <stop offset="1" stop-color="#171326"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F4E9D0" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#F4E9D0" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="curve" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#37E6FF"/>
+      <stop offset="1" stop-color="#8CFFB8"/>
+    </linearGradient>
+    <linearGradient id="warm" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFB84D"/>
+      <stop offset="1" stop-color="#FF6B8A"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#FFB84D" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFB84D" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowCyan" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#37E6FF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#37E6FF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="600" height="800" fill="url(#bg)"/>
+  <circle cx="470" cy="170" r="240" fill="url(#glow)"/>
+  <circle cx="120" cy="560" r="220" fill="url(#glowCyan)"/>
+
+  <!-- notebook page -->
+  <rect x="56" y="86" width="488" height="610" rx="26" fill="url(#paper)" stroke="#FFFFFF" stroke-opacity="0.14"/>
+  <line x1="96" y1="86" x2="96" y2="696" stroke="#FF7A8A" stroke-opacity="0.35" stroke-width="2"/>
+
+  <!-- graph grid -->
+  <g stroke="#9FD9FF" stroke-opacity="0.10" stroke-width="1">
+    <line x1="120" y1="150" x2="510" y2="150"/><line x1="120" y1="200" x2="510" y2="200"/>
+    <line x1="120" y1="250" x2="510" y2="250"/><line x1="120" y1="300" x2="510" y2="300"/>
+    <line x1="120" y1="350" x2="510" y2="350"/><line x1="120" y1="400" x2="510" y2="400"/>
+    <line x1="120" y1="450" x2="510" y2="450"/><line x1="120" y1="500" x2="510" y2="500"/>
+    <line x1="160" y1="120" x2="160" y2="540"/><line x1="220" y1="120" x2="220" y2="540"/>
+    <line x1="280" y1="120" x2="280" y2="540"/><line x1="340" y1="120" x2="340" y2="540"/>
+    <line x1="400" y1="120" x2="400" y2="540"/><line x1="460" y1="120" x2="460" y2="540"/>
+  </g>
+  <line x1="120" y1="400" x2="510" y2="400" stroke="#DCEBFF" stroke-opacity="0.45" stroke-width="2"/>
+  <line x1="280" y1="120" x2="280" y2="540" stroke="#DCEBFF" stroke-opacity="0.45" stroke-width="2"/>
+  <polygon points="510,400 496,394 496,406" fill="#DCEBFF" fill-opacity="0.5"/>
+  <polygon points="280,120 274,134 286,134" fill="#DCEBFF" fill-opacity="0.5"/>
+
+  <!-- parabola -->
+  <path d="M150 210 Q280 560 470 250" fill="none" stroke="url(#curve)" stroke-width="5" stroke-linecap="round"/>
+  <!-- tangent -->
+  <path d="M196 300 L430 470" stroke="url(#warm)" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="2 10"/>
+  <!-- secant -->
+  <path d="M230 380 L400 350" stroke="#FFD9A0" stroke-opacity="0.55" stroke-width="2.5" stroke-linecap="round"/>
+  <!-- points -->
+  <circle cx="246" cy="382" r="8" fill="#37E6FF"/>
+  <circle cx="392" cy="352" r="8" fill="#FFB84D"/>
+  <circle cx="392" cy="352" r="16" fill="none" stroke="#FFB84D" stroke-opacity="0.35"/>
+
+  <!-- integral sign -->
+  <path d="M150 560 C120 590 180 600 150 640 C120 680 180 690 150 720" fill="none" stroke="#8CFFB8" stroke-width="6" stroke-linecap="round" opacity="0.8"/>
+  <!-- sigma -->
+  <path d="M420 560 L500 560 L450 610 L500 660 L420 660" fill="none" stroke="#FF8FB0" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.75"/>
+  <!-- equals + fraction -->
+  <g stroke="#DCEBFF" stroke-opacity="0.6" stroke-width="4" stroke-linecap="round">
+    <line x1="230" y1="590" x2="300" y2="590"/>
+    <line x1="230" y1="610" x2="300" y2="610"/>
+    <line x1="265" y1="630" x2="265" y2="660"/>
+    <line x1="240" y1="665" x2="290" y2="665"/>
+  </g>
+
+  <!-- desk lamp -->
+  <circle cx="470" cy="120" r="26" fill="#FFD9A0" fill-opacity="0.85"/>
+  <circle cx="470" cy="120" r="48" fill="#FFD9A0" fill-opacity="0.12"/>
+  <path d="M470 146 L470 186 L430 212" stroke="#FFD9A0" stroke-opacity="0.55" stroke-width="5" stroke-linecap="round" fill="none"/>
+
+  <!-- tablet -->
+  <rect x="360" y="628" width="184" height="94" rx="16" fill="#0A1626" stroke="#37E6FF" stroke-opacity="0.5" stroke-width="2"/>
+  <rect x="374" y="642" width="156" height="66" rx="8" fill="#37E6FF" fill-opacity="0.08"/>
+  <path d="M388 692 L420 660 L448 680 L476 652 L506 686" fill="none" stroke="#37E6FF" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="548" y1="676" x2="520" y2="704" stroke="#DCEBFF" stroke-opacity="0.6" stroke-width="5" stroke-linecap="round"/>
+</svg>

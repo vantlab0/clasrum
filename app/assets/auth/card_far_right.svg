@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A0A18"/>
+      <stop offset="0.55" stop-color="#121026"/>
+      <stop offset="1" stop-color="#0A1618"/>
+    </linearGradient>
+    <linearGradient id="edge" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#B388FF"/>
+      <stop offset="1" stop-color="#1DE9B6"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#B388FF" stop-opacity="0.30"/>
+      <stop offset="1" stop-color="#B388FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowTeal" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#1DE9B6" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#1DE9B6" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="420" height="800" fill="url(#bg)"/>
+  <circle cx="210" cy="300" r="260" fill="url(#glow)"/>
+  <circle cx="300" cy="620" r="200" fill="url(#glowTeal)"/>
+
+  <!-- neural network -->
+  <g stroke="url(#edge)" stroke-opacity="0.45" stroke-width="1.6">
+    <line x1="90" y1="200" x2="210" y2="150"/><line x1="90" y1="200" x2="210" y2="260"/>
+    <line x1="90" y1="200" x2="210" y2="370"/>
+    <line x1="90" y1="320" x2="210" y2="150"/><line x1="90" y1="320" x2="210" y2="260"/>
+    <line x1="90" y1="320" x2="210" y2="370"/>
+    <line x1="90" y1="440" x2="210" y2="150"/><line x1="90" y1="440" x2="210" y2="260"/>
+    <line x1="90" y1="440" x2="210" y2="370"/>
+    <line x1="210" y1="150" x2="330" y2="230"/><line x1="210" y1="260" x2="330" y2="230"/>
+    <line x1="210" y1="370" x2="330" y2="230"/>
+    <line x1="210" y1="150" x2="330" y2="350"/><line x1="210" y1="260" x2="330" y2="350"/>
+    <line x1="210" y1="370" x2="330" y2="350"/>
+  </g>
+  <g>
+    <circle cx="90" cy="200" r="15" fill="#B388FF"/><circle cx="90" cy="320" r="15" fill="#B388FF"/><circle cx="90" cy="440" r="15" fill="#B388FF"/>
+    <circle cx="210" cy="150" r="18" fill="#E0C3FF"/><circle cx="210" cy="260" r="18" fill="#E0C3FF"/><circle cx="210" cy="370" r="18" fill="#E0C3FF"/>
+    <circle cx="330" cy="230" r="20" fill="#1DE9B6"/><circle cx="330" cy="350" r="20" fill="#1DE9B6"/>
+    <circle cx="330" cy="230" r="34" fill="none" stroke="#1DE9B6" stroke-opacity="0.3"/>
+  </g>
+
+  <!-- laptop -->
+  <rect x="70" y="560" width="280" height="170" rx="16" fill="#05070C" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="2"/>
+  <rect x="86" y="576" width="248" height="138" rx="8" fill="#0A1820"/>
+  <path d="M104 690 L140 650 L170 670 L206 630 L244 664 L280 640 L316 682" fill="none" stroke="#1DE9B6" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <g fill="#1DE9B6">
+    <circle cx="140" cy="650" r="4"/><circle cx="206" cy="630" r="4"/><circle cx="280" cy="640" r="4"/>
+  </g>
+  <rect x="48" y="730" width="324" height="12" rx="6" fill="#FFFFFF" fill-opacity="0.12"/>
+
+  <!-- floating data points -->
+  <g fill="#B388FF" opacity="0.7">
+    <circle cx="50" cy="520" r="4"/><circle cx="370" cy="470" r="3"/>
+    <circle cx="340" cy="520" r="5"/><circle cx="60" cy="120" r="3"/>
+  </g>
+  <g stroke="#1DE9B6" stroke-opacity="0.4" stroke-width="2">
+    <line x1="30" y1="700" x2="70" y2="700"/>
+    <line x1="350" y1="120" x2="390" y2="120"/>
+  </g>
+</svg>

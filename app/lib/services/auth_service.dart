@@ -86,6 +86,24 @@ class AuthService extends ChangeNotifier {
     return response;
   }
 
+  /// Starts the Supabase OAuth flow for [provider].
+  ///
+  /// Returns true when the browser/auth view was launched. The session is
+  /// installed by Supabase when the provider redirects back to the app.
+  /// Requires the provider to be enabled in the Supabase project and the
+  /// redirect URL to be allow-listed there.
+  Future<bool> signInWithOAuth({
+    OAuthProvider provider = OAuthProvider.google,
+    String? redirectTo,
+  }) async {
+    final launched = await _auth.signInWithOAuth(
+      provider,
+      redirectTo: redirectTo,
+      authScreenLaunchMode: LaunchMode.externalApplication,
+    );
+    return launched;
+  }
+
   Future<void> signOut() async {
     try {
       if (SupabaseBootstrap.clientOrNull != null) {

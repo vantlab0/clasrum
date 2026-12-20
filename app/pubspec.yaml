@@ -45,6 +45,7 @@ flutter:
     - assets/brand/
     - assets/icons/
     - assets/avatar/
+    - assets/auth/
 
   fonts:
     - family: Chalkboard

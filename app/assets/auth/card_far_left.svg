@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 800">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#071410"/>
+      <stop offset="0.6" stop-color="#0B1A1A"/>
+      <stop offset="1" stop-color="#101425"/>
+    </linearGradient>
+    <linearGradient id="gear" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#8CFFB8"/>
+      <stop offset="1" stop-color="#37E6FF"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#8CFFB8" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#8CFFB8" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="420" height="800" fill="url(#bg)"/>
+  <circle cx="210" cy="300" r="260" fill="url(#glow)"/>
+  <g stroke="#FFFFFF" stroke-opacity="0.05">
+    <line x1="0" y1="120" x2="420" y2="120"/><line x1="0" y1="240" x2="420" y2="240"/>
+    <line x1="0" y1="360" x2="420" y2="360"/><line x1="0" y1="480" x2="420" y2="480"/>
+    <line x1="0" y1="600" x2="420" y2="600"/><line x1="0" y1="720" x2="420" y2="720"/>
+    <line x1="100" y1="0" x2="100" y2="800"/><line x1="210" y1="0" x2="210" y2="800"/><line x1="320" y1="0" x2="320" y2="800"/>
+  </g>
+
+  <!-- large gear -->
+  <g transform="translate(210 270)">
+    <circle r="120" fill="none" stroke="url(#gear)" stroke-width="10" stroke-opacity="0.85"/>
+    <circle r="58" fill="none" stroke="url(#gear)" stroke-width="8" stroke-opacity="0.7"/>
+    <g stroke="url(#gear)" stroke-width="8" stroke-linecap="round">
+      <line x1="0" y1="-120" x2="0" y2="-150"/><line x1="0" y1="120" x2="0" y2="150"/>
+      <line x1="-120" y1="0" x2="-150" y2="0"/><line x1="120" y1="0" x2="150" y2="0"/>
+      <line x1="-85" y1="-85" x2="-106" y2="-106"/><line x1="85" y1="85" x2="106" y2="106"/>
+      <line x1="-85" y1="85" x2="-106" y2="106"/><line x1="85" y1="-85" x2="106" y2="-106"/>
+    </g>
+    <circle r="14" fill="#8CFFB8" fill-opacity="0.7"/>
+  </g>
+
+  <!-- small gear -->
+  <g transform="translate(330 420)">
+    <circle r="62" fill="none" stroke="#FFB84D" stroke-width="7" stroke-opacity="0.8"/>
+    <circle r="28" fill="none" stroke="#FFB84D" stroke-width="5" stroke-opacity="0.6"/>
+    <g stroke="#FFB84D" stroke-width="6" stroke-linecap="round" stroke-opacity="0.8">
+      <line x1="0" y1="-62" x2="0" y2="-80"/><line x1="0" y1="62" x2="0" y2="80"/>
+      <line x1="-62" y1="0" x2="-80" y2="0"/><line x1="62" y1="0" x2="80" y2="0"/>
+    </g>
+  </g>
+
+  <!-- circuit traces -->
+  <g fill="none" stroke="#37E6FF" stroke-opacity="0.55" stroke-width="3">
+    <path d="M40 600 H120 V660 H200"/>
+    <path d="M380 540 V620 H300 V700 H210"/>
+    <path d="M40 700 H90 V740 H180"/>
+  </g>
+  <g fill="#37E6FF">
+    <circle cx="200" cy="660" r="6"/><circle cx="210" cy="700" r="6"/>
+    <circle cx="180" cy="740" r="6"/><circle cx="380" cy="540" r="6"/>
+  </g>
+
+  <!-- vector arrows -->
+  <g stroke="#FF8FB0" stroke-width="5" stroke-linecap="round">
+    <line x1="70" y1="180" x2="170" y2="180"/>
+    <line x1="70" y1="180" x2="70" y2="80"/>
+  </g>
+  <polygon points="170,180 154,172 154,188" fill="#FF8FB0"/>
+  <polygon points="70,80 62,96 78,96" fill="#FF8FB0"/>
+  <path d="M70 180 A70 70 0 0 0 120 130" fill="none" stroke="#FFD9A0" stroke-opacity="0.6" stroke-width="2"/>
+
+  <!-- integral -->
+  <path d="M120 460 C90 486 150 496 120 530 C90 564 150 574 120 610" fill="none" stroke="#8CFFB8" stroke-opacity="0.7" stroke-width="5" stroke-linecap="round"/>
+</svg>
