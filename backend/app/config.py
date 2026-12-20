@@ -87,43 +87,41 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     supabase_db_password: str = ""  # for admin/migration tooling; server-side only
 
-    # --- Qwen Realtime ----------------------------------------------------
+    # --- Qwen 3.7 Flash (text model; SVG illustration authoring) ----------
+    # Qwen Flash is the only text model in the new architecture. Its primary
+    # responsibility is DRAW: turning a natural-language illustration brief
+    # into one sanitized educational SVG. It never controls board coordinates.
+    qwen_flash_model: str = "qwen3.7-flash"
+    qwen_flash_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+    qwen_flash_api_key: str = ""  # falls back to qwen_api_key
+    # Shared DashScope key (legacy env name, still read as a fallback).
     qwen_api_key: str = ""
-    qwen_realtime_url: str = "wss://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"
-    qwen_model: str = "qwen3.8-omni-flash-realtime"
-    # Male tutor voice by default: "Andre" = magnetic, natural, steady male
-    # voice in Alibaba's official Qwen3.8-Omni voice list (Aiden/Arda are
-    # the other A-named male options; override via QWEN_VOICE env).
-    qwen_voice: str = "Andre"
-    qwen_input_sample_rate: int = 16000
-    qwen_output_sample_rate: int = 24000
-    # Semantic VAD EC is the default turn detection (Alibaba documents
-    # semantic_vad_ec for the Qwen3.8-Omni-Flash-Realtime series: it detects
-    # user speech more readily to interrupt the model than semantic_vad
-    # while still filtering meaningless sounds): Qwen detects natural
-    # student speech end and commits/responds itself, so a student can
-    # barge in at any moment hands-free. The hub still owns the microphone
-    # gate (mic.unlock / barge-in) and manual commit on release, so
-    # push-to-talk remains the reliable fallback; set this to "manual" to
-    # return to pure manual turn detection (turn_detection null). Keep this
-    # default in sync with .env.example and the deploy templates.
-    qwen_turn_detection: str = "semantic_vad_ec"
-    # Silence before semantic VAD ends a turn. Alibaba documents
-    # silence_duration_ms in [200, 6000] (default 800); 900ms preserves
-    # natural mid-sentence pauses while keeping turn-taking responsive.
-    # The adapter clamps the rendered value to the documented range.
-    qwen_vad_silence_ms: int = 900
-    # Speech-detection confidence for semantic_vad_ec, in [-1.0, 1.0]
-    # (provider default 0.5; higher = less noise-sensitive). History:
-    # 0.5 missed quiet student speech, -0.8 then -0.3 over-triggered on
-    # small room noise and kept interrupting the tutor. 0.2 requires a
-    # bit more evidence while close-up speech (mic AGC on) is still
-    # detected reliably. Raise toward 0.5 for noisier rooms.
-    qwen_vad_threshold: float = 0.2
-    # Backend-side timeout wrapping the full Qwen connect + session readiness.
-    qwen_connect_timeout_seconds: float = 25.0
-    # Qwen adapter handshake/session.updated readiness timeout.
-    qwen_handshake_timeout_seconds: float = 20.0
+    qwen_flash_timeout_seconds: float = 120.0
+    qwen_flash_max_retries: int = 2
+    qwen_flash_max_concurrency: int = 4
+
+    # --- Grok Live Voice (speech-to-speech realtime) -----------------------
+    # Backend-managed xAI realtime WebSocket. The API key never reaches
+    # Flutter; the app only talks to our own lesson WebSocket.
+    grok_live_api_key: str = ""
+    grok_live_base_url: str = "wss://api.x.ai/v1/realtime"
+    grok_live_model: str = "grok-voice-latest"
+    grok_live_voice: str = "eve"
+    #: "high" gives the best teaching quality; "none" minimises latency.
+    grok_live_reasoning_effort: str = "high"
+    grok_live_connect_timeout_seconds: float = 25.0
+    grok_live_handshake_timeout_seconds: float = 20.0
+    grok_live_input_sample_rate: int = 16000
+    grok_live_output_sample_rate: int = 24000
+    #: Server-side VAD silence before Grok ends a student turn.
+    grok_live_vad_silence_ms: int = 800
+    #: Server-side VAD activation threshold (provider default 0.5).
+    grok_live_vad_threshold: float = 0.5
+    #: Provider reconnects attempted within one lesson before giving up.
+    grok_live_max_reconnect_attempts: int = 3
+    #: Keep a Grok conversation resumable across short socket drops.
+    grok_live_resumption: bool = True
+
 
     # --- Structured notes generation -------------------------------------
     notes_model: str = "qwen3.7-flash"
@@ -132,56 +130,13 @@ class Settings(BaseSettings):
     notes_timeout_seconds: float = 120.0
     notes_max_transcript_chars: int = 60000
 
-    # --- Board Director (intent -> structured board plan) ------------------
-    board_director_model: str = "qwen3.7-flash"  # Flash-tier director for drawing plans
-    board_director_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-    board_director_api_key: str = ""  # falls back to effective_notes_api_key / qwen_api_key
-    board_director_timeout_seconds: float = 90.0
-
-    # --- Segment-based teaching engine ------------------------------------
-    # "qwen_realtime" keeps the existing realtime tutor; "segment" runs the
-    # Session Orchestrator (Qwen 3.7 Flash + Grok TTS + Whisper.cpp) on the same
-    # authenticated lesson WebSocket. Default stays legacy until the segment
-    # engine is enabled per environment.
-    teaching_engine: str = "qwen_realtime"
-    # Qwen 3.7 Flash is the primary teaching intelligence: roadmap + segment
-    # generation, student-question answering and SVG illustration authoring.
-    teaching_model: str = "qwen3.7-flash"
-    teaching_base_url: str = "https://ws-o3v6mh0i8y9tqdfx.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
-    teaching_api_key: str = ""  # falls back to notes/qwen key
-    teaching_timeout_seconds: float = 90.0
-    teaching_max_retries: int = 2
-    teaching_max_concurrency: int = 4
-    # DRAW runs as an independent request; its own concurrency limit keeps one
-    # slow illustration from starving teaching requests.
+    # --- DRAW (independent Qwen Flash request) ----------------------------
+    # Its own concurrency limit keeps one slow illustration from starving
+    # other model requests.
     drawing_max_concurrency: int = 2
     drawing_timeout_seconds: float = 120.0
     drawing_max_correction_attempts: int = 1
     drawing_cache_size: int = 64
-    # Speculative segment generation (current + up to N future segments).
-    teaching_speculative_segments: int = 0
-    teaching_context_recent_segments: int = 4
-
-    # --- Tutor speech (Grok TTS) ------------------------------------------
-    speech_provider: str = "grok"
-    grok_tts_api_key: str = ""
-    grok_tts_base_url: str = "https://api.x.ai/v1"
-    grok_tts_voice: str = "helios"
-    grok_tts_timeout_seconds: float = 60.0
-    grok_tts_sample_rate: int = 24000
-    #: Prefer the provider-side streaming TTS WebSocket; falls back to REST.
-    grok_tts_streaming: bool = True
-
-    # --- Student speech transcription (self-hosted Whisper.cpp) ----------
-    # Student audio is transcribed locally by a whisper.cpp process; it is
-    # never sent to an external ASR provider. Requires the whisper.cpp
-    # binary and a ggml model on the backend host (see docs/ENVIRONMENT.md).
-    whisper_binary: str = "whisper-cli"
-    whisper_model_path: str = "models/ggml-base.en.bin"
-    whisper_language: str = "en"
-    whisper_threads: int = 4
-    whisper_timeout_seconds: float = 120.0
-    whisper_max_concurrency: int = 1
 
     # --- YouTube Data API (video discovery) -------------------------------
     # Optional. Without a key the endpoint returns an honest empty result
@@ -198,28 +153,26 @@ class Settings(BaseSettings):
     # --- board / lesson behaviour -----------------------------------------
     board_snapshot_interval_events: int = 40
     board_snapshot_keep: int = 5
-    transcript_batch_size: int = 20
-    max_triggers_per_lesson: int = 50
 
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
 
     @property
+    def effective_qwen_flash_api_key(self) -> str:
+        return self.qwen_flash_api_key or self.qwen_api_key
+
+    @property
     def effective_notes_api_key(self) -> str:
-        return self.notes_api_key or self.qwen_api_key
-
-    @property
-    def effective_board_director_api_key(self) -> str:
-        return self.board_director_api_key or self.effective_notes_api_key
-
-    @property
-    def effective_teaching_api_key(self) -> str:
-        return self.teaching_api_key or self.effective_notes_api_key
+        return self.notes_api_key or self.effective_qwen_flash_api_key
 
     @property
     def qwen_configured(self) -> bool:
-        return bool(self.qwen_api_key)
+        return bool(self.effective_qwen_flash_api_key)
+
+    @property
+    def grok_configured(self) -> bool:
+        return bool(self.grok_live_api_key.strip())
 
     @property
     def bachs_configured(self) -> bool:

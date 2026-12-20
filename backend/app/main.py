@@ -29,7 +29,7 @@ from app.config import get_settings
 from app.core.errors import ApiError, ErrorCode, envelope
 from app.db.session import dispose_engine, init_models
 from app.graph import service as graph_service
-from app.realtime.router import configure_hub, router as realtime_router
+from app.voice.router import configure_hub, router as voice_router
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +196,7 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
     app.include_router(health_router)
     app.include_router(api_router, prefix=settings.api_prefix)
-    app.include_router(realtime_router, prefix=settings.api_prefix)
+    app.include_router(voice_router, prefix=settings.api_prefix)
 
     # Serve the built Flutter web app when available so the same origin can
     # host both the API and the client.

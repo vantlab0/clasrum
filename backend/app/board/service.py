@@ -46,7 +46,6 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.board.schemas import BOARD_TOOL_EVENT_TYPES  # noqa: F401  (contract parity)
 from app.config import get_settings
 from app.db.constants import BoardEventSource
 from app.db.models import Lesson, LessonBoardEvent, LessonBoardSnapshot
@@ -361,22 +360,26 @@ class BoardEventRecord:
 
 
 def empty_document(lesson_id: str) -> dict[str, Any]:
+    """A world-model board document.
+
+    There is no active page and no page list: the board is one continuous
+    horizontal surface. Legacy fields are only materialised when replaying a
+    historical document (see :func:`apply_event_to_document`).
+    """
     now = _rfc3339(datetime.now(timezone.utc))
     return {
         "session_id": lesson_id,
         "revision": 0,
         "last_sequence": 0,
         "elements": [],
-        "active_page": 0,
-        "pages": [{"page_index": 0, "page_id": "page_0", "world_origin_x": 0.0}],
-        "world": {"origins": {"0": 0.0}},
+        "world_model": 2,
         "created_at": now,
         "updated_at": now,
     }
 
 
 def _copy_document(document: dict[str, Any]) -> dict[str, Any]:
-    return {
+    out: dict[str, Any] = {
         "session_id": document.get("session_id"),
         "revision": int(document.get("revision") or 0),
         "last_sequence": int(document.get("last_sequence") or 0),
@@ -388,19 +391,26 @@ def _copy_document(document: dict[str, Any]) -> dict[str, Any]:
             }
             for element in (document.get("elements") or [])
         ],
-        "active_page": int(document.get("active_page") or 0),
-        "pages": [dict(page) for page in (document.get("pages") or []) if isinstance(page, dict)],
-        "world": {
+        "world_model": int(document.get("world_model") or 2),
+        "created_at": document.get("created_at"),
+        "updated_at": document.get("updated_at"),
+    }
+    # Legacy fields are copied only when the document actually carries them, so
+    # new world documents never grow page state again.
+    if document.get("active_page") is not None:
+        out["active_page"] = int(document.get("active_page") or 0)
+    if document.get("pages"):
+        out["pages"] = [dict(page) for page in document.get("pages") or [] if isinstance(page, dict)]
+    if isinstance(document.get("world"), dict):
+        out["world"] = {
             "origins": {
                 str(key): value
                 for key, value in ((document.get("world") or {}).get("origins") or {}).items()
             }
         }
-        if isinstance(document.get("world"), dict)
-        else {},
-        "created_at": document.get("created_at"),
-        "updated_at": document.get("updated_at"),
-    }
+    if document.get("legacy_aspect") is not None:
+        out["legacy_aspect"] = document.get("legacy_aspect")
+    return out
 
 
 def document_page_index(element: dict[str, Any], default: int = 0) -> int:
@@ -444,14 +454,11 @@ def _new_element(
     payload = dict(event.get("payload") or {})
     position = payload.get("position")
     size = payload.get("size")
-    # Page assignment: explicit payload stamp wins; otherwise the element
-    # belongs to the page active at its creation sequence. This keeps
-    # every write path (visuals, intents) on the right page without each
-    # caller having to stamp it.
-    page_index = document_page_index(
-        {"payload": payload}, default=int((document or {}).get("active_page") or 0)
+    world_space = (
+        payload.get("coordinate_space") == "world"
+        or payload.get("world_space") is True
     )
-    return {
+    element: dict[str, Any] = {
         "element_id": event.get("element_id"),
         "type": event_type,
         "level": ELEMENT_LEVELS.get(event_type, 2),
@@ -460,14 +467,23 @@ def _new_element(
         "size": dict(size) if isinstance(size, dict) else None,
         "style": payload.get("style"),
         "color": payload.get("color"),
-        "page_index": page_index,
-        "page_id": payload.get("page_id") or f"page_{page_index}",
         "created_sequence": int(event["sequence"]),
         "updated_sequence": None,
         "removed_at_sequence": None,
         "animation": bool(event.get("animate", True)),
         "annotations": [],
     }
+    if world_space:
+        element["world_space"] = True
+    else:
+        # Legacy page assignment (historical replay only): explicit payload
+        # stamp wins, otherwise the page active at this sequence.
+        page_index = document_page_index(
+            {"payload": payload}, default=int((document or {}).get("active_page") or 0)
+        )
+        element["page_index"] = page_index
+        element["page_id"] = payload.get("page_id") or f"page_{page_index}"
+    return element
 
 
 def _upsert_element(document: dict[str, Any], element: dict[str, Any]) -> None:
@@ -608,7 +624,7 @@ def apply_event_to_document(
                 new_position = dict(payload["position"])
             elif payload.get("delta"):
                 new_position = {
-                    "x": _clamp01(float(position.get("x", 0.0)) + float(payload["delta"]["dx"])),
+                    "x": max(0.0, float(position.get("x", 0.0)) + float(payload["delta"]["dx"])),
                     "y": _clamp01(float(position.get("y", 0.0)) + float(payload["delta"]["dy"])),
                 }
             else:  # pragma: no cover - schema guarantees one of them
@@ -975,7 +991,7 @@ class BoardService:
         *,
         element_id: str | None = None,
         depends_on: list[str] | None = None,
-        source: str = BoardEventSource.QWEN_TOOL,
+        source: str = BoardEventSource.GROK_TOOL,
         animate: bool = True,
         event_id: str | None = None,
         allowed_element_types: tuple[str, ...] | frozenset[str] | None = None,
@@ -994,9 +1010,10 @@ class BoardService:
         if not isinstance(payload, dict):
             raise BoardValidationError("invalid_arguments", "payload must be an object")
         source = source if source in {
-            BoardEventSource.QWEN_TOOL,
+            BoardEventSource.GROK_TOOL,
             BoardEventSource.SYSTEM,
             BoardEventSource.STUDENT,
+            BoardEventSource.QWEN_TOOL,
             BoardEventSource.SEGMENT_AI,
         } else BoardEventSource.SYSTEM
 
@@ -1111,14 +1128,14 @@ class BoardService:
     ) -> dict[str, Any]:
         """Keep an explicitly positioned new element off unrelated content.
 
-        The layout manager is the placement authority for tool calls, but some
-        paths hand ``append_event`` a position that was decided earlier: an
+        The world layout manager is the placement authority for tool calls, but
+        some paths hand ``append_event`` a position decided earlier: an
         illustration region reserved before generation, an inline authored
-        plan, a legacy direct drawing tool.  Another write can claim that
-        region in between.  Re-validate at commit time and nudge the element
-        into the next free slot instead of persisting an overlap.  When the
-        workspace is genuinely full the event is rejected so the caller can
-        allocate the next workspace.
+        plan, or a legacy direct drawing tool. Another write can claim that
+        region in between. Re-validate at commit time in world coordinates and
+        relocate the element into the next free slot instead of persisting an
+        overlap. This is also the cross-process guard: two backend instances may
+        place concurrently, but the second commit sees the first element.
         """
         from app.board import layout
 
@@ -1139,6 +1156,13 @@ class BoardService:
             "position": {"x": x, "y": y},
             "size": payload.get("size"),
         }
+        if not isinstance(element_view["size"], Mapping):
+            # The layout guard is also the last line of defence for callers
+            # that only sent a position: reserve the measured default box.
+            default_w, default_h = layout._default_size(
+                {"kind": event_type, "payload": payload}
+            )
+            element_view["size"] = {"w": default_w, "h": default_h}
         rect = layout.rect_from_element(element_view)
         if rect is None:
             return payload
@@ -1148,29 +1172,24 @@ class BoardService:
         group_id = str(group_id) if group_id else None
         parent_id = str(parent_id) if parent_id else None
 
-        page_index = document_page_index(
-            {"payload": payload}, default=int(document.get("active_page") or 0)
-        )
-        page_document = document
-        if page_index != int(document.get("active_page") or 0):
-            page_document = {**document, "active_page": page_index}
-
-        state = layout.build_layout_state(page_document)
+        state = layout.build_layout_state(document)
         if state.collides(rect, group_id=group_id, parent_id=parent_id):
-            lane = layout.lane_for(event_type, payload)
-            resolved = layout.find_free_slot(
-                state,
-                rect,
+            manager = layout.BlackboardLayoutManager(document)
+            placement = manager.place_element(
+                str(payload.get("style") or event_type),
+                width=rect.w,
+                height=rect.h,
+                payload=payload,
                 group_id=group_id,
                 parent_id=parent_id,
-                area=layout.lane_rect(lane, state.config),
             )
-            if resolved is None:
+            if not placement.ok or placement.rect is None:
                 raise BoardValidationError(
                     "no_board_space",
                     "no free board region for this element; continue without it",
                     retryable=True,
                 )
+            resolved = placement.rect
             logger.info(
                 "board layout guard relocated %s from=(%.3f,%.3f,%.3f,%.3f) to=(%.3f,%.3f,%.3f,%.3f)",
                 event_type, rect.x, rect.y, rect.w, rect.h,
@@ -1184,8 +1203,6 @@ class BoardService:
             }
             region_value = payload.get("region")
             if isinstance(region_value, Mapping):
-                # draw_plan / svg_illustration carry the reserved region twice;
-                # keeping only one of them in sync would re-open the overlap.
                 relocated["region"] = {
                     **dict(region_value),
                     "x": rect.x,
@@ -1208,7 +1225,7 @@ class BoardService:
                 "size": {"w": rect.w, "h": rect.h},
             }
         if (
-            layout.lane_for(event_type, payload) == layout.LANE_TEXT
+            layout._is_text_placement(event_type, payload)
             and not _as_number(payload.get("max_width"))
             and (payload.get("text") is not None or payload.get("latex") is not None)
         ):

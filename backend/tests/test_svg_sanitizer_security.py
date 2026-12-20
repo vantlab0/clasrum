@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.board.svg_sanitizer import MAX_ELEMENTS, sanitize_svg, validate_svg
+from app.drawing.svg_sanitizer import MAX_ELEMENTS, sanitize_svg, validate_svg
 
 VALID = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'

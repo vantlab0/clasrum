@@ -38,12 +38,15 @@ os.environ["DEBUG"] = "false"
 os.environ["JWT_SECRET"] = "test-secret-do-not-use-in-production-0123456789"
 os.environ["JWT_EXPIRES_MINUTES"] = "60"
 os.environ["QWEN_API_KEY"] = ""
+os.environ["GROK_LIVE_API_KEY"] = ""
 os.environ["NOTES_API_KEY"] = ""
 os.environ["CORS_ORIGINS"] = '["*"]'
 # Subscription gating off by default in tests (env vars beat backend/.env,
 # which enables subscriptions in production); billing tests opt in via
 # their own fixture.
 os.environ["SUBSCRIPTIONS_ENABLED"] = "false"
+# Tests exercise registration; never inherit a deployment lockdown from .env.
+os.environ["REGISTRATION_DISABLED"] = "false"
 
 
 def _module_exists(name: str) -> bool:
@@ -205,25 +208,8 @@ def _install_fake_graph_service() -> None:
         pass
 
 
-def _install_fake_realtime_router() -> None:
-    from fastapi import APIRouter
-
-    module = types.ModuleType("app.realtime.router")
-    module.__doc__ = "Temporary stand-in for app.realtime.router."
-    router = APIRouter(tags=["realtime"])
-
-    @router.get("/ws/_stub")
-    async def _stub() -> dict:
-        return {"status": "realtime-stub"}
-
-    module.router = router
-    sys.modules["app.realtime.router"] = module
-
-
 if not _module_exists("app.graph.service"):
     _install_fake_graph_service()
-if not _module_exists("app.realtime.router"):
-    _install_fake_realtime_router()
 
 # ---------------------------------------------------------------------------
 # app / database fixtures

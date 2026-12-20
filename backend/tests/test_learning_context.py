@@ -254,14 +254,6 @@ async def test_create_lesson_estimates_duration_when_omitted(monkeypatch, client
     assert response.json()["duration_minutes"] == 35
 
 
-def test_hub_skips_image_delivery_when_described():
-    from app.realtime.hub import LessonRealtimeHub
-
-    extract = LessonRealtimeHub._extract_attached_images
-    assert extract({"image_described": True, "attached_images": [_TINY_JPEG]}) == []
-    assert extract({"attached_images": [_TINY_JPEG]}) == [_TINY_JPEG]
-
-
 async def test_lesson_description_is_persisted(
     client, seeded_student, auth_headers, make_lesson
 ):
@@ -278,13 +270,16 @@ async def test_lesson_description_is_persisted(
 
 
 def test_teacher_instructions_include_learning_description():
-    from app.realtime.hub import _teacher_instructions
+    from app.voice.prompts import build_tutor_instructions
 
-    instructions = _teacher_instructions(
-        {"topic": "Calculus", "learning_level": "beginner"},
-        learning_description="Emphasise visual intuition before derivatives.",
+    instructions = build_tutor_instructions(
+        topic="Calculus",
+        learning_level="beginner",
+        learning_context="Emphasise visual intuition before derivatives.",
     )
     assert "Emphasise visual intuition before derivatives." in instructions
+    assert "write_to_board" in instructions
+    assert "draw_on_board" in instructions
 
 
 async def test_flashcard_generation_accepts_description(

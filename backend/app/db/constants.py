@@ -32,10 +32,11 @@ class ConceptStatus:
 
 
 class BoardEventSource:
-    QWEN_TOOL = "qwen_tool"
+    GROK_TOOL = "grok_tool"
     SYSTEM = "system"
     STUDENT = "student"
-    #: Segment-based teaching engine (Qwen 3.7 Flash orchestrator).
+    #: Legacy engines kept only for historical event replay.
+    QWEN_TOOL = "qwen_tool"
     SEGMENT_AI = "segment_ai"
 
 

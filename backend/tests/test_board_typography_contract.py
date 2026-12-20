@@ -85,7 +85,7 @@ def _expected_lines(text: str, style: str, max_width: float) -> int:
     spec = TEXT_STYLE_SPECS[style]
     advance = spec.fraction * (spec.glyph_width_factor + spec.letter_spacing_em)
     natural = len(" ".join(text.split())) * advance
-    return max(1, math.ceil(natural / min(max_width, DEFAULT_CONFIG.max_content_width)))
+    return max(1, math.ceil(natural / min(max_width, DEFAULT_CONFIG.column_width)))
 
 
 def test_h1_h6_wrapping_and_font_scale_use_the_contract():
@@ -109,7 +109,7 @@ def test_long_wrapping_reserves_every_line_within_max_width():
     assert lines >= 7  # fewer wraps after the 30% font reduction
     assert width <= 0.35 + 0.02
     assert height >= lines * spec.fraction * spec.line_height
-    assert height <= DEFAULT_CONFIG.safe.h
+    assert height <= DEFAULT_CONFIG.safe_height
 
 
 def test_code_uses_monospace_contract():

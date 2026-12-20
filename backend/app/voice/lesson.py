@@ -1,0 +1,1257 @@
+"""Live classroom WebSocket bridged to Grok Live Voice.
+
+One socket per active lesson at ``GET /api/v1/ws/lessons/{lesson_id}?token=...``.
+
+Responsibilities
+----------------
+* authenticate the student and verify lesson ownership,
+* hold a per-lesson lease (a newer socket supersedes an older one),
+* run the prepaid subscription billing ticker,
+* open one backend Grok realtime session (the API key never reaches Flutter),
+* forward microphone PCM16 audio and Grok's speech-to-speech audio back,
+* execute the two board tools (WRITE/DRAW) and feed their results to Grok,
+* persist board events, transcripts and provider usage,
+* replay snapshots/events on reconnect,
+* finalize the lesson on end.
+
+The Flutter client speaks only this application-level protocol; it never sees
+Grok-specific event names (those are normalised here).
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import time
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from fastapi import WebSocket, WebSocketDisconnect
+from sqlalchemy import update as sa_update
+from starlette.websockets import WebSocketState
+
+from app.board import layout
+from app.board.service import (
+    BoardEventPublisher,
+    BoardService,
+    EVENT_CLEAR,
+    EVENT_WRITE_HEADING,
+    EVENT_WRITE_TEXT,
+)
+from app.board.tools import BoardTools, DRAW_TOOL_NAME, WRITE_TOOL_NAME, tool_schemas
+from app.config import Settings, get_settings
+from app.core import errors
+from app.core.deps import resolve_student
+from app.db.models import Lesson
+from app.db.session import session_scope
+from app.graph import service as graph_service
+from app.lessons import service as lessons_service
+from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
+from app.lessons.transcripts import append_transcript_entry
+from app.payments import live_billing
+from app.voice.grok import (
+    AUDIO_TRANSCRIPT_DONE,
+    FUNCTION_CALL_DONE,
+    GrokConnectionError,
+    GrokError,
+    GrokHandshakeError,
+    GrokSession,
+    GrokSessionConfig,
+    STUDENT_TRANSCRIPT_EVENTS,
+    pcm16_samples_from_b64,
+)
+from app.voice.prompts import build_tutor_instructions
+
+logger = logging.getLogger(__name__)
+
+MSG_TYPE = "type"
+MSG_SESSION_READY = "session.ready"
+MSG_BOARD_EVENT = "board.event"
+MSG_BOARD_EVENTS = "board.events"
+MSG_BOARD_SNAPSHOT = "board.snapshot"
+MSG_AUDIO_DELTA = "audio.delta"
+MSG_AUDIO_DONE = "audio.done"
+MSG_AUDIO_TRUNCATED = "audio.truncated"
+MSG_TEACHER_STATE = "teacher.state"
+MSG_TRANSCRIPT_ENTRY = "transcript.entry"
+MSG_LESSON_STATE = "lesson.state"
+MSG_SESSION_INTERRUPTED = "session.interrupted"
+MSG_USER_SPEECH_STARTED = "user.speech_started"
+MSG_MIC_UNLOCK = "mic.unlock"
+MSG_MIC_LOCK = "mic.lock"
+MSG_SESSION_ENDED = "session.ended"
+MSG_BILLING_TICK = "billing.tick"
+MSG_BILLING_EXHAUSTED = "billing.exhausted"
+MSG_ERROR = "error"
+MSG_PONG = "pong"
+
+CLIENT_AUDIO_START = "audio.start"
+CLIENT_AUDIO_STOP = "audio.stop"
+CLIENT_SESSION_INTERRUPT = "session.interrupt"
+CLIENT_SESSION_END = "session.end"
+CLIENT_BOARD_REQUEST_SNAPSHOT = "board.request_snapshot"
+CLIENT_BOARD_BACKFILL = "board.backfill"
+CLIENT_BOARD_CLEAR = "board.clear"
+CLIENT_BOARD_LAYOUT_CONTEXT = "board.layout_context"
+CLIENT_PING = "ping"
+
+CLOSE_SUPERSEDED = 4001
+CLOSE_FORBIDDEN = 4003
+CLOSE_LESSON_ENDED = 4004
+CLOSE_PROVIDER_UNAVAILABLE = 4010
+CLOSE_BILLING_EXHAUSTED = 4021
+
+MAX_TOOL_RESULT_CHARS = 4000
+
+
+def _jsonable(value: Any) -> Any:
+    from fastapi.encoders import jsonable_encoder
+
+    return jsonable_encoder(value)
+
+
+def _detail_dict(detail: Any) -> dict[str, Any]:
+    if detail is None:
+        return {}
+    if isinstance(detail, Mapping):
+        return dict(detail)
+    dump = getattr(detail, "model_dump", None)
+    return dump(mode="json") if callable(dump) else {}
+
+
+async def _send_json(websocket: WebSocket, payload: dict[str, Any]) -> None:
+    state = getattr(websocket, "client_state", WebSocketState.CONNECTED)
+    if state != WebSocketState.CONNECTED:
+        return
+    try:
+        await websocket.send_json(payload)
+    except Exception:  # pragma: no cover - a dead socket is not an error here
+        logger.debug("client send failed type=%s", payload.get(MSG_TYPE), exc_info=True)
+
+
+async def _send_error(
+    websocket: WebSocket, code: str, message: str, *, retryable: bool = False
+) -> None:
+    await _send_json(
+        websocket,
+        {MSG_TYPE: MSG_ERROR, "code": code, "message": message, "retryable": retryable},
+    )
+
+
+def _board_cursor_lines(events: Any, *, limit: int = 2) -> list[str]:
+    """Last written board lines as short plain text (bounded context)."""
+    lines: list[str] = []
+    for event in reversed(list(events or [])):
+        payload = getattr(event, "payload", None)
+        if isinstance(event, Mapping):
+            payload = event.get("payload") or {}
+        if not isinstance(payload, Mapping):
+            continue
+        raw = ""
+        for key in ("text", "latex", "term"):
+            value = payload.get(key)
+            if isinstance(value, str) and value.strip():
+                raw = value
+                break
+        if not raw:
+            continue
+        for token in ("$$", r"\(", r"\)", "$", "**", "=="):
+            raw = raw.replace(token, " ")
+        text = " ".join(raw.split())[:45].strip()
+        if text and text not in lines:
+            lines.append(text)
+        if len(lines) >= 12:
+            break
+    lines.reverse()
+    return lines[-limit:]
+
+
+@dataclass
+class _ToolCall:
+    call_id: str
+    name: str
+    item_id: str = ""
+    arguments: str = ""
+    response_id: str = ""
+    task: asyncio.Task[None] | None = None
+
+
+@dataclass(eq=False)
+class LessonVoiceSession:
+    """One live lesson socket bound to one Grok realtime session."""
+
+    websocket: WebSocket
+    lesson_id: str
+    hub: "LessonVoiceHub"
+    lease_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    student_id: str = ""
+    student_display_name: str = ""
+    lesson_title: str = ""
+    applied_sequence: int = 0
+    grok: GrokSession | None = None
+    grok_task: asyncio.Task[None] | None = None
+    closed: asyncio.Event = field(default_factory=asyncio.Event)
+    connected_at: float = field(default_factory=time.monotonic)
+
+    # responses / tools
+    active_response_id: str | None = None
+    interrupted_responses: set[str] = field(default_factory=set)
+    calls: dict[str, _ToolCall] = field(default_factory=dict)
+    calls_by_item: dict[str, str] = field(default_factory=dict)
+    response_calls: dict[str, set[str]] = field(default_factory=dict)
+    continuation_sent: set[str] = field(default_factory=set)
+    tool_results: dict[str, str] = field(default_factory=dict)
+    completed_calls: set[str] = field(default_factory=set)
+    tool_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    audio_sequence: int = 0
+    tutor_transcript_buffer: dict[str, str] = field(default_factory=dict)
+    exclusion_rect: tuple[float, float, float, float] | None = None
+    board_envelope: dict[str, Any] = field(default_factory=dict)
+    board_events: list[Any] = field(default_factory=list)
+    transcript_cursor: int = 0
+    learning_description: str | None = None
+    lesson_detail: dict[str, Any] = field(default_factory=dict)
+
+    # billing + usage
+    billing_enabled: bool = False
+    billing_deadline: float = 0.0
+    billing_prepaid: bool = False
+    billing_task: asyncio.Task[None] | None = None
+    stats_last_flush_at: float = field(default_factory=time.monotonic)
+    usage_input_tokens: int = 0
+    usage_output_tokens: int = 0
+    usage_content_tokens: int = 0
+    prev_usage_input_tokens: int = 0
+    usage_response_ids: set[str] = field(default_factory=set)
+
+    lesson_finished: bool = False
+    tools: BoardTools | None = None
+    settings: Settings = field(default_factory=get_settings)
+
+    # -- entry point -------------------------------------------------------
+    async def run(self) -> None:
+        await self.websocket.accept()
+        try:
+            if not await self._authenticate():
+                return
+            await self._supersede_existing()
+            async with self.hub.lock:
+                self.hub.sockets[self.lesson_id] = self
+            await _send_json(
+                self.websocket,
+                {MSG_TYPE: "connected", "lease_id": self.lease_id, "lesson_id": self.lesson_id},
+            )
+            if not await self._begin_billing():
+                return
+            context = await self._load_context()
+            await self._write_lesson_title()
+            # Refresh the snapshot so session.ready already contains the title.
+            context = await self._load_context()
+            if not await self._connect_grok(context):
+                return
+            await self._send_session_ready(context)
+            self.grok_task = asyncio.create_task(self._grok_loop(), name=f"grok-{self.lesson_id}")
+            if self.billing_enabled:
+                self.billing_task = asyncio.create_task(
+                    self._billing_loop(), name=f"billing-{self.lesson_id}"
+                )
+            await self._client_loop()
+        except WebSocketDisconnect:
+            pass
+        except Exception:  # pragma: no cover - never leak a stack to the student
+            logger.exception("lesson voice session crashed lesson=%s", self.lesson_id)
+            await _send_error(self.websocket, "internal_error", "the live session failed")
+        finally:
+            await self._teardown()
+
+    # -- setup -------------------------------------------------------------
+    async def _authenticate(self) -> bool:
+        token = self.websocket.query_params.get("token")
+        async with session_scope() as db:
+            try:
+                student = await resolve_student(db, token)
+            except errors.ApiError as exc:
+                await _send_error(self.websocket, exc.code, exc.message)
+                await self.websocket.close(code=CLOSE_FORBIDDEN)
+                return False
+            lesson = await db.get(Lesson, self.lesson_id)
+            if lesson is None:
+                await _send_error(self.websocket, "not_found", "Lesson not found")
+                await self.websocket.close(code=CLOSE_FORBIDDEN)
+                return False
+            if lesson.student_id != student.id:
+                await _send_error(self.websocket, "forbidden", "Lesson belongs to another student")
+                await self.websocket.close(code=CLOSE_FORBIDDEN)
+                return False
+            if lesson.status in {"completed", "abandoned"}:
+                await _send_error(
+                    self.websocket,
+                    "conflict",
+                    "This session has ended and cannot be reopened.",
+                )
+                await self.websocket.close(code=CLOSE_LESSON_ENDED)
+                return False
+            self.student_id = student.id
+            self.student_display_name = str(getattr(student, "display_name", "") or "")
+        return True
+
+    async def _supersede_existing(self) -> None:
+        async with self.hub.lock:
+            old = self.hub.sockets.get(self.lesson_id)
+        if old is None or old is self:
+            return
+        try:
+            await _send_json(
+                old.websocket,
+                {
+                    MSG_TYPE: MSG_SESSION_INTERRUPTED,
+                    "reason": "superseded",
+                    "at_sequence": old.applied_sequence,
+                },
+            )
+            await old.websocket.close(code=CLOSE_SUPERSEDED)
+        except Exception:  # pragma: no cover - best effort
+            logger.debug("superseded socket close failed lesson=%s", self.lesson_id, exc_info=True)
+        await old._flush_session_stats()
+        await old._store_billing_credit()
+        if old.billing_task is not None:
+            old.billing_task.cancel()
+        old.closed.set()
+
+    async def _load_context(self) -> dict[str, Any]:
+        async with session_scope() as db:
+            lesson = await db.get(Lesson, self.lesson_id)
+            assert lesson is not None
+            detail = _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
+            self.lesson_title = str(lesson.topic or "").strip()
+            self.board_envelope = _jsonable(
+                await get_board_snapshot(db, lesson, include_events=True)
+            )
+            self.board_events = await BoardService().get_events(db, self.lesson_id)
+            self.transcript_cursor = await get_transcript_cursor(db, self.lesson_id)
+            self.learning_description = lesson.learning_description
+            self.lesson_detail = detail
+        return {
+            "detail": self.lesson_detail,
+            "board": self.board_envelope,
+            "cursor": self.transcript_cursor,
+        }
+
+    async def _write_lesson_title(self) -> None:
+        title = self.lesson_title
+        if not title:
+            return
+        try:
+            board = self.hub.board
+            async with session_scope() as db:
+                existing = await board.get_events(db, self.lesson_id)
+            key = title.casefold()
+            for record in existing:
+                if getattr(record, "type", None) not in {EVENT_WRITE_TEXT, EVENT_WRITE_HEADING}:
+                    continue
+                text = str((record.payload or {}).get("text") or "").strip().casefold()
+                if text == key:
+                    return
+            async with layout.board_layout_lock(self.lesson_id):
+                async with session_scope() as db:
+                    document = await board.reconstruct_document(db, self.lesson_id)
+                    manager = layout.BlackboardLayoutManager(document)
+                    payload = manager.place_payload(
+                        {
+                            "text": title,
+                            "style": "heading",
+                            "level": 2,
+                            "color": "blue",
+                            "underline": True,
+                            "coordinate_space": "world",
+                        },
+                        kind=EVENT_WRITE_HEADING,
+                    )
+                    await board.append_event(
+                        db,
+                        self.lesson_id,
+                        EVENT_WRITE_HEADING,
+                        payload,
+                        source="system",
+                        animate=False,
+                    )
+        except Exception:  # pragma: no cover - the title must never kill a session
+            logger.warning("lesson title pre-write failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _connect_grok(self, context: dict[str, Any]) -> bool:
+        detail = context["detail"]
+        plan = detail.get("plan") if isinstance(detail.get("plan"), Mapping) else {}
+        concepts = [
+            c for c in (plan.get("concepts") or []) if isinstance(c, Mapping)
+        ]
+        current = next(
+            (c for c in concepts if str(c.get("status")) not in {"completed"}), None
+        )
+        completed = [
+            str(c.get("title") or "") for c in concepts if str(c.get("status")) == "completed"
+        ]
+        remaining = [
+            str(c.get("title") or "")
+            for c in concepts
+            if str(c.get("status")) != "completed" and c is not current
+        ]
+        teaching = detail.get("teaching_state") if isinstance(detail.get("teaching_state"), Mapping) else {}
+        current_title = str(
+            (current or {}).get("title")
+            or teaching.get("current_concept_title")
+            or ""
+        )
+        board_cursor = _board_cursor_lines(self.board_events, limit=2)
+        fresh = not self.board_events or len(self.board_events) <= 1
+        kickoff = (
+            "Begin the lesson now: greet the student briefly and teach the first idea."
+            if fresh
+            else "Continue the lesson from where it left off. Do not repeat content that is "
+            "already on the board; write the next idea and keep teaching."
+        )
+        instructions = build_tutor_instructions(
+            topic=str(detail.get("topic") or self.lesson_title or "this topic"),
+            subject=str(detail.get("subject") or ""),
+            learning_level=str(detail.get("learning_level") or ""),
+            duration_minutes=int(detail.get("duration_minutes") or 0),
+            student_display_name=self.student_display_name,
+            learning_context=self.learning_description,
+            current_concept=current_title,
+            completed_concepts=completed,
+            remaining_concepts=remaining,
+            pending_question=detail.get("pending_question"),
+            board_cursor=board_cursor,
+        )
+        config = GrokSessionConfig(
+            instructions=instructions,
+            tools=tool_schemas(),
+            voice=self.settings.grok_live_voice,
+            model=self.settings.grok_live_model,
+            reasoning_effort=self.settings.grok_live_reasoning_effort,
+            input_sample_rate=self.settings.grok_live_input_sample_rate,
+            output_sample_rate=self.settings.grok_live_output_sample_rate,
+            vad_silence_ms=self.settings.grok_live_vad_silence_ms,
+            vad_threshold=self.settings.grok_live_vad_threshold,
+            server_vad=True,
+            resumption=self.settings.grok_live_resumption,
+            kickoff_text=kickoff,
+        )
+        self.grok = GrokSession(self.settings, config=config)
+        try:
+            await asyncio.wait_for(
+                self.grok.connect(),
+                timeout=max(
+                    1.0,
+                    float(self.settings.grok_live_connect_timeout_seconds)
+                    + float(self.settings.grok_live_handshake_timeout_seconds),
+                ),
+            )
+        except Exception as exc:  # noqa: BLE001 - bounded, reported to the client
+            logger.exception("Grok connect failed lesson=%s", self.lesson_id)
+            message = "Could not connect to the live tutor."
+            if isinstance(exc, GrokError):
+                message += f" {exc.message}"
+            await _send_error(
+                self.websocket, "tutor_unavailable", message[:400], retryable=True
+            )
+            await self.websocket.close(code=CLOSE_PROVIDER_UNAVAILABLE)
+            return False
+        logger.info(
+            "grok session established lesson=%s lease=%s model=%s",
+            self.lesson_id,
+            self.lease_id,
+            self.settings.grok_live_model,
+        )
+        return True
+
+    async def _send_session_ready(self, context: dict[str, Any]) -> None:
+        await _send_json(
+            self.websocket,
+            {
+                MSG_TYPE: MSG_SESSION_READY,
+                "lesson_id": self.lesson_id,
+                "student_id": self.student_id,
+                "lease_id": self.lease_id,
+                "board": context["board"],
+                "transcript_cursor": context["cursor"],
+                "lesson": context["detail"],
+                "audio": {
+                    "input_sample_rate": self.settings.grok_live_input_sample_rate,
+                    "output_sample_rate": self.settings.grok_live_output_sample_rate,
+                    "format": "pcm16",
+                    "channels": 1,
+                    "turn_detection": "server_vad",
+                    "mic_locked": False,
+                },
+            },
+        )
+        # Hands-free: the microphone opens once and stays open. Server VAD
+        # segments student turns; the client never needs a push-to-talk gate.
+        await _send_json(
+            self.websocket,
+            {
+                MSG_TYPE: MSG_MIC_UNLOCK,
+                "lesson_id": self.lesson_id,
+                "request_id": "grok-live",
+                "reason": "lesson_started",
+                "requires_answer": False,
+                "turn_detection": "server_vad",
+            },
+        )
+
+    # -- client -> backend -------------------------------------------------
+    async def _client_loop(self) -> None:
+        while not self.closed.is_set():
+            message = await self.websocket.receive()
+            if message.get("type") == "websocket.disconnect":
+                return
+            data = message.get("bytes")
+            if data:
+                await self._client_audio(data)
+                continue
+            text = message.get("text")
+            if text:
+                await self._handle_client_text(text)
+
+    async def _client_audio(self, data: bytes) -> None:
+        grok = self.grok
+        if grok is None or not grok.is_connected:
+            return
+        try:
+            await grok.append_audio(data)
+        except Exception:
+            logger.debug("audio forward failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _handle_client_text(self, raw: str) -> None:
+        try:
+            message = json.loads(raw)
+        except ValueError:
+            return
+        if not isinstance(message, dict):
+            return
+        mtype = str(message.get(MSG_TYPE) or "")
+        if mtype == CLIENT_PING:
+            await _send_json(
+                self.websocket,
+                {MSG_TYPE: MSG_PONG, "t": message.get("t", int(time.time() * 1000))},
+            )
+        elif mtype == CLIENT_SESSION_INTERRUPT:
+            await self._interrupt(reason="manual_barge_in")
+        elif mtype == CLIENT_SESSION_END:
+            await self._end_lesson(str(message.get("reason") or "student_ended"))
+        elif mtype == CLIENT_BOARD_REQUEST_SNAPSHOT:
+            async with session_scope() as db:
+                lesson = await db.get(Lesson, self.lesson_id)
+                if lesson is not None:
+                    envelope = _jsonable(
+                        await get_board_snapshot(db, lesson, include_events=False)
+                    )
+                    await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope})
+        elif mtype == CLIENT_BOARD_BACKFILL:
+            after = int(message.get("after_sequence") or 0)
+            async with session_scope() as db:
+                events = await self.hub.board.get_events(db, self.lesson_id, after_sequence=after)
+            await _send_json(
+                self.websocket,
+                {
+                    MSG_TYPE: MSG_BOARD_EVENTS,
+                    "events": [event.to_envelope() for event in events],
+                    "from_sequence": after + 1,
+                    "to_sequence": events[-1].sequence if events else after,
+                },
+            )
+        elif mtype == CLIENT_BOARD_CLEAR:
+            await self._clear_board()
+        elif mtype == CLIENT_BOARD_LAYOUT_CONTEXT:
+            rect = message.get("avatar_rect")
+            if isinstance(rect, Mapping):
+                try:
+                    self.exclusion_rect = (
+                        float(rect.get("x", 0)),
+                        float(rect.get("y", 0)),
+                        float(rect.get("w", 0)),
+                        float(rect.get("h", 0)),
+                    )
+                except (TypeError, ValueError):
+                    self.exclusion_rect = None
+        elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:
+            # Server VAD owns turn segmentation; audio frames are always
+            # forwarded. A submitted stop is treated as a manual commit hint.
+            if mtype == CLIENT_AUDIO_STOP and message.get("submitted") and self.grok:
+                try:
+                    await self.grok.commit_audio()
+                except Exception:  # pragma: no cover - best effort
+                    pass
+        elif mtype == "mic.diag":
+            logger.debug("mic.diag lesson=%s %s", self.lesson_id, raw[:400])
+        else:
+            logger.debug("ignoring client message type=%s lesson=%s", mtype, self.lesson_id)
+
+    async def _clear_board(self) -> None:
+        try:
+            async with layout.board_layout_lock(self.lesson_id):
+                async with session_scope() as db:
+                    await self.hub.board.append_event(
+                        db,
+                        self.lesson_id,
+                        EVENT_CLEAR,
+                        {"coordinate_space": "world"},
+                        source="student",
+                        animate=False,
+                    )
+        except Exception:  # pragma: no cover - clear is best effort
+            logger.warning("board clear failed lesson=%s", self.lesson_id, exc_info=True)
+
+    # -- Grok -> backend ---------------------------------------------------
+    async def _grok_loop(self) -> None:
+        attempts = 0
+        while not self.closed.is_set():
+            grok = self.grok
+            if grok is None:
+                return
+            try:
+                async for event in grok.iterate():
+                    await self._handle_grok_event(event)
+                if self.closed.is_set():
+                    return
+            except asyncio.CancelledError:
+                raise
+            except (GrokConnectionError, GrokHandshakeError, GrokError) as exc:
+                logger.warning("Grok stream ended lesson=%s error=%s", self.lesson_id, exc)
+            except Exception:
+                logger.exception("Grok loop failed lesson=%s", self.lesson_id)
+            if self.closed.is_set() or self.lesson_finished:
+                return
+            attempts += 1
+            if attempts > max(0, int(self.settings.grok_live_max_reconnect_attempts)):
+                await _send_error(
+                    self.websocket,
+                    "tutor_unavailable",
+                    "The live tutor connection was lost.",
+                    retryable=True,
+                )
+                return
+            await _send_json(
+                self.websocket,
+                {MSG_TYPE: "session.recovering", "attempt": attempts},
+            )
+            try:
+                await asyncio.wait_for(grok.reconnect(), timeout=30.0)
+                await _send_json(
+                    self.websocket,
+                    {MSG_TYPE: "session.restored", "attempt": attempts},
+                )
+            except Exception:
+                logger.warning("Grok reconnect failed lesson=%s attempt=%s", self.lesson_id, attempts, exc_info=True)
+                continue
+
+    async def _handle_grok_event(self, event: dict[str, Any]) -> None:
+        etype = str(event.get("type") or "")
+        if etype in {"response.audio.delta", "response.output_audio.delta"}:
+            await self._forward_audio(event)
+        elif etype in {"response.audio_transcript.delta", "response.output_audio_transcript.delta"}:
+            await self._forward_tutor_transcript(event, final=False)
+        elif etype in AUDIO_TRANSCRIPT_DONE:
+            await self._forward_tutor_transcript(event, final=True)
+        elif etype in STUDENT_TRANSCRIPT_EVENTS:
+            await self._forward_student_transcript(event)
+        elif etype == "input_audio_buffer.speech_started":
+            await self._on_speech_started(event)
+        elif etype == "input_audio_buffer.speech_stopped":
+            await _send_json(
+                self.websocket,
+                {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
+            )
+        elif etype == "response.created":
+            response = event.get("response")
+            response_id = str((response or {}).get("id") or event.get("response_id") or "")
+            if response_id:
+                self.active_response_id = response_id
+            await _send_json(
+                self.websocket,
+                {MSG_TYPE: MSG_TEACHER_STATE, "speaking": True, "listening": False, "thinking": False},
+            )
+        elif etype == "response.output_item.added":
+            self._register_call_item(event)
+        elif etype == "response.function_call_arguments.delta":
+            self._accumulate_call_arguments(event)
+        elif etype in FUNCTION_CALL_DONE:
+            await self._submit_call(event)
+        elif etype == "response.done":
+            await self._on_response_done(event)
+        elif etype == "response.cancelled":
+            await self._on_response_cancelled(event)
+        elif etype == "error":
+            error = event.get("error")
+            message = str((error or {}).get("message") if isinstance(error, dict) else error or "Grok error")
+            logger.warning("Grok error lesson=%s message=%s", self.lesson_id, message[:300])
+            await _send_error(self.websocket, "tutor_error", message[:300], retryable=True)
+        else:
+            logger.debug("Grok event lesson=%s type=%s", self.lesson_id, etype)
+
+    async def _forward_audio(self, event: dict[str, Any]) -> None:
+        delta = event.get("delta")
+        if not isinstance(delta, str) or not delta:
+            return
+        self.audio_sequence += 1
+        await _send_json(
+            self.websocket,
+            {
+                MSG_TYPE: MSG_AUDIO_DELTA,
+                "data": delta,
+                "sample_rate": self.settings.grok_live_output_sample_rate,
+                "sequence": self.audio_sequence,
+                "response_id": event.get("response_id") or self.active_response_id,
+            },
+        )
+
+    async def _forward_tutor_transcript(self, event: dict[str, Any], *, final: bool) -> None:
+        response_id = str(event.get("response_id") or self.active_response_id or "")
+        if final:
+            text = str(event.get("transcript") or event.get("text") or "").strip()
+            if not text:
+                text = self.tutor_transcript_buffer.pop(response_id, "").strip()
+            else:
+                self.tutor_transcript_buffer.pop(response_id, None)
+        else:
+            delta = str(event.get("delta") or "")
+            text = delta
+            if text:
+                self.tutor_transcript_buffer[response_id] = (
+                    self.tutor_transcript_buffer.get(response_id, "") + text
+                )
+        if not text:
+            return
+        entry = {
+            "id": uuid.uuid4().hex,
+            "session_id": self.lesson_id,
+            "sequence": 0,
+            "speaker": "tutor",
+            "text": text,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "ended_at": datetime.now(timezone.utc).isoformat(),
+            "response_id": response_id or None,
+            "is_final": final,
+        }
+        await _send_json(self.websocket, {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
+        if final:
+            await self._persist_transcript("tutor", text)
+
+    async def _forward_student_transcript(self, event: dict[str, Any]) -> None:
+        etype = str(event.get("type") or "")
+        final = etype == "conversation.item.input_audio_transcription.completed"
+        text = str(event.get("transcript") or event.get("text") or event.get("delta") or "").strip()
+        if not text:
+            return
+        entry = {
+            "id": uuid.uuid4().hex,
+            "session_id": self.lesson_id,
+            "sequence": 0,
+            "speaker": "student",
+            "text": text,
+            "started_at": datetime.now(timezone.utc).isoformat(),
+            "ended_at": datetime.now(timezone.utc).isoformat(),
+            "response_id": None,
+            "is_final": final,
+        }
+        await _send_json(self.websocket, {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
+        if final:
+            await self._persist_transcript("student", text)
+
+    async def _persist_transcript(self, speaker: str, text: str) -> None:
+        try:
+            now = datetime.now(timezone.utc)
+            async with session_scope() as db:
+                await append_transcript_entry(
+                    db, self.lesson_id, speaker, text, started_at=now, ended_at=now
+                )
+        except Exception:  # pragma: no cover - transcripts never block audio
+            logger.warning("transcript persist failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _on_speech_started(self, event: dict[str, Any]) -> None:
+        response_id = self.active_response_id
+        interrupt = bool(response_id)
+        await _send_json(
+            self.websocket,
+            {
+                MSG_TYPE: MSG_USER_SPEECH_STARTED,
+                "source": "grok",
+                "response_id": response_id,
+                "interrupt": interrupt,
+                "item_id": event.get("item_id"),
+            },
+        )
+        if interrupt:
+            await self._interrupt(reason="student_speech", response_id=response_id)
+
+    async def _interrupt(
+        self, *, reason: str, response_id: str | None = None
+    ) -> None:
+        rid = response_id or self.active_response_id
+        if rid:
+            self.interrupted_responses.add(rid)
+        await _send_json(
+            self.websocket,
+            {
+                MSG_TYPE: MSG_AUDIO_TRUNCATED,
+                "response_id": rid,
+                "reason": reason,
+            },
+        )
+        if self.grok is not None:
+            await self.grok.cancel_response()
+
+    def _register_call_item(self, event: dict[str, Any]) -> None:
+        item = event.get("item")
+        if not isinstance(item, Mapping) or item.get("type") != "function_call":
+            return
+        call_id = str(item.get("call_id") or item.get("id") or "")
+        item_id = str(item.get("id") or call_id)
+        name = str(item.get("name") or "")
+        if not call_id:
+            return
+        call = self.calls.get(call_id) or _ToolCall(call_id=call_id, name=name, item_id=item_id)
+        call.name = name or call.name
+        call.item_id = item_id
+        call.response_id = str(event.get("response_id") or self.active_response_id or "")
+        self.calls[call_id] = call
+        self.calls_by_item[item_id] = call_id
+        self.response_calls.setdefault(call.response_id, set()).add(call_id)
+
+    def _accumulate_call_arguments(self, event: dict[str, Any]) -> None:
+        call_id = str(event.get("call_id") or "")
+        if not call_id:
+            item_id = str(event.get("item_id") or "")
+            call_id = self.calls_by_item.get(item_id, "")
+        call = self.calls.get(call_id)
+        if call is None:
+            return
+        call.arguments += str(event.get("delta") or "")
+
+    async def _submit_call(self, event: dict[str, Any]) -> None:
+        call_id = str(event.get("call_id") or "")
+        if not call_id:
+            item_id = str(event.get("item_id") or "")
+            call_id = self.calls_by_item.get(item_id, "")
+        call = self.calls.get(call_id)
+        if call is None:
+            call = _ToolCall(
+                call_id=call_id,
+                name=str(event.get("name") or ""),
+                response_id=str(event.get("response_id") or self.active_response_id or ""),
+            )
+            self.calls[call_id] = call
+        if event.get("name"):
+            call.name = str(event["name"])
+        if event.get("arguments"):
+            call.arguments = str(event["arguments"])
+        if not call.response_id:
+            call.response_id = str(event.get("response_id") or self.active_response_id or "")
+        self.response_calls.setdefault(call.response_id, set()).add(call_id)
+        if call.task is not None:
+            return
+        call.task = asyncio.create_task(self._run_tool(call), name=f"tool-{call_id}")
+        self.tool_tasks.add(call.task)
+        call.task.add_done_callback(self.tool_tasks.discard)
+
+    async def _run_tool(self, call: _ToolCall) -> None:
+        if self.exclusion_rect is not None:
+            layout.current_exclusion_rect.set(self.exclusion_rect)
+        output = self.tool_results.get(call.call_id)
+        if output is None:
+            try:
+                async with session_scope() as db:
+                    result = await self._tools().execute(
+                        db,
+                        self.lesson_id,
+                        call.name,
+                        call.arguments,
+                        call_id=call.call_id,
+                        source="grok_tool",
+                    )
+            except Exception:
+                logger.exception("tool execution failed lesson=%s call=%s", self.lesson_id, call.call_id)
+                result = {
+                    "ok": False,
+                    "error": "internal_error",
+                    "message": "the board operation could not be completed",
+                    "retryable": False,
+                }
+            output = json.dumps(result)[:MAX_TOOL_RESULT_CHARS]
+            self.tool_results[call.call_id] = output
+            # Bounded idempotency cache: a long lesson keeps recent calls only.
+            while len(self.tool_results) > 256:
+                oldest = next(iter(self.tool_results))
+                self.tool_results.pop(oldest, None)
+        grok = self.grok
+        if grok is not None and grok.is_connected:
+            try:
+                await grok.send_tool_output(call.call_id, output, request_continuation=False)
+            except Exception:  # pragma: no cover - reconnect handles it
+                logger.warning("tool output delivery failed lesson=%s", self.lesson_id, exc_info=True)
+        self.completed_calls.add(call.call_id)
+        await self._maybe_continue(call.response_id)
+
+    async def _maybe_continue(self, response_id: str) -> None:
+        if not response_id or response_id in self.continuation_sent:
+            return
+        if response_id in self.interrupted_responses:
+            return
+        call_ids = self.response_calls.get(response_id, set())
+        if not call_ids:
+            return
+        if any(call_id not in self.completed_calls for call_id in call_ids):
+            return
+        self.continuation_sent.add(response_id)
+        grok = self.grok
+        if grok is not None and grok.is_connected:
+            try:
+                await grok.request_response()
+            except Exception:  # pragma: no cover
+                logger.warning("continuation request failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _on_response_done(self, event: dict[str, Any]) -> None:
+        response = event.get("response")
+        response_id = str(
+            (response or {}).get("id") if isinstance(response, Mapping) else ""
+        ) or str(event.get("response_id") or self.active_response_id or "")
+        await self._count_usage(event, response_id)
+        await _send_json(
+            self.websocket,
+            {MSG_TYPE: MSG_AUDIO_DONE, "response_id": response_id},
+        )
+        await _send_json(
+            self.websocket,
+            {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
+        )
+        if response_id == self.active_response_id:
+            self.active_response_id = None
+        # A response whose tools were all settled may still need one
+        # continuation (tool results were sent after response.done).
+        if response_id and response_id in self.response_calls:
+            await self._maybe_continue(response_id)
+
+    async def _on_response_cancelled(self, event: dict[str, Any]) -> None:
+        response_id = str(event.get("response_id") or self.active_response_id or "")
+        if response_id:
+            self.interrupted_responses.add(response_id)
+        if response_id == self.active_response_id:
+            self.active_response_id = None
+        await _send_json(
+            self.websocket,
+            {MSG_TYPE: MSG_AUDIO_TRUNCATED, "response_id": response_id, "reason": "cancelled"},
+        )
+
+    # -- board tools -------------------------------------------------------
+    def _tools(self) -> BoardTools:
+        if self.tools is None:
+            self.tools = BoardTools(self.hub.board)
+        return self.tools
+
+    # -- usage + billing ---------------------------------------------------
+    async def _count_usage(self, event: dict[str, Any], response_id: str) -> None:
+        if response_id:
+            if response_id in self.usage_response_ids:
+                return
+            self.usage_response_ids.add(response_id)
+            if len(self.usage_response_ids) > 512:
+                self.usage_response_ids = set(list(self.usage_response_ids)[-256:])
+        response = event.get("response")
+        usage = response.get("usage") if isinstance(response, Mapping) else None
+        if not isinstance(usage, Mapping):
+            usage = event.get("usage")
+        if not isinstance(usage, Mapping):
+            await self._flush_session_stats()
+            return
+        input_tokens = int(usage.get("input_tokens") or 0)
+        output_tokens = int(usage.get("output_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or 0)
+        if not input_tokens and not output_tokens and total_tokens:
+            input_tokens = total_tokens
+        self.usage_input_tokens += input_tokens
+        self.usage_output_tokens += output_tokens
+        self.usage_content_tokens += max(
+            0, input_tokens - self.prev_usage_input_tokens
+        ) + output_tokens
+        self.prev_usage_input_tokens = input_tokens
+        logger.info(
+            "grok usage lesson=%s response_id=%s input_tokens=%s output_tokens=%s",
+            self.lesson_id,
+            response_id,
+            input_tokens,
+            output_tokens,
+        )
+        await self._flush_session_stats()
+
+    async def _flush_session_stats(self) -> None:
+        now = time.monotonic()
+        delta_seconds = max(0, int(now - self.stats_last_flush_at))
+        delta_input = self.usage_input_tokens
+        delta_output = self.usage_output_tokens
+        delta_content = self.usage_content_tokens
+        if not (delta_seconds or delta_input or delta_output or delta_content):
+            return
+        try:
+            async with session_scope() as db:
+                result = await db.execute(
+                    sa_update(Lesson)
+                    .where(Lesson.id == self.lesson_id)
+                    .values(
+                        input_tokens=Lesson.input_tokens + delta_input,
+                        output_tokens=Lesson.output_tokens + delta_output,
+                        live_seconds=Lesson.live_seconds + delta_seconds,
+                        content_tokens=Lesson.content_tokens + delta_content,
+                    )
+                )
+            if result.rowcount == 1:
+                self.usage_input_tokens -= delta_input
+                self.usage_output_tokens -= delta_output
+                self.usage_content_tokens -= delta_content
+                self.stats_last_flush_at += delta_seconds
+        except Exception:  # pragma: no cover - stats are best effort
+            logger.warning("session stats flush failed lesson=%s", self.lesson_id, exc_info=True)
+
+    @staticmethod
+    def _billing_payload(msg_type: str, lesson_id: str, decision: Any) -> dict[str, Any]:
+        return {
+            MSG_TYPE: msg_type,
+            "lesson_id": lesson_id,
+            "minute_index": decision.minute_index,
+            "billed_minutes": decision.billed_minutes,
+            "reason": decision.reason,
+            "subscription_status": decision.subscription_status,
+            "period_limit_minutes": decision.period_limit_minutes,
+            "period_seconds_used": decision.period_seconds_used,
+            "period_seconds_remaining": decision.period_seconds_remaining,
+            "period_minutes_remaining": decision.period_seconds_remaining // 60,
+            "period_end": decision.period_end.isoformat() if decision.period_end else None,
+            "cancel_at_period_end": decision.cancel_at_period_end,
+        }
+
+    async def _begin_billing(self) -> bool:
+        async with session_scope() as db:
+            decision = await live_billing.begin_live_billing(
+                db, self.student_id, self.lesson_id, self.settings
+            )
+        self.billing_enabled = decision.enabled
+        self.billing_prepaid = decision.credit_seconds == 0
+        if decision.enabled and not decision.allowed:
+            await _send_json(
+                self.websocket,
+                self._billing_payload(MSG_BILLING_EXHAUSTED, self.lesson_id, decision),
+            )
+            await self.websocket.close(
+                code=CLOSE_BILLING_EXHAUSTED,
+                reason=decision.reason or "subscription_exhausted",
+            )
+            return False
+        if decision.enabled:
+            self.billing_deadline = time.monotonic() + (
+                decision.credit_seconds or live_billing.MINUTE_SECONDS
+            )
+            await _send_json(
+                self.websocket,
+                self._billing_payload(MSG_BILLING_TICK, self.lesson_id, decision),
+            )
+        return True
+
+    async def _billing_loop(self) -> None:
+        try:
+            while not self.closed.is_set():
+                wait = self.billing_deadline - time.monotonic()
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if self.closed.is_set():
+                    return
+                async with session_scope() as db:
+                    decision = await live_billing.charge_next_minute(
+                        db, self.student_id, self.lesson_id, self.settings
+                    )
+                if not decision.enabled:
+                    return
+                if decision.allowed:
+                    self.billing_prepaid = True
+                    next_deadline = self.billing_deadline + live_billing.MINUTE_SECONDS
+                    now = time.monotonic()
+                    self.billing_deadline = (
+                        next_deadline if next_deadline > now else now + live_billing.MINUTE_SECONDS
+                    )
+                    await _send_json(
+                        self.websocket,
+                        self._billing_payload(MSG_BILLING_TICK, self.lesson_id, decision),
+                    )
+                    continue
+                await _send_json(
+                    self.websocket,
+                    self._billing_payload(MSG_BILLING_EXHAUSTED, self.lesson_id, decision),
+                )
+                self.lesson_finished = True
+                try:
+                    async with session_scope() as db:
+                        lesson = await db.get(Lesson, self.lesson_id)
+                        if lesson is not None:
+                            await lessons_service.end_lesson(
+                                db, lesson, reason="subscription_exhausted"
+                            )
+                except Exception:  # pragma: no cover
+                    logger.warning("end lesson on billing exhaustion failed", exc_info=True)
+                try:
+                    await self.websocket.close(
+                        code=CLOSE_BILLING_EXHAUSTED,
+                        reason=decision.reason or "subscription_exhausted",
+                    )
+                except Exception:  # pragma: no cover
+                    pass
+                return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover
+            logger.warning("billing loop failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _store_billing_credit(self) -> None:
+        if not self.billing_enabled or not self.billing_deadline:
+            return
+        remaining = self.billing_deadline - time.monotonic()
+        self.billing_deadline = 0.0
+        release = int(remaining) if self.billing_prepaid else 0
+        self.billing_prepaid = False
+        if remaining <= 1 or remaining >= live_billing.MINUTE_SECONDS:
+            return
+        try:
+            async with session_scope() as db:
+                await live_billing.store_billing_credit(
+                    db,
+                    self.lesson_id,
+                    remaining,
+                    student_id=self.student_id,
+                    release_seconds=release,
+                )
+        except Exception:  # pragma: no cover - credit is best effort
+            logger.warning("bank billing credit failed lesson=%s", self.lesson_id, exc_info=True)
+
+    # -- lifecycle ---------------------------------------------------------
+    async def _end_lesson(self, reason: str) -> None:
+        if self.lesson_finished:
+            return
+        self.lesson_finished = True
+        await self._flush_session_stats()
+        try:
+            async with session_scope() as db:
+                lesson = await db.get(Lesson, self.lesson_id)
+                if lesson is None:
+                    return
+                await graph_service.finish_lesson(db, self.lesson_id, reason)
+                detail = _detail_dict(await lessons_service.build_lesson_detail(db, lesson))
+                board_envelope = _jsonable(
+                    await get_board_snapshot(db, lesson, include_events=True)
+                )
+            await _send_json(
+                self.websocket,
+                {
+                    MSG_TYPE: MSG_SESSION_ENDED,
+                    "reason": reason,
+                    "needs_notes_prompt": True,
+                    "lesson": detail,
+                    "board": board_envelope,
+                },
+            )
+        except Exception:  # pragma: no cover
+            logger.exception("end lesson failed lesson=%s", self.lesson_id)
+            await _send_error(self.websocket, "internal_error", "could not end lesson")
+
+    async def _teardown(self) -> None:
+        self.closed.set()
+        await self._flush_session_stats()
+        await self._store_billing_credit()
+        if self.billing_task is not None:
+            self.billing_task.cancel()
+            self.billing_task = None
+        if self.grok_task is not None:
+            self.grok_task.cancel()
+            self.grok_task = None
+        for task in list(self.tool_tasks):
+            # Committed board content is never rolled back; the tasks simply
+            # finish on their own. We do not cancel them here.
+            task.add_done_callback(lambda _t: None)
+        if self.grok is not None:
+            try:
+                await self.grok.close()
+            except Exception:  # pragma: no cover
+                logger.debug("Grok close failed", exc_info=True)
+        await _send_json(
+            self.websocket,
+            {MSG_TYPE: MSG_MIC_LOCK, "lesson_id": self.lesson_id, "request_id": "grok-live", "reason": "disconnected"},
+        )
+        async with self.hub.lock:
+            if self.hub.sockets.get(self.lesson_id) is self:
+                self.hub.sockets.pop(self.lesson_id, None)
+        try:
+            if self.websocket.client_state == WebSocketState.CONNECTED:
+                await self.websocket.close()
+        except Exception:  # pragma: no cover
+            pass
+
+    # -- publisher interface ----------------------------------------------
+    async def send_board_event(self, event: dict[str, Any]) -> None:
+        await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_EVENT, "event": event})
+
+    async def send_board_snapshot(self, envelope: dict[str, Any]) -> None:
+        await _send_json(
+            self.websocket, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope}
+        )
+
+    async def send_lesson_state(self, state: dict[str, Any]) -> None:
+        await _send_json(self.websocket, {MSG_TYPE: MSG_LESSON_STATE, "lesson": state})
+
+
+class LessonVoiceHub:
+    """Process-wide registry of live lesson sockets + board publish sink."""
+
+    def __init__(self) -> None:
+        self.sockets: dict[str, LessonVoiceSession] = {}
+        self.voice_sockets: dict[str, Any] = {}
+        self.lock = asyncio.Lock()
+        self.board = BoardService(publisher=self)
+
+    def bind_board(self, board: BoardService) -> None:
+        self.board = board
+        board.set_publisher(self)
+
+    async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
+        session = self.sockets.get(lesson_id)
+        if session is not None:
+            await session.send_board_event(event)
+
+    async def publish_board_snapshot(self, lesson_id: str, envelope: dict[str, Any]) -> None:
+        session = self.sockets.get(lesson_id)
+        if session is not None:
+            await session.send_board_snapshot(envelope)
+
+    async def publish_lesson_state(self, lesson_id: str, lesson_state: dict[str, Any]) -> None:
+        session = self.sockets.get(lesson_id)
+        if session is not None:
+            await session.send_lesson_state(lesson_state)
+
+    async def publish_lesson_event(
+        self, lesson_id: str, event_type: str, payload: dict[str, Any]
+    ) -> None:
+        session = self.sockets.get(lesson_id)
+        if session is not None:
+            await _send_json(
+                session.websocket,
+                {MSG_TYPE: "lesson.event", "event_type": event_type, "payload": payload},
+            )
+
+
+__all__ = [
+    "CLOSE_BILLING_EXHAUSTED",
+    "CLOSE_FORBIDDEN",
+    "CLOSE_LESSON_ENDED",
+    "CLOSE_PROVIDER_UNAVAILABLE",
+    "CLOSE_SUPERSEDED",
+    "LessonVoiceHub",
+    "LessonVoiceSession",
+]
