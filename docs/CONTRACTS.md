@@ -558,6 +558,8 @@ class BoardViewportController extends ChangeNotifier {
   void panByPixels(double dx);
   Future<void> returnToLive();
   void suspendFollow();
+  void saveViewport(String lessonKey);
+  void restoreViewport(String lessonKey);
 }
 ```
 

@@ -172,6 +172,7 @@ class _LiveScreenState extends State<LiveScreen>
   bool _orientationRequested = false;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
+  bool _viewportRestored = false;
 
   /// True while board-driven extent/bounds updates are being applied. Those
   /// updates notify the viewport listener too, but they are not the student
@@ -332,6 +333,8 @@ class _LiveScreenState extends State<LiveScreen>
     _boardController.removeListener(_syncCanvasViewport);
     _boardController.dispose();
     _viewportController.removeListener(_onCanvasViewportChanged);
+    final lessonKey = _lessonId;
+    if (lessonKey != null) _viewportController.saveViewport(lessonKey);
     _viewportController.dispose();
     unawaited(DeviceOrientationPolicy.restore());
     super.dispose();
@@ -566,6 +569,16 @@ class _LiveScreenState extends State<LiveScreen>
       _boundsSyncFollow = false;
       if (!mounted) return;
       _syncBoardViewportBounds();
+      if (!_viewportRestored && _viewportController.contentBounds != null) {
+        _viewportRestored = true;
+        final lessonKey = _lessonId;
+        if (lessonKey != null &&
+            _viewportController.hasSavedViewport(lessonKey)) {
+          // Reconnecting to a lesson returns the student to where they were
+          // reading; following stays suspended until "Back to live".
+          _viewportController.restoreViewport(lessonKey);
+        }
+      }
       if (shouldFollow &&
           _viewportController.followLatest &&
           !_viewportController.isManuallyInteracting) {

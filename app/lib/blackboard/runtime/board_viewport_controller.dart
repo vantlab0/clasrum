@@ -51,7 +51,6 @@ class BoardViewportController extends ChangeNotifier {
   Size? _viewportSize;
   BoardRect? _contentBounds;
   double _cameraX = 0.0;
-  double _savedCameraX = 0.0;
   bool _followLatest = true;
   bool _manuallyInteracting = false;
   bool _animationInProgress = false;
@@ -215,14 +214,24 @@ class BoardViewportController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Remember the current camera so it can be restored after a rebuild.
-  void saveViewport() {
-    _savedCameraX = _cameraX;
+  /// Last camera per lesson, preserved across screen reconnects.
+  static final Map<String, double> _savedCameras = <String, double>{};
+
+  /// Remember the current camera for [lessonKey].
+  void saveViewport(String lessonKey) {
+    _savedCameras[lessonKey] = _cameraX;
   }
 
-  /// Restore the last saved camera position (clamped to the current world).
-  void restoreViewport() {
-    _cameraX = _clamp(_savedCameraX);
+  bool hasSavedViewport(String lessonKey) => _savedCameras.containsKey(lessonKey);
+
+  /// Restore the last camera for [lessonKey], suspending auto-follow so the
+  /// student's exploration position is not immediately yanked away.
+  void restoreViewport(String lessonKey) {
+    final saved = _savedCameras[lessonKey];
+    if (saved == null) return;
+    _cancelAnimation();
+    _cameraX = _clamp(saved);
+    _followLatest = false;
     notifyListeners();
   }
 

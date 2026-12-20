@@ -156,10 +156,15 @@ void main() {
         ..onViewportSizeChanged(const Size(400, 400))
         ..onContentBoundsChanged(const BoardRect(0, 0, 4.0, 1.0))
         ..setCameraX(1.5);
-      c.saveViewport();
+      c.saveViewport('lesson-a');
       c.setCameraX(0.0);
-      c.restoreViewport();
+      c.restoreViewport('lesson-a');
       expect(c.cameraX, closeTo(1.5, 1e-6));
+      expect(c.followLatest, isFalse);
+      // A different lesson has no saved camera.
+      c.resumeFollow();
+      c.restoreViewport('lesson-b');
+      expect(c.followLatest, isTrue);
     });
   });
 
