@@ -151,50 +151,6 @@ void main() {
       expect(RealtimeClient.boardClearPayload(sequence: -1)['sequence'], 0);
     });
 
-    test('page transition request carries idempotent transition id', () {
-      final payload = RealtimeClient.pageTransitionRequestPayload(
-        transitionId: 'pt-9',
-        atSequence: 42,
-        currentPage: 1,
-      );
-      expect(payload, <String, dynamic>{
-        'type': 'board.page_transition_request',
-        'transition_id': 'pt-9',
-        'at_sequence': 42,
-        'current_page': 1,
-        'reason': 'client_full',
-      });
-      expect(
-        RealtimeClient.pageTransitionRequestPayload(
-          transitionId: 'pt-9',
-          atSequence: -2,
-        )['at_sequence'],
-        0,
-      );
-    });
-
-    test('viewport_full report is clamped and carries measured rect', () {
-      final payload = RealtimeClient.viewportFullPayload(
-        sequence: -3,
-        coverage: 1.4,
-        visibleRect: const BoardRect(0.1, 0.2, 0.8, 0.7),
-        scale: 9.0,
-        offset: const Offset(0.25, 0.5),
-        narrow: true,
-        contentExtent: 2.4,
-        reason: 'scroll_bottom',
-      );
-      expect(payload['type'], 'board.viewport_full');
-      expect(payload['sequence'], 0);
-      expect(payload['coverage'], 1.0);
-      expect(payload['scale'], 2.0);
-      expect(payload['visible_rect'],
-          <String, dynamic>{'x': 0.1, 'y': 0.2, 'w': 0.8, 'h': 0.7});
-      expect(payload['offset'], <String, dynamic>{'x': 0.25, 'y': 0.5});
-      expect(payload['layout_mode'], 'mobile');
-      expect(payload['content_extent'], 2.4);
-      expect(payload['reason'], 'scroll_bottom');
-    });
   });
 
   group('RealtimeMessage microphone gate', () {

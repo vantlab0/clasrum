@@ -96,7 +96,6 @@ class BoardDocument {
     Map<int, String>? pageIds,
     Map<int, double>? worldOrigins,
     List<String> warnings = const <String>[],
-    this.canvasMode = false,
   })  : _pageIds = Map<int, String>.unmodifiable(
           pageIds ?? const <int, String>{0: 'page_0'},
         ),
@@ -291,14 +290,14 @@ class BoardDocument {
 
   final Map<int, String> _pageIds;
 
-  /// Persisted world origin of each workspace (board width units). Legacy
-  /// documents have no entries here; [worldOrigins] derives packed origins
-  /// from the actual content so old lessons migrate without loss.
+  /// Persisted legacy workspace origin of each page (old page-width units).
+  /// Used only to migrate historical documents; new elements carry absolute
+  /// world positions and ignore this map.
   final Map<int, double> _worldOrigins;
 
   Map<int, double>? _resolvedWorldOrigins;
 
-  /// Resolved world origin of every workspace, persisted or migrated.
+  /// Resolved world origin of every legacy workspace (world units).
   Map<int, double> get worldOrigins =>
       _resolvedWorldOrigins ??= BoardWorldLayout.originsFor(
         _elements.values,
@@ -306,9 +305,9 @@ class BoardDocument {
       );
 
   double worldOriginOf(int pageIndex) =>
-      worldOrigins[pageIndex] ?? pageIndex.toDouble();
+      worldOrigins[pageIndex] ?? pageIndex * BoardWorldLayout.legacyAspect;
 
-  /// Total horizontal extent of the continuous world.
+  /// Right edge of the continuous world.
   double get worldExtent =>
       BoardWorldLayout.worldExtent(_elements.values, origins: worldOrigins);
 
@@ -335,90 +334,58 @@ class BoardDocument {
     return _spatialIndex = index;
   }
 
-  /// Display-only mode: every workspace is rendered side by side on one
-  /// continuous horizontal canvas. World origins come from persisted workspace
-  /// allocations, or from packed legacy content for documents that predate
-  /// world coordinates. The reducer always works on the raw document; this flag
-  /// only affects paint/lookup helpers.
-  final bool canvasMode;
-
-  BoardDocument? _canvasCopy;
-
-  BoardDocument asCanvas() =>
-      canvasMode ? this : (_canvasCopy ??= BoardDocument(
-        sessionId: sessionId,
-        revision: revision,
-        lastSequence: lastSequence,
-        elements: _elements,
-        appliedEventIds: _appliedEventIds,
-        appliedFingerprints: _appliedFingerprints,
-        createdAt: createdAt,
-        updatedAt: updatedAt,
-        activePage: activePage,
-        pageIds: _pageIds,
-        // Hand the resolved origins over so the display copy never repacks
-        // the whole lesson on every frame.
-        worldOrigins: worldOrigins,
-        warnings: _warnings,
-        canvasMode: true,
-      ));
-
+  /// Projects one element into the continuous world.
+  ///
+  /// New backend elements already carry world coordinates and pass through.
+  /// Legacy page-local elements (normalized to the viewport width) are shifted
+  /// to their workspace's world origin and their horizontal geometry is scaled
+  /// by [BoardWorldLayout.legacyAspect]. This is the single compatibility
+  /// bridge for old saved lessons - pages are never displayed separately.
   BoardElement _displayElement(BoardElement element) {
-    if (!canvasMode) return element;
-    final position = element.position;
-    if (position == null) return element;
-    final world = BoardWorldLayout.worldPositionOf(element, worldOrigins);
-    if (world == position) return element;
+    final worldSpace = element.isWorldSpace;
+    final rawPosition = element.position;
+    final localSize = element.size;
+    final worldSize = worldSpace
+        ? localSize
+        : localSize == null
+            ? null
+            : BoardSize(
+                localSize.w * BoardWorldLayout.legacyAspect,
+                localSize.h,
+              );
+    if (rawPosition == null) {
+      return worldSize == null ? element : element.copyWith(size: worldSize);
+    }
+    final world = worldSpace
+        ? rawPosition
+        : BoardWorldLayout.worldPositionOf(element, worldOrigins);
+    // Fixed vertical board: nothing may render below the board height.
+    final maxY = worldSize == null ? 1.0 : (1.0 - worldSize.h).clamp(0.0, 1.0);
+    final clampedY = world.y.clamp(0.0, maxY);
+    final position = clampedY == world.y ? world : BoardPoint(world.x, clampedY);
+    if (worldSpace && position == rawPosition && worldSize == localSize) {
+      return element;
+    }
     final payload = Map<String, dynamic>.of(element.payload)
-      ..['position'] = world.toJson();
-    return element.copyWith(position: world, payload: payload);
+      ..['position'] = position.toJson();
+    if (worldSize != null) payload['size'] = worldSize.toJson();
+    final maxWidth = asDouble(element.payload['max_width']);
+    if (!worldSpace && maxWidth != null) {
+      payload['max_width'] = maxWidth * BoardWorldLayout.legacyAspect;
+    }
+    return element.copyWith(
+      position: position,
+      size: worldSize,
+      payload: payload,
+    );
   }
 
-  bool isOnActivePage(BoardElement element) =>
-      element.isVisible &&
-      !element.isHidden &&
-      (canvasMode || element.pageIndex == activePage);
+  /// A live, visible element. Page index is historical metadata only.
+  bool _isDisplayable(BoardElement element) =>
+      element.isVisible && !element.isHidden;
 
-  /// Page id for [pageIndex] (defaults to `page_<index>`).
+  /// Page id for a legacy [pageIndex] (defaults to `page_<index>`).
   String pageIdFor(int pageIndex) => _pageIds[pageIndex] ?? 'page_$pageIndex';
-
-  /// Highest page index reached (from transitions or element stamps).
-  int get maxPage {
-    var max = activePage;
-    for (final index in _pageIds.keys) {
-      if (index > max) max = index;
-    }
-    for (final element in _elements.values) {
-      if (element.pageIndex > max) max = element.pageIndex;
-    }
-    return max;
-  }
-
-  int get pageCount => maxPage + 1;
-
-  List<int> get pageIndexes =>
-      List<int>.generate(pageCount, (i) => i, growable: false);
-
-  /// Live (non-erased) elements of [page], regardless of [activePage].
-  Iterable<BoardElement> elementsOnPage(int page) =>
-      _elements.values.where((e) => e.isVisible && e.pageIndex == page);
-
-  /// A copy of this document displaying [page] (history viewing). Sequence
-  /// state is unchanged; the copy is for rendering/preview only.
-  BoardDocument documentForPage(int page) => BoardDocument(
-        sessionId: sessionId,
-        revision: revision,
-        lastSequence: lastSequence,
-        elements: _elements,
-        appliedEventIds: _appliedEventIds,
-        appliedFingerprints: _appliedFingerprints,
-        createdAt: createdAt,
-        updatedAt: updatedAt,
-        activePage: page.clamp(0, maxPage),
-        pageIds: _pageIds,
-        worldOrigins: _worldOrigins,
-        warnings: _warnings,
-      );
 
   Map<String, BoardElement> get elements => _elements;
 
@@ -431,7 +398,7 @@ class BoardDocument {
 
   bool get isEmpty => _elements.isEmpty;
 
-  bool get hasVisibleElements => _elements.values.any(isOnActivePage);
+  bool get hasVisibleElements => _elements.values.any(_isDisplayable);
 
   /// All overlaps on the active page, including intentional ones.
   List<BoardCollision> get collisions =>
@@ -447,7 +414,7 @@ class BoardDocument {
   /// Elements actually displayed: live elements of the active page.
   /// (Previous-page elements remain in [elements] for history.)
   Iterable<BoardElement> get visibleElements =>
-      _elements.values.where(isOnActivePage).map(_displayElement);
+      _elements.values.where(_isDisplayable).map(_displayElement);
 
   /// Paint order: level ascending, then insertion order within the level.
   List<BoardElement> get elementsInPaintOrder {
@@ -455,7 +422,7 @@ class BoardDocument {
     final visible = <MapEntry<int, BoardElement>>[];
     var index = 0;
     for (final entry in entries) {
-      if (isOnActivePage(entry.value)) {
+      if (_isDisplayable(entry.value)) {
         visible.add(MapEntry<int, BoardElement>(index, _displayElement(entry.value)));
       }
       index++;
@@ -474,7 +441,7 @@ class BoardDocument {
   List<BoardElement> elementsForLayer(int layer) {
     final result = <BoardElement>[];
     for (final element in _elements.values) {
-      if (isOnActivePage(element) && element.level == layer)
+      if (_isDisplayable(element) && element.level == layer)
         result.add(_displayElement(element));
     }
     result.sort((a, b) {
@@ -515,7 +482,7 @@ class BoardDocument {
 
   List<BoardElement> get _visibleAnnotations => _annotationsCache ??=
       _elements.values
-          .where((element) => isOnActivePage(element) && element.isAnnotation)
+          .where((element) => _isDisplayable(element) && element.isAnnotation)
           .map(_displayElement)
           .toList(growable: false);
 
@@ -548,7 +515,12 @@ class BoardDocument {
       union = union == null ? bounds : union.union(bounds);
     }
     if (union == null) return null;
-    return clampToExtent ? union.clampToExtent(verticalExtent) : union;
+    return clampToExtent
+        ? union.clampToExtent(
+            verticalExtent,
+            horizontalExtent: worldExtent < 1.0 ? 1.0 : worldExtent,
+          )
+        : union;
   }
 
   BoardRect? _boundsOfId(
@@ -558,27 +530,19 @@ class BoardDocument {
     double verticalExtent = 1.0,
     bool clampToExtent = true,
   }) {
-    final element = _elements[id];
-    if (element == null || !isOnActivePage(element)) return null;
-    final localX = element.position?.x ?? 0.0;
-    final shift = canvasMode
-        ? BoardWorldLayout.worldPositionOf(element, worldOrigins).x - localX
-        : 0.0;
-    final horizontalExtent = canvasMode ? this.worldExtent : 1.0;
-    BoardRect? fit(BoardRect rect, {bool alreadyShifted = false}) {
-      final shifted = alreadyShifted || shift == 0
-          ? rect
-          : BoardRect(rect.x + shift, rect.y, rect.w, rect.h);
-      return clampToExtent
-          ? shifted.clampToExtent(verticalExtent, horizontalExtent: horizontalExtent)
-          : shifted;
-    }
+    final raw = _elements[id];
+    if (raw == null || !_isDisplayable(raw)) return null;
+    final element = _displayElement(raw);
+    final horizontalExtent = worldExtent < 1.0 ? 1.0 : worldExtent;
+    BoardRect? fit(BoardRect rect) => clampToExtent
+        ? rect.clampToExtent(verticalExtent, horizontalExtent: horizontalExtent)
+        : rect;
     // Renderer measurements take precedence for every element kind: equations,
     // graphs, draw plans and wrapped labels can all overflow their declared
-    // boxes, and the virtual extent must grow from what was actually painted.
+    // boxes, and the world extent must grow from what was actually painted.
     final measured = measuredBounds?[id];
     if (measured != null && !measured.isEmpty) {
-      return fit(measured, alreadyShifted: true);
+      return fit(measured);
     }
     final declared = element.declaredBounds;
     if (declared != null && !declared.isEmpty) {
@@ -736,6 +700,18 @@ class BoardDocument {
     return BoardDocument.empty(sessionId: session).applyAll(list);
   }
 
+  /// Highest legacy page index, kept only so old snapshots round-trip.
+  int get _legacyMaxPage {
+    var max = activePage;
+    for (final index in _pageIds.keys) {
+      if (index > max) max = index;
+    }
+    for (final element in _elements.values) {
+      if (element.pageIndex > max) max = element.pageIndex;
+    }
+    return max;
+  }
+
   Map<String, dynamic> toJson() => <String, dynamic>{
         'session_id': sessionId,
         'revision': revision,
@@ -744,7 +720,7 @@ class BoardDocument {
             _elements.values.map((element) => element.toJson()).toList(),
         'active_page': activePage,
         'pages': <Map<String, dynamic>>[
-          for (var i = 0; i <= maxPage; i++)
+          for (var i = 0; i <= _legacyMaxPage; i++)
             <String, dynamic>{
               'page_index': i,
               'page_id': pageIdFor(i),
@@ -753,7 +729,7 @@ class BoardDocument {
         ],
         'world': <String, dynamic>{
           'origins': <String, double>{
-            for (final entry in worldOrigins.entries)
+            for (final entry in _worldOrigins.entries)
               entry.key.toString(): entry.value,
           },
           'extent': worldExtent,

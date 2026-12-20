@@ -37,10 +37,8 @@ enum RealtimeMessageType {
   startupStatus,
   billingTick,
   billingExhausted,
-  /// One envelope of the segment-based teaching engine (lesson.segment.ready,
-  /// board.svg.ready, tutor.interrupted, ...). The full envelope is available
-  /// through [RealtimeMessage.teachingEventEnvelope].
-  teachingEvent,
+  sessionRecovering,
+  sessionRestored,
   unknown,
 }
 
@@ -146,45 +144,6 @@ class RealtimeMessage {
     return id == null ? null : <String>[id];
   }
 
-  /// Full teaching envelope (`{event_id, schema_version, event_type, ...}`)
-  /// for [RealtimeMessageType.teachingEvent] messages.
-  Map<String, dynamic>? get teachingEventEnvelope =>
-      payload['event'] is Map
-          ? Map<String, dynamic>.from(payload['event'] as Map)
-          : null;
-
-  String? get teachingEventType {
-    final envelope = teachingEventEnvelope;
-    return (envelope?['event_type'] ?? payload['event_type'] ?? payload['type'])
-        ?.toString();
-  }
-
-  String? get teachingEventId {
-    final envelope = teachingEventEnvelope;
-    return (envelope?['event_id'] ?? payload['event_id'])?.toString();
-  }
-
-  int? get teachingEventSequence {
-    final envelope = teachingEventEnvelope;
-    final raw = envelope?['sequence'] ?? payload['sequence'];
-    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
-  }
-
-  Map<String, dynamic> get teachingEventPayload {
-    final envelope = teachingEventEnvelope;
-    final raw = envelope?['payload'] ?? payload['payload'];
-    return raw is Map ? Map<String, dynamic>.from(raw) : <String, dynamic>{};
-  }
-
-  String? get teachingOperationId {
-    final envelope = teachingEventEnvelope;
-    return (envelope?['operation_id'] ?? payload['operation_id'])?.toString();
-  }
-
-  String? get teachingSegmentId {
-    final envelope = teachingEventEnvelope;
-    return (envelope?['segment_id'] ?? payload['segment_id'])?.toString();
-  }
 }
 
 /// Connection state exposed to the UI.
@@ -363,55 +322,6 @@ class RealtimeClient extends ChangeNotifier {
     await _send({'type': 'board.request_snapshot'});
   }
 
-  /// Report that the measured, visible board screen is full.
-  ///
-  /// The server owns the wipe so snapshots, replay and the tutor's context stay
-  /// authoritative; this is only a measurement report, never a local clear.
-  Future<void> reportViewportFull({
-    required int sequence,
-    required double coverage,
-    required BoardRect visibleRect,
-    required double scale,
-    required Offset offset,
-    bool narrow = false,
-    double contentExtent = 1.0,
-    String reason = 'scroll_bottom',
-  }) async {
-    await _send(viewportFullPayload(
-      sequence: sequence,
-      coverage: coverage,
-      visibleRect: visibleRect,
-      scale: scale,
-      offset: offset,
-      narrow: narrow,
-      contentExtent: contentExtent,
-      reason: reason,
-    ));
-  }
-
-  @visibleForTesting
-  static Map<String, dynamic> viewportFullPayload({
-    required int sequence,
-    required double coverage,
-    required BoardRect visibleRect,
-    required double scale,
-    required Offset offset,
-    bool narrow = false,
-    double contentExtent = 1.0,
-    String reason = 'scroll_bottom',
-  }) =>
-      <String, dynamic>{
-        'type': 'board.viewport_full',
-        'sequence': sequence < 0 ? 0 : sequence,
-        'coverage': coverage.clamp(0.0, 1.0),
-        'visible_rect': visibleRect.toJson(),
-        'scale': scale.clamp(0.5, 2.0),
-        'offset': {'x': offset.dx, 'y': offset.dy},
-        'layout_mode': narrow ? 'mobile' : 'desktop',
-        'content_extent': contentExtent < 1.0 ? 1.0 : contentExtent,
-        'reason': reason,
-      };
-
   /// Ask the server to persist a full-board clear for the student.
   ///
   /// The server broadcasts the resulting `clear` event, which the board applies
@@ -420,104 +330,12 @@ class RealtimeClient extends ChangeNotifier {
     await _send(boardClearPayload(sequence: sequence));
   }
 
-  /// Confirm that a segment-engine board operation was rendered locally.
-  ///
-  /// The backend owns the operation id, board event id and sequence; the
-  /// client only reports the outcome (never allocates ids).
-  Future<void> ackBoardOperation({
-    required String operationId,
-    required String eventId,
-    required int sequence,
-    String status = 'rendered',
-    String? error,
-  }) async {
-    await _send(boardOperationAckPayload(
-      operationId: operationId,
-      eventId: eventId,
-      sequence: sequence,
-      status: status,
-      error: error,
-    ));
-  }
-
-  @visibleForTesting
-  static Map<String, dynamic> boardOperationAckPayload({
-    required String operationId,
-    required String eventId,
-    required int sequence,
-    String status = 'rendered',
-    String? error,
-  }) =>
-      <String, dynamic>{
-        'type': 'board.operation.ack',
-        'operation_id': operationId,
-        'event_id': eventId,
-        'sequence': sequence < 0 ? 0 : sequence,
-        'status': status,
-        if (error != null) 'error': error,
-      };
-
-  /// Pause the segment engine (keeps cursor + board, stops the tutor).
-  Future<void> pauseTeaching({String reason = 'student'}) async {
-    await _send(<String, dynamic>{'type': 'teaching.pause', 'reason': reason});
-  }
-
-  /// Resume a paused segment-engine lesson from its persisted cursor.
-  Future<void> resumeTeaching() async {
-    await _send(<String, dynamic>{'type': 'teaching.resume'});
-  }
-
   @visibleForTesting
   static Map<String, dynamic> boardClearPayload({required int sequence}) =>
       <String, dynamic>{
         'type': 'board.clear',
         'sequence': sequence < 0 ? 0 : sequence,
       };
-
-  /// Ask the server to allocate a fresh board page (old page slides away
-  /// and stays in lesson history). Idempotent by [transitionId]: retries
-  /// with the same id resend the originally committed transition.
-  Future<void> requestPageTransition({
-    required String transitionId,
-    required int atSequence,
-    int? currentPage,
-    String reason = 'client_full',
-  }) async {
-    await _send(pageTransitionRequestPayload(
-      transitionId: transitionId,
-      atSequence: atSequence,
-      currentPage: currentPage,
-      reason: reason,
-    ));
-  }
-
-  @visibleForTesting
-  static Map<String, dynamic> pageTransitionRequestPayload({
-    required String transitionId,
-    required int atSequence,
-    int? currentPage,
-    String reason = 'client_full',
-  }) =>
-      <String, dynamic>{
-        'type': 'board.page_transition_request',
-        'transition_id': transitionId,
-        'at_sequence': atSequence < 0 ? 0 : atSequence,
-        if (currentPage != null) 'current_page': currentPage,
-        'reason': reason,
-      };
-
-  /// Confirm a page-transition event was applied locally (completion half
-  /// of the transition protocol).
-  Future<void> ackPageTransition({
-    required String transitionId,
-    required int sequence,
-  }) async {
-    await _send(<String, dynamic>{
-      'type': 'board.page_transition_ack',
-      'transition_id': transitionId,
-      'sequence': sequence,
-    });
-  }
 
   /// Report the avatar exclusion rect (normalized board coords) so the
   /// backend layout engine never places content under the tutor avatar.
@@ -925,28 +743,10 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.billingTick;
       case 'billing.exhausted':
         return RealtimeMessageType.billingExhausted;
-      case 'lesson.plan.ready':
-      case 'lesson.segment.ready':
-      case 'lesson.segment.started':
-      case 'lesson.paused':
-      case 'lesson.resumed':
-      case 'lesson.completed':
-      case 'speech.started':
-      case 'speech.audio.delta':
-      case 'speech.completed':
-      case 'speech.cancelled':
-      case 'board.operation.pending':
-      case 'board.write':
-      case 'board.svg.ready':
-      case 'board.operation.completed':
-      case 'board.operation.failed':
-      case 'student.transcript':
-      case 'tutor.interrupted':
-      case 'tutor.answer.started':
-      case 'tutor.resumed':
       case 'session.recovering':
+        return RealtimeMessageType.sessionRecovering;
       case 'session.restored':
-        return RealtimeMessageType.teachingEvent;
+        return RealtimeMessageType.sessionRestored;
       case 'error':
       case 'session.error':
         return RealtimeMessageType.error;

@@ -73,7 +73,7 @@ void main() {
         body: SizedBox(
           width: 800,
           height: 600,
-          child: BlackboardView(controller: controller, canvasMode: true),
+          child: BlackboardView(controller: controller),
         ),
       ),
     ));

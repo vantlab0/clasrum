@@ -343,9 +343,8 @@ void main() {
     test('offscreen plan elements are culled and placement maps bounds', () {
       final plan = DrawingPlan.parse(_basePlan());
 
-      final scrolled = BoardTransform
-          .fromSize(const ui.Size(800, 600), logicalExtent: 3.0)
-          .withViewport(offset: ui.Offset(0, 2.0));
+      final scrolled =
+          BoardTransform.fromSize(const ui.Size(800, 600), cameraX: 3.0);
       final offscreenRecorder = ui.PictureRecorder();
       final offscreenResult = GenerativeDrawingRenderer.render(
         ui.Canvas(offscreenRecorder),

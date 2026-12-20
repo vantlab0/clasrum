@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pwony/blackboard/blackboard.dart';
 
-BoardEvent _event(int sequence, double y) {
+BoardEvent _event(int sequence, double y, {double x = 0.06}) {
   return BoardEvent.fromJson(<String, dynamic>{
     'event_id': 'matrix_$sequence',
     'session_id': 'sess_matrix',
@@ -12,7 +12,8 @@ BoardEvent _event(int sequence, double y) {
     'payload': <String, dynamic>{
       'text': 'Lesson step $sequence',
       'style': 'body',
-      'position': <String, dynamic>{'x': 0.06, 'y': y},
+      'coordinate_space': 'world',
+      'position': <String, dynamic>{'x': x, 'y': y},
       'size': <String, dynamic>{'w': 0.5, 'h': 0.07},
     },
     'created_at': '2026-11-28T00:00:00.000Z',
@@ -39,8 +40,8 @@ void main() {
       controller.enqueueAll(<BoardEvent>[
         _event(1, 0.08),
         _event(2, 0.24),
-        // A virtual tail must extend the board instead of being clamped away.
-        _event(3, 1.4),
+        // The world extends to the right instead of stacking vertically.
+        _event(3, 0.24, x: 3.4),
       ]);
       await controller.waitForIdle();
 
@@ -57,12 +58,10 @@ void main() {
 
       expect(find.byType(BlackboardView), findsOneWidget);
       expect(tester.takeException(), isNull);
-      final virtualBounds = controller.document.boundsOf(
-        <String>{'item_3'},
-        verticalExtent: 2.0,
-      );
-      expect(virtualBounds, isNotNull);
-      expect(virtualBounds!.y, closeTo(1.4, 0.0001));
+      final worldBounds = controller.document.boundsOf(<String>{'item_3'});
+      expect(worldBounds, isNotNull);
+      expect(worldBounds!.x, closeTo(3.4, 0.0001));
+      expect(worldBounds.bottom, lessThanOrEqualTo(1.0));
     });
   }
 }

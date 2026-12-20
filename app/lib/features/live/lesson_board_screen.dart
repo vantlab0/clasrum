@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert' as convert;
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
@@ -43,7 +42,6 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
   bool _loading = true;
   String? _error;
   String? _statsLabel;
-  double _gestureBaseScale = 1.0;
 
   @override
   void initState() {
@@ -79,8 +77,11 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
       final envelope =
           convert.jsonDecode(boardResponse.body) as Map<String, dynamic>;
       _board.loadSnapshot(BoardDocument.fromSnapshotEnvelope(envelope));
-      _viewport
-          .setHorizontalExtent(math.max(1.0, _board.liveDocument.worldExtent));
+      _viewport.onContentBoundsChanged(
+        _board.document.boundsOf(
+          _board.document.visibleElements.map((element) => element.elementId),
+        ),
+      );
 
       // Best-effort stats line (time spent + tokens for this session).
       String? stats;
@@ -183,35 +184,16 @@ class _LessonBoardScreenState extends State<LessonBoardScreen> {
                           ),
                         )
                       : GestureDetector(
+                          onPanStart: (_) => _viewport.onManualInteractionStart(),
                           onPanUpdate: (details) {
-                            final size = MediaQuery.sizeOf(context);
-                            if (size.width <= 0 || size.height <= 0) return;
-                            _viewport.setViewport(
-                              _viewport.offset +
-                                  Offset(
-                                    details.delta.dx / size.width,
-                                    details.delta.dy / size.height,
-                                  ),
-                              _viewport.scale,
-                              userInitiated: true,
-                            );
+                            _viewport.panByPixels(details.delta.dx);
                           },
-                          onScaleStart: (_) {
-                            _gestureBaseScale = _viewport.scale;
-                          },
-                          onScaleUpdate: (details) {
-                            _viewport.setViewport(
-                              _viewport.offset,
-                              (_gestureBaseScale * details.scale)
-                                  .clamp(0.5, 2.0),
-                              userInitiated: true,
-                            );
-                          },
+                          onPanEnd: (_) => _viewport.onManualInteractionEnd(),
+                          onPanCancel: () => _viewport.onManualInteractionEnd(),
                           child: BlackboardView(
                             controller: _board,
                             viewportController: _viewport,
                             interactive: false,
-                            canvasMode: true,
                           ),
                         ),
             ),

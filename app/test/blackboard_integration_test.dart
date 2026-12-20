@@ -172,8 +172,10 @@ void main() {
     // of filling the whole board, so its bounds cannot overlap the prose.
     final planBounds = controller.renderCache.bounds['visual'];
     expect(planBounds, isNotNull);
-    expect(planBounds!.x, greaterThan(0.55));
-    expect(planBounds.x + planBounds.w, lessThan(0.93));
+    // Legacy page-local geometry is projected into the world: x/w are scaled
+    // by the reference aspect, y/h are unchanged.
+    expect(planBounds!.x, greaterThan(0.9));
+    expect(planBounds.x + planBounds.w, lessThan(2.0));
     expect(planBounds.y, greaterThan(0.18));
     expect(planBounds.bottom, lessThan(0.48));
   });
@@ -236,18 +238,20 @@ void main() {
     expect(grouped.unrelatedCollisions, isEmpty);
   });
 
-  test('small-screen transform keeps every normalized element inside bounds', () {
+  test('small-screen transform keeps every element vertically inside bounds', () {
     final transform = BoardTransform.fromSize(const Size(390, 780));
     final document = BoardDocument.empty(sessionId: 'sess_integration')
         .applyAll(_lessonEvents());
     for (final element in document.visibleElements) {
-      final bounds = element.declaredBounds ??
-          BoardBoundsEstimator.estimate(element)?.clampToExtent(1.0);
+      final bounds = element.declaredBounds ?? BoardBoundsEstimator.estimate(element);
       if (bounds == null) continue;
+      // The world is continuous horizontally, so content may extend past the
+      // portrait viewport width; it is clipped, never squashed. Vertically the
+      // board is fixed: everything must stay inside one height.
+      expect(bounds.y, greaterThanOrEqualTo(-1.0));
+      expect(bounds.bottom, lessThanOrEqualTo(1.0 + 1e-6));
       final pixels = transform.rectToPixels(bounds);
-      expect(pixels.left, greaterThanOrEqualTo(-1));
       expect(pixels.top, greaterThanOrEqualTo(-1));
-      expect(pixels.right, lessThanOrEqualTo(391));
       expect(pixels.bottom, lessThanOrEqualTo(781));
     }
   });

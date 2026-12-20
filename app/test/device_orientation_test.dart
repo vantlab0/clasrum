@@ -3,6 +3,7 @@ import 'dart:ui' show Size;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pwony/blackboard/blackboard.dart';
+import 'package:pwony/blackboard/model/board_transform.dart';
 import 'package:pwony/features/live/device_orientation.dart';
 
 void main() {
@@ -23,11 +24,20 @@ void main() {
       expect(DeviceOrientationPolicy.isPhone(const Size(390, 780)), isTrue);
     });
 
-    test('phone portrait never uses the vertical teaching reflow', () {
-      // Landscape-first phones show the rotate screen instead of stacking the
-      // board into a portrait column.
-      expect(BoardVerticalLayout.isNarrow(const Size(390, 780)), isFalse);
-      expect(BoardVerticalLayout.isNarrow(const Size(820, 1180)), isTrue);
+    test('the board is fixed-height with a horizontal world on every device',
+        () {
+      final portrait =
+          BoardTransform.fromSize(const Size(390, 780));
+      expect(portrait.visibleWorldRect.h, 1.0);
+      expect(portrait.visibleWorldRect.y, 0.0);
+      final landscape =
+          BoardTransform.fromSize(const Size(780, 390));
+      expect(landscape.visibleWorldRect.h, 1.0);
+      expect(landscape.visibleWorldRect.y, 0.0);
+      // Height is the world unit on every device: a wider board simply shows
+      // more of the same continuous world.
+      expect(landscape.visibleWorldRect.w,
+          greaterThan(portrait.visibleWorldRect.w));
     });
   });
 

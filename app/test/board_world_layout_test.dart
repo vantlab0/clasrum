@@ -45,9 +45,8 @@ BoardEvent _workspace(int sequence, int toPage, {double? worldOrigin}) => _event
     );
 
 void main() {
-  group('BoardWorldLayout origins', () {
-    test('legacy workspaces pack by real content, not fixed page multiples',
-        () {
+  group('BoardWorldLayout legacy migration', () {
+    test('legacy workspaces pack by real content into world units', () {
       var document = BoardDocument.empty(sessionId: 'sess_world');
       document = document.applyAll(<BoardEvent>[
         _text(1, 'a', 0.05, 0.1, w: 0.3),
@@ -58,20 +57,23 @@ void main() {
       ]);
       final origins = document.worldOrigins;
       expect(origins[0], 0.0);
-      // Workspace advance follows actual content: 0.35 + margin + gap.
-      expect(origins[1]!, lessThan(1.0));
+      // Workspace advance follows actual content: 0.35 + margin + gap,
+      // converted from page-width units to board-height world units.
+      expect(origins[1]!, lessThan(BoardWorldLayout.legacyAspect));
       expect(origins[2]!, greaterThan(origins[1]!));
-      // Every workspace starts right of the previous content.
       expect(origins[1]!, greaterThan(0.35));
     });
 
-    test('persisted workspace origin wins over packed migration', () {
+    test('persisted legacy origin wins over packed migration', () {
       var document = BoardDocument.empty(sessionId: 'sess_world');
       document = document.applyAll(<BoardEvent>[
         _text(1, 'a', 0.05, 0.1),
         _workspace(2, 1, worldOrigin: 2.75),
       ]);
-      expect(document.worldOriginOf(1), 2.75);
+      expect(
+        document.worldOriginOf(1),
+        closeTo(2.75 * BoardWorldLayout.legacyAspect, 1e-3),
+      );
     });
 
     test('origins are monotonic and never overlap', () {
@@ -86,10 +88,7 @@ void main() {
       final origins = document.worldOrigins;
       final ordered = origins.keys.toList()..sort();
       for (var i = 1; i < ordered.length; i++) {
-        expect(
-          origins[ordered[i]]!,
-          greaterThan(origins[ordered[i - 1]]!),
-        );
+        expect(origins[ordered[i]]!, greaterThan(origins[ordered[i - 1]]!));
       }
     });
 
@@ -125,65 +124,38 @@ void main() {
       );
     });
 
-    test('canvas display places workspaces on one continuous axis', () {
+    test('every workspace is displayed on one continuous axis', () {
       var document = BoardDocument.empty(sessionId: 'sess_world');
       document = document.applyAll(<BoardEvent>[
         _text(1, 'a', 0.05, 0.1, w: 0.3),
         _workspace(2, 1),
         _text(3, 'b', 0.05, 0.1, w: 0.3),
       ]);
-      final canvas = document.asCanvas();
-      final paint = canvas.elementsInPaintOrder;
+      final paint = document.elementsInPaintOrder;
       final a = paint.firstWhere((e) => e.elementId == 'a');
       final b = paint.firstWhere((e) => e.elementId == 'b');
       expect(b.position!.x, greaterThan(a.position!.x + 0.3));
-      // History stays reachable: the world extent covers both workspaces.
-      expect(canvas.worldExtent, greaterThan(b.position!.x));
+      expect(document.worldExtent, greaterThan(b.position!.x));
     });
 
-    test('workspaceAt navigates backwards through the world', () {
-      var document = BoardDocument.empty(sessionId: 'sess_world');
-      document = document.applyAll(<BoardEvent>[
-        _text(1, 'a', 0.05, 0.1),
-        _workspace(2, 1, worldOrigin: 1.5),
-        _text(3, 'b', 0.05, 0.1),
-      ]);
-      final origins = document.worldOrigins;
-      expect(BoardWorldLayout.workspaceAt(0.1, origins), 0);
-      expect(BoardWorldLayout.workspaceAt(1.55, origins), 1);
-      expect(BoardWorldLayout.workspaceAt(99.0, origins), 1);
-    });
-  });
-
-  group('BoardWorldLayout lanes', () {
-    BoardElement element(String type) => BoardElement(
-          elementId: 'e',
-          type: type,
-          level: 2,
-          payload: const <String, dynamic>{},
-          createdSequence: 1,
-        );
-
-    test('written content is left, diagrams are right', () {
-      expect(BoardWorldLayout.laneFor(element('write_text')), 'text');
-      expect(BoardWorldLayout.laneFor(element('write_heading')), 'text');
-      expect(BoardWorldLayout.laneFor(element('write_equation')), 'text');
-      expect(BoardWorldLayout.laneFor(element('write_table')), 'text');
-      expect(BoardWorldLayout.laneFor(element('draw_diagram')), 'visual');
-      expect(BoardWorldLayout.laneFor(element('svg_illustration')), 'visual');
-      expect(BoardWorldLayout.laneFor(element('create_coordinate_system')), 'visual');
-    });
-
-    test('lane geometry keeps both lanes inside the board', () {
-      expect(BoardWorldLayout.textLaneStart, lessThan(BoardWorldLayout.textLaneEnd));
-      expect(
-        BoardWorldLayout.textLaneEnd,
-        lessThanOrEqualTo(BoardWorldLayout.visualLaneStart),
+    test('world content keeps y inside the fixed board height', () {
+      final event = _event(
+        sequence: 1,
+        type: 'write_text',
+        elementId: 'world',
+        payload: <String, dynamic>{
+          'text': 'world write',
+          'coordinate_space': 'world',
+          'position': <String, dynamic>{'x': 8.4, 'y': 0.9},
+          'size': <String, dynamic>{'w': 0.5, 'h': 0.2},
+        },
       );
-      expect(
-        BoardWorldLayout.visualLaneEnd,
-        lessThanOrEqualTo(1.0),
-      );
+      final element = BoardDocument.empty(sessionId: 'sess_world')
+          .apply(event)
+          .visibleElements
+          .single;
+      expect(element.position!.x, 8.4);
+      expect(element.position!.y, lessThanOrEqualTo(0.8));
     });
   });
 }

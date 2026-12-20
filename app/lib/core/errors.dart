@@ -92,6 +92,7 @@ class ApiException implements Exception {
             'That input is not valid. Please check the details and try again.';
       case 'rate_limited':
         return 'Too many requests right now. Please wait a moment and retry.';
+      case 'tutor_unavailable':
       case 'qwen_unavailable':
         return 'The live tutor is temporarily unavailable. '
             'Please try again in a few seconds.';
@@ -176,7 +177,7 @@ String _codeFromStatus(int statusCode) {
     case 429:
       return 'rate_limited';
     case 503:
-      return 'qwen_unavailable';
+      return 'tutor_unavailable';
     default:
       return statusCode >= 500 ? 'internal_error' : 'invalid_arguments';
   }

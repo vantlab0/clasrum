@@ -388,16 +388,11 @@ void main() {
             textWrapWidthPx: (a, b, c, d) => 200,
           );
       final normal = resolve(base);
-      // zoom in 2x
-      final zoomed =
-          resolve(base.withViewport(offset: ui.Offset.zero, scale: 2.0));
       expect(normal, isNotNull);
-      expect(zoomed, isNotNull);
-      expect(zoomed!.dx, isNot(closeTo(normal!.dx, 0.01)));
-      // no crash; pen recomputed against current transform
-      final scrolled = resolve(
-          base.withViewport(offset: const ui.Offset(0, 0.1), scale: 1.0));
+      // no crash; pen recomputed against a horizontally scrolled transform
+      final scrolled = resolve(base.withCamera(0.4));
       expect(scrolled, isNotNull);
+      expect(scrolled!.dx, isNot(closeTo(normal!.dx, 0.01)));
     });
   });
 

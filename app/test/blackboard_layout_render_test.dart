@@ -324,19 +324,27 @@ void main() {
     });
   });
 
-  test('BoardTransform maps normalized positions on a small screen', () {
+  test('BoardTransform maps world positions on a small screen', () {
     final transform = BoardTransform.fromSize(const Size(390, 780));
+    // y is the board height; x is unbounded horizontally.
     for (final point in <BoardPoint>[
       BoardPoint.zero,
       const BoardPoint(0.5, 0.5),
-      const BoardPoint(1, 1),
+      BoardPoint(transform.visibleWidth, 1),
     ]) {
       final pixels = transform.toPixels(point);
       expect(pixels.dx, greaterThanOrEqualTo(0));
       expect(pixels.dx, lessThanOrEqualTo(390));
       expect(pixels.dy, greaterThanOrEqualTo(0));
       expect(pixels.dy, lessThanOrEqualTo(780));
-      expect(transform.toNormalized(pixels), point);
+      expect(transform.toWorld(pixels).x, closeTo(point.x, 1e-6));
+      expect(transform.toWorld(pixels).y, closeTo(point.y, 1e-6));
     }
+    // A position far right in the world maps outside the visible viewport but
+    // remains a valid, invertible coordinate.
+    const far = BoardPoint(6.4, 0.4);
+    final farPixels = transform.toPixels(far);
+    expect(farPixels.dx, greaterThan(390));
+    expect(transform.toWorld(farPixels).x, closeTo(6.4, 1e-6));
   });
 }

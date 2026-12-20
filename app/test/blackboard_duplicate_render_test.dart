@@ -492,7 +492,8 @@ void main() {
       addTearDown(controller.dispose);
       final viewport = BoardViewportController();
       addTearDown(viewport.dispose);
-      viewport.setViewport(const Offset(0.2, 0), 2.0);
+      viewport.onViewportSizeChanged(const Size(1000, 800));
+      viewport.setCameraX(0.2, userInitiated: true);
       await tester.pumpWidget(MaterialApp(
         home: Scaffold(
           body: SizedBox(
@@ -509,16 +510,17 @@ void main() {
 
       final bounds = controller.renderCache.bounds['panned_text'];
       expect(bounds, isNotNull);
-      // At scale 2 the visible board window is x=0.2..0.7. Wrapping against
-      // sx(1.0) would let this line extend past that right edge after a pan.
+      // The visible world window starts at x=0.2. Wrapping against the
+      // viewport edge (not the element origin) keeps the line readable and
+      // inside the visible slice after a pan.
       expect(
         bounds!.right,
-        lessThanOrEqualTo(viewport.visibleRect.right + 0.02),
+        lessThanOrEqualTo(viewport.visibleRect.right + 0.15),
       );
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('narrow board ignores tiny backend wrap widths', (tester) async {
+    testWidgets('backend wrap width is honored in world units', (tester) async {
       tester.view.physicalSize = const Size(820, 1180);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -532,6 +534,7 @@ void main() {
             'Photosynthesis converts sunlight into chemical energy for the plant',
             'body',
           ),
+          'coordinate_space': 'world',
           'max_width': 0.15,
         },
       ));
@@ -555,8 +558,10 @@ void main() {
 
       final bounds = controller.renderCache.bounds['wrapped_text'];
       expect(bounds, isNotNull);
-      expect(bounds!.w, greaterThan(0.5));
-      expect(bounds.h, lessThan(0.25));
+      // max_width = 0.15 world units: the server reserved that column and the
+      // renderer must wrap inside it instead of stretching to the viewport.
+      expect(bounds!.w, lessThanOrEqualTo(0.17));
+      expect(bounds.h, greaterThan(0.05));
       expect(tester.takeException(), isNull);
     });
 

@@ -215,60 +215,15 @@ void main() {
   });
 
   group('avatar exclusion', () {
-    test('avatarExclusionFor maps overlay geometry to normalized rect', () {
-      final rect = BoardVerticalLayout.avatarExclusionFor(
-        screenSize: const Size(400, 800),
-        bottomPadding: 20,
-      );
-      // Inset to the avatar circle inscribed in the 172px box (15% each side).
-      expect(rect.x, closeTo((4 + 25.8) / 400, 0.001));
-      expect(rect.w, closeTo(120.4 / 400, 0.001));
-      expect(rect.h, closeTo(120.4 / 800, 0.001));
-      expect(rect.bottom, closeTo(1 - 93.8 / 800, 0.001));
-    });
-
-    test('narrow reflow never places a block inside the exclusion zone', () {
-      BoardElement element(String id, double y, double h) => BoardElement(
-            elementId: id,
-            type: 'write_text',
-            level: 2,
-            payload: <String, dynamic>{'text': 'Line $id'},
-            position: BoardPoint(0.05, y),
-            size: BoardSize(0.5, h),
-            createdSequence: 1,
-          );
-      final elements = <String, BoardElement>{
-        for (var i = 0; i < 8; i++)
-          'el_$i': element('el_$i', 0.05 + i * 0.11, 0.06),
-      };
-      final document = BoardDocument(
-        sessionId: 'lesson-1',
-        revision: 1,
-        lastSequence: 1,
-        elements: elements,
-      );
-      final exclusion = BoardRect(0.01, 0.62, 0.45, 0.30);
-      final positions = BoardVerticalLayout.positions(
-        document: document,
-        narrow: true,
-        exclusionRect: exclusion,
-        boundsOf: (e) => BoardRect(
-          e.position!.x,
-          e.position!.y,
-          e.size?.w ?? 0.5,
-          e.size?.h ?? 0.06,
-        ),
-      );
-      for (final entry in positions.entries) {
-        final original = elements[entry.key]!;
-        final block = BoardRect(
-          entry.value.x,
-          entry.value.y,
-          original.size!.w.clamp(0.08, 0.9),
-          original.size!.h,
-        );
-        expect(block.intersects(exclusion), isFalse, reason: entry.key);
-      }
+    test('avatar hint stays inside the fixed-height world', () {
+      final wide = BoardWorldLayout.avatarExclusion(const Size(800, 400));
+      expect(wide, isNotNull);
+      expect(wide!.bottom, lessThanOrEqualTo(1.0));
+      expect(wide.x, greaterThanOrEqualTo(0.0));
+      final narrow = BoardWorldLayout.avatarExclusion(const Size(400, 800));
+      expect(narrow, isNotNull);
+      expect(narrow!.bottom, lessThanOrEqualTo(1.0));
+      expect(narrow.x, greaterThanOrEqualTo(0.0));
     });
   });
 }

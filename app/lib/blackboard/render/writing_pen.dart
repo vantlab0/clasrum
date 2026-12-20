@@ -116,8 +116,8 @@ class WritingPenResolver {
       final estimated = BoardBoundsEstimator.estimate(element);
       final width = element.size?.w ?? estimated?.w ?? 0.34;
       final height = element.size?.h ?? estimated?.h ?? 0.09;
-      final rectW = math.max(24.0, width * transform.width * transform.viewportScale);
-      final rectH = math.max(20.0, height * transform.height * transform.viewportScale);
+      final rectW = math.max(24.0, transform.worldWidthToPixels(width));
+      final rectH = math.max(20.0, transform.worldHeightToPixels(height));
       return ui.Offset(px + rectW * p, py + rectH * 0.5);
     }
 
@@ -131,8 +131,8 @@ class WritingPenResolver {
     final px = transform.sx(position.x);
     final py = transform.sy(position.y);
     final measured = bounds[element.elementId];
-    final rectW = (measured?.w ?? size?.w ?? 0.2) * transform.width * transform.viewportScale;
-    final rectH = (measured?.h ?? size?.h ?? 0.05) * transform.height * transform.viewportScale;
+    final rectW = transform.worldWidthToPixels(measured?.w ?? size?.w ?? 0.2);
+    final rectH = transform.worldHeightToPixels(measured?.h ?? size?.h ?? 0.05);
     return ui.Offset(px + rectW * p, py + rectH * 0.5);
   }
 
@@ -187,8 +187,8 @@ class WritingPenResolver {
       final size = element.size ?? const BoardSize(0.2, 0.14);
       final px = transform.sx(position.x);
       final py = transform.sy(position.y);
-      final rectW = size.w * transform.width * transform.viewportScale;
-      final rectH = size.h * transform.height * transform.viewportScale;
+      final rectW = transform.worldWidthToPixels(size.w);
+      final rectH = transform.worldHeightToPixels(size.h);
       return ui.Offset(px + rectW * progress, py + rectH * 0.5);
     }
 

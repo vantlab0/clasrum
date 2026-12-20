@@ -50,7 +50,7 @@ void main() {
         );
       }
     }
-    final canvas = document.asCanvas();
+    final canvas = document;
     expect(canvas.spatialIndex.entryCount, 200);
     expect(canvas.spatialIndex.cellCount, greaterThan(10));
     final origin5 = canvas.worldOriginOf(5);
@@ -76,7 +76,7 @@ void main() {
         _text(sequence++, 'w$workspace', 0.05, 0.05),
       );
     }
-    final canvas = document.asCanvas();
+    final canvas = document;
     final layer = canvas.elementsForLayerInRect(2, BoardRect(0, 0, 0.3, 1.0));
     expect(layer.map((e) => e.elementId), contains('w0'));
     expect(layer.length, lessThan(6));
@@ -103,7 +103,7 @@ void main() {
         'board_revision': 2,
       }),
     ]);
-    final canvas = document.asCanvas();
+    final canvas = document;
     final annotations =
         canvas.elementsForLayerInRect(6, const BoardRect(8.0, 8.0, 1.0, 1.0));
     expect(annotations.map((e) => e.elementId), contains('hl_1'));
@@ -115,7 +115,7 @@ void main() {
       _text(1, 'under', 0.1, 0.1),
       _text(2, 'over', 0.12, 0.12),
     ]);
-    final canvas = document.asCanvas();
+    final canvas = document;
     expect(canvas.elementAt(const BoardPoint(0.2, 0.15))?.elementId, 'over');
     expect(canvas.elementAt(const BoardPoint(0.8, 0.8)), isNull);
   });

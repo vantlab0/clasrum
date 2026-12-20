@@ -9,28 +9,21 @@ import 'package:flutter/scheduler.dart' show TickerProvider;
 import '../model/board_document.dart';
 import '../model/board_geometry.dart';
 
-/// Intelligent blackboard viewport controller.
+/// Horizontal camera for the infinite classroom board.
 ///
-/// Provides smooth auto-pan / zoom so that important board content (new
-/// elements, highlighted elements, groups of elements) enters the comfortable
-/// viewing area without requiring the student to drag the board manually.
+/// The board has a **fixed vertical height**: [cameraY] is always 0 and there
+/// is no vertical scrolling or zoom. [cameraX] selects the visible slice of the
+/// continuous world (board-height units).
 ///
-/// The controller owns a virtual vertical scroll extent ([contentExtent]).
-/// Normalized board coordinates may extend below y=1; the extent is the
-/// authoritative clamp/focus boundary. Automatic following is enabled by
-/// default, suspended by manual interaction, and resumed after [manualCooldown]
-/// without a jarring jump.
+/// Automatic following is enabled by default. Any manual drag suspends it and
+/// it stays suspended while the student explores earlier material; the AI keeps
+/// writing in the background and [returnToLive] brings the camera back. The
+/// camera never forces itself over an active manual interaction.
 class BoardViewportController extends ChangeNotifier {
   BoardViewportController({
-    this.mobileBreakpoint = 600.0,
-    this.manualCooldown = const Duration(seconds: 4),
-    this.animationDuration = const Duration(milliseconds: 400),
+    this.animationDuration = const Duration(milliseconds: 420),
     this.comfortableMargin = 0.10,
-    this.minScale = 0.5,
-    this.maxScale = 2.0,
-    this.forceAutoPan = false,
     this.latestContentHeadroom = 0.12,
-    this.extentGrowthHeadroom = 0.18,
     TickerProvider? tickerProvider,
   }) : _animationController = tickerProvider != null
             ? AnimationController(
@@ -43,116 +36,78 @@ class BoardViewportController extends ChangeNotifier {
 
   // ------------------------------------------------------------------ config --
 
-  /// Viewport width (logical px) at or below which auto-pan is enabled.
-  final double mobileBreakpoint;
-
-  /// Cooldown after manual pan/zoom before automatic movement resumes.
-  final Duration manualCooldown;
-
-  /// Duration of animated viewport movement.
+  /// Duration of animated camera movement.
   final Duration animationDuration;
 
-  /// Comfortable margin (fraction of viewport) kept around focused content.
+  /// Comfortable margin (fraction of the viewport) kept around focused content.
   final double comfortableMargin;
 
-  /// Minimum / maximum zoom scale.
-  final double minScale;
-  final double maxScale;
-
-  /// When true, auto-pan is enabled regardless of viewport size.
-  final bool forceAutoPan;
-
-  /// Extra visible space kept below the newest content when auto-following.
+  /// Extra visible space kept right of the newest content when following.
   final double latestContentHeadroom;
-
-  /// Extra virtual scroll space kept below the newest content.
-  final double extentGrowthHeadroom;
 
   // ------------------------------------------------------------------- state --
 
   AnimationController? _animationController;
   Size? _viewportSize;
   BoardRect? _contentBounds;
-  double _contentExtent = 1.0;
-  double _horizontalExtent = 1.0;
-  Offset _normalizedOffset = Offset.zero;
-  double _normalizedScale = 1.0;
+  double _cameraX = 0.0;
+  double _savedCameraX = 0.0;
   bool _followLatest = true;
   bool _manuallyInteracting = false;
-  Timer? _cooldownTimer;
   bool _animationInProgress = false;
-  Offset _animStartOffset = Offset.zero;
-  Offset _animTargetOffset = Offset.zero;
-  double _animStartScale = 1.0;
-  double _animTargetScale = 1.0;
+  double _animStartX = 0.0;
+  double _animTargetX = 0.0;
   int _animationGeneration = 0;
 
   // ------------------------------------------------------------------ getters --
 
   Size? get viewportSize => _viewportSize;
   BoardRect? get contentBounds => _contentBounds;
-  double get contentExtent => _contentExtent;
-  double get horizontalExtent => _horizontalExtent;
-  Offset get offset => _normalizedOffset;
-  double get scale => _normalizedScale;
-  bool get followLatest => _followLatest;
 
-  bool get autoPanEnabled => forceAutoPan || isMobile;
-  bool get isMobile =>
-      (_viewportSize?.width ?? 0) > 0 &&
-      _viewportSize!.width <= mobileBreakpoint;
+  /// Vertical camera is fixed at zero by definition.
+  double get cameraY => 0.0;
+
+  /// Horizontal camera position in world units.
+  double get cameraX => _cameraX;
+
+  /// Legacy-compatible viewport offset (y is always zero).
+  Offset get offset => Offset(_cameraX, 0.0);
+
+  /// There is no zoom: one world unit always equals the board height.
+  double get scale => 1.0;
+
+  bool get followLatest => _followLatest;
   bool get isManuallyInteracting => _manuallyInteracting;
   bool get isAnimating => _animationInProgress;
 
-  /// The normalized rectangle currently visible in the viewport.
-  BoardRect get visibleRect => _visibleRectFor(_normalizedOffset, _normalizedScale);
-
-  BoardRect _visibleRectFor(Offset offset, double scale) {
-    final visibleW = (1.0 / scale).clamp(0.0, _horizontalExtent);
-    final visibleH = (1.0 / scale).clamp(0.0, _contentExtent);
-    final clamped = _clampOffsetValue(offset, scale: scale);
-    return BoardRect(clamped.dx, clamped.dy, visibleW, visibleH);
+  /// Width of the visible world slice in world units.
+  double get visibleWidth {
+    final size = _viewportSize;
+    if (size == null || size.height <= 0) return 1.0;
+    return math.max(0.1, size.width / size.height);
   }
 
-  /// Grow the scrollable canvas to [pages] board widths. Existing content is
-  /// preserved; the viewport can now pan/scroll sideways to it.
-  void setHorizontalExtent(double pages) {
-    final next = math.max(1.0, pages);
-    if ((next - _horizontalExtent).abs() < 1e-6) return;
-    _horizontalExtent = next;
-    _normalizedOffset = _clampOffsetValue(_normalizedOffset);
-    notifyListeners();
+  /// Right edge of the known world (at least one viewport wide).
+  double get worldExtent {
+    final bounds = _contentBounds;
+    final right = bounds == null ? 0.0 : bounds.right;
+    return math.max(1.0, right + 0.04);
   }
 
-  /// Animate the viewport to the left edge of [page] (0-based board page).
-  Future<void> animateToPage(int page, {bool animate = true}) {
-    if (_animationController == null) {
-      setViewport(Offset(page.toDouble(), _normalizedOffset.dy), _normalizedScale);
-      return Future<void>.value();
-    }
-    return _animateTo(
-      Offset(page.toDouble(), _normalizedOffset.dy),
-      _normalizedScale,
-      animate: animate,
-    );
-  }
+  /// Legacy alias: horizontal world extent.
+  double get horizontalExtent => worldExtent;
 
-  /// Animate the continuous world so [worldX] is at the left edge of the
-  /// viewport. This is the infinite-canvas navigation primitive; there is no
-  /// page index involved.
-  Future<void> animateToWorldX(double worldX, {bool animate = true}) {
-    final target = Offset(
-      worldX.clamp(0.0, math.max(0.0, _horizontalExtent)),
-      _normalizedOffset.dy,
-    );
-    if (_animationController == null) {
-      setViewport(target, _normalizedScale);
-      return Future<void>.value();
-    }
-    return _animateTo(target, _normalizedScale, animate: animate);
-  }
+  /// The vertical extent is fixed; kept for callers that still ask.
+  double get contentExtent => 1.0;
 
-  // -------------------------------------------------------- configuration --
+  /// World rectangle currently visible (y is the whole board).
+  BoardRect get visibleRect =>
+      BoardRect(_cameraX, 0.0, visibleWidth, 1.0);
+
+  double get maxCameraX =>
+      math.max(0.0, worldExtent + latestContentHeadroom - visibleWidth);
+
+  // --------------------------------------------------------- configuration --
 
   void attachTickerProvider(TickerProvider provider) {
     if (_animationController != null) return;
@@ -173,90 +128,101 @@ class BoardViewportController extends ChangeNotifier {
   void onViewportSizeChanged(Size size) {
     if (_viewportSize == size) return;
     _viewportSize = size;
-    _normalizedOffset = _clampOffsetValue(_normalizedOffset);
+    _cameraX = _clamp(_cameraX);
     notifyListeners();
   }
 
-  /// Notify the controller of the current normalized bounds of all visible
-  /// board content. Used to clamp panning and to grow the virtual extent.
+  /// Notify the controller of the current world bounds of all visible board
+  /// content. Used to clamp navigation and to grow the navigable world.
   void onContentBoundsChanged(BoardRect? bounds) {
     _contentBounds = bounds;
-    final nextExtent = _extentForBounds(bounds);
-    final changed = nextExtent != _contentExtent;
-    _contentExtent = nextExtent;
-    _normalizedOffset = _clampOffsetValue(_normalizedOffset);
-    if (changed || bounds != null) {
-      notifyListeners();
-    }
-  }
-
-  double _extentForBounds(BoardRect? bounds) {
-    if (bounds == null || bounds.isEmpty) return 1.0;
-    final needed = bounds.bottom + extentGrowthHeadroom;
-    return math.max(1.0, needed);
+    _cameraX = _clamp(_cameraX);
+    notifyListeners();
   }
 
   // -------------------------------------------------- manual interaction --
 
-  /// Suspends automatic following. Manual pan/zoom always wins.
+  /// Suspends automatic following. Manual exploration always wins.
   void suspendFollow() {
     _followLatest = false;
     _cancelAnimation();
-    _cooldownTimer?.cancel();
-    _cooldownTimer = null;
+    notifyListeners();
   }
 
   /// Resumes automatic following without forcing an immediate jump.
   void resumeFollow({bool snapToLatest = false}) {
-    _cooldownTimer?.cancel();
-    _cooldownTimer = null;
     _manuallyInteracting = false;
     _followLatest = true;
-    if (snapToLatest && _contentBounds != null && !_contentBounds!.isEmpty) {
-      final target = _targetForLatestContent();
-      _normalizedOffset = target.$1;
-      _normalizedScale = target.$2;
+    if (snapToLatest) {
+      final target = _latestTarget();
+      _cameraX = target;
       notifyListeners();
     } else {
       notifyListeners();
     }
+  }
+
+  /// Return-to-live control: animate back to the newest content.
+  Future<void> returnToLive({bool animate = true}) {
+    _manuallyInteracting = false;
+    _followLatest = true;
+    final target = _latestTarget();
+    return _animateTo(target, animate: animate);
   }
 
   void onManualInteractionStart() {
     suspendFollow();
-    if (!_manuallyInteracting) {
-      _manuallyInteracting = true;
-      notifyListeners();
-    } else {
-      notifyListeners();
-    }
+    _manuallyInteracting = true;
   }
 
   void onManualInteractionEnd() {
-    _startCooldown();
+    // Following stays suspended until the student explicitly returns to live.
+    _manuallyInteracting = false;
+    notifyListeners();
   }
 
-  void _startCooldown() {
-    _cooldownTimer?.cancel();
-    _cooldownTimer = Timer(manualCooldown, () {
-      _cooldownTimer = null;
-      _manuallyInteracting = false;
-      _followLatest = true;
-      notifyListeners();
-    });
+  /// Drag the board by [deltaPixels] (positive = finger moved right, which
+  /// reveals earlier content, so the camera moves left).
+  void panByPixels(double deltaPixels) {
+    final size = _viewportSize;
+    if (size == null || size.height <= 0) return;
+    _cancelAnimation();
+    _followLatest = false;
+    _manuallyInteracting = true;
+    _cameraX = _clamp(_cameraX - deltaPixels / size.height);
+    notifyListeners();
   }
 
-  /// Manually set the viewport offset and scale (e.g. from a gesture).
-  /// Cancels any in-flight animation.
+  /// Manually set the camera. Only [offset].dx is meaningful; scale is ignored
+  /// (the board has no zoom).
   void setViewport(Offset offset, double scale, {bool userInitiated = false}) {
     _cancelAnimation();
     if (userInitiated) {
       _followLatest = false;
       _manuallyInteracting = true;
-      _startCooldown();
     }
-    _normalizedScale = math.min(math.max(scale, minScale), maxScale);
-    _normalizedOffset = _clampOffsetValue(offset);
+    _cameraX = _clamp(offset.dx);
+    notifyListeners();
+  }
+
+  void setCameraX(double x, {bool userInitiated = false}) {
+    _cancelAnimation();
+    if (userInitiated) {
+      _followLatest = false;
+      _manuallyInteracting = true;
+    }
+    _cameraX = _clamp(x);
+    notifyListeners();
+  }
+
+  /// Remember the current camera so it can be restored after a rebuild.
+  void saveViewport() {
+    _savedCameraX = _cameraX;
+  }
+
+  /// Restore the last saved camera position (clamped to the current world).
+  void restoreViewport() {
+    _cameraX = _clamp(_savedCameraX);
     notifyListeners();
   }
 
@@ -274,14 +240,9 @@ class BoardViewportController extends ChangeNotifier {
       rect = document.boundsOf(
         <String>[elementId],
         measuredBounds: measuredBounds,
-        verticalExtent: _contentExtent,
       );
     }
-    if (rect == null || rect.isEmpty) {
-      final element = document?[elementId];
-      final b = element?.declaredBounds;
-      if (b != null && !b.isEmpty) rect = b.clampToExtent(_contentExtent);
-    }
+    rect ??= document?[elementId]?.declaredBounds;
     if (rect == null || rect.isEmpty) return Future<void>.value();
     return focusOnRect(rect, priority: priority, animate: animate);
   }
@@ -294,15 +255,11 @@ class BoardViewportController extends ChangeNotifier {
     bool animate = true,
   }) {
     if (elementIds.isEmpty) return Future<void>.value();
-    BoardRect? rect;
-    if (document != null) {
-      rect = document.boundsOf(
-        elementIds,
-        measuredBounds: measuredBounds,
-        verticalExtent: _contentExtent,
-      );
-    }
-    if (rect == null || rect.isEmpty) {
+    BoardRect? rect = document?.boundsOf(
+      elementIds,
+      measuredBounds: measuredBounds,
+    );
+    if (rect == null) {
       BoardRect? union;
       for (final id in elementIds) {
         final b = document?[id]?.declaredBounds;
@@ -320,74 +277,62 @@ class BoardViewportController extends ChangeNotifier {
     String priority = 'normal',
     bool animate = true,
   }) {
-    if (!autoPanEnabled) return Future<void>.value();
     if (_manuallyInteracting) return Future<void>.value();
     if (rect.isEmpty) return Future<void>.value();
-    if (_isComfortablyVisible(rect)) return Future<void>.value();
-    final target = _computeTarget(rect);
-    return _animateTo(target.$1, target.$2, animate: animate);
+    if (isComfortablyVisible(rect)) return Future<void>.value();
+    return _animateTo(_targetForRect(rect), animate: animate);
   }
 
-  /// Auto-follow newest content when following is active. Keeps the latest
-  /// content visible with space below and never jumps if content is already
-  /// comfortably visible.
+  /// Auto-follow newest content when following is active. Keeps the newest
+  /// content visible with headroom and never jumps if it is already visible.
   Future<void> followLatestContent({
     BoardRect? contentBounds,
     bool animate = true,
   }) {
     if (contentBounds != null) onContentBoundsChanged(contentBounds);
-    if (!_followLatest || _manuallyInteracting || !autoPanEnabled) {
+    if (!_followLatest || _manuallyInteracting) {
       return Future<void>.value();
     }
     final bounds = contentBounds ?? _contentBounds;
     if (bounds == null || bounds.isEmpty) return Future<void>.value();
-    final target = _targetForLatestContent(bounds: bounds);
-    final visible = _visibleRectFor(target.$1, target.$2);
-    // Only the newest slice of the world needs to be comfortably visible.
-    final targetRect = BoardRect(
-      math.max(bounds.x, bounds.right - visible.w * 0.5),
-      math.max(0.0, bounds.bottom - visible.h * 0.35),
-      math.min(bounds.w, visible.w * 0.5),
-      math.min(bounds.h, visible.h * 0.35),
+    final newest = BoardRect(
+      math.max(bounds.x, bounds.right - visibleWidth * 0.5),
+      0.0,
+      math.min(bounds.w, visibleWidth * 0.5),
+      1.0,
     );
-    if (_isComfortablyVisible(targetRect)) return Future<void>.value();
-    return _animateTo(target.$1, target.$2, animate: animate);
+    if (isComfortablyVisible(newest)) return Future<void>.value();
+    return _animateTo(_latestTarget(), animate: animate);
   }
 
-  bool isComfortablyVisible(BoardRect rect) => _isComfortablyVisible(rect);
+  bool isComfortablyVisible(BoardRect rect) {
+    final visible = visibleRect;
+    final marginX = comfortableMargin * visible.w;
+    return rect.x >= visible.x - marginX &&
+        rect.right <= visible.right + marginX &&
+        rect.y >= -marginX &&
+        rect.bottom <= 1.0 + marginX;
+  }
 
   // ---------------------------------------------------------- animation --
 
-  Future<void> _animateTo(
-    Offset targetOffset,
-    double targetScale, {
-    bool animate = true,
-  }) {
+  Future<void> _animateTo(double targetX, {bool animate = true}) {
     if (_manuallyInteracting) return Future<void>.value();
-
-    targetScale = math.min(math.max(targetScale, minScale), maxScale);
-    final clampedTarget = _clampOffsetValue(targetOffset, scale: targetScale);
-
+    final clamped = _clamp(targetX);
     final controller = _animationController;
     if (!animate || controller == null) {
-      _normalizedOffset = clampedTarget;
-      _normalizedScale = targetScale;
+      _cameraX = clamped;
       _animationInProgress = false;
       notifyListeners();
       return Future<void>.value();
     }
-
     final generation = ++_animationGeneration;
     _animationInProgress = true;
-    _animStartOffset = _normalizedOffset;
-    _animStartScale = _normalizedScale;
-    _animTargetOffset = clampedTarget;
-    _animTargetScale = targetScale;
+    _animStartX = _cameraX;
+    _animTargetX = clamped;
     controller.removeListener(_tickAnimation);
     controller.addListener(_tickAnimation);
-
-    controller
-      ..value = 0.0;
+    controller.value = 0.0;
     return controller.forward().then((_) {
       if (generation != _animationGeneration) return;
       controller.removeListener(_tickAnimation);
@@ -399,9 +344,7 @@ class BoardViewportController extends ChangeNotifier {
     final controller = _animationController;
     if (controller == null) return;
     final t = Curves.easeOutCubic.transform(controller.value.clamp(0.0, 1.0));
-    _normalizedOffset = Offset.lerp(_animStartOffset, _animTargetOffset, t)!;
-    _normalizedScale = _animStartScale + (_animTargetScale - _animStartScale) * t;
-    _normalizedOffset = _clampOffsetValue(_normalizedOffset);
+    _cameraX = _animStartX + (_animTargetX - _animStartX) * t;
     notifyListeners();
   }
 
@@ -414,117 +357,31 @@ class BoardViewportController extends ChangeNotifier {
 
   // ----------------------------------------------------------- clamping --
 
-  Offset _clampOffsetValue(Offset offset, {double? scale}) {
-    final effectiveScale = math.min(math.max(scale ?? _normalizedScale, minScale), maxScale);
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
-    final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
+  double _clamp(double x) {
+    if (!x.isFinite) return 0.0;
+    return x.clamp(0.0, maxCameraX);
+  }
 
-    var minX = 0.0;
-    var minY = 0.0;
-    var maxX = (_horizontalExtent - visibleW).clamp(0.0, _horizontalExtent);
-    var maxY = (_contentExtent - visibleH).clamp(0.0, _contentExtent);
-
+  double _latestTarget() {
     final bounds = _contentBounds;
-    if (bounds != null && !bounds.isEmpty) {
-      final comfortX = visibleW * 0.1;
-      final comfortY = visibleH * 0.1;
-      // Intersect the global range with the content range. The previous
-      // min/max pair widened the range instead, so panning could still land on
-      // an empty part of the board.
-      final contentMinX = math.max(0.0, bounds.x - comfortX);
-      final contentMaxX = math.min(maxX, bounds.right - visibleW + comfortX);
-      final contentMinY = math.max(0.0, bounds.y - comfortY);
-      // The virtual extent intentionally extends below the last measured box.
-      // Let the visible window reach that bottom so fullness can be reported;
-      // the fullness gate still requires a genuinely full screen.
-      final contentMaxY = math.min(
-        maxY,
-        bounds.bottom - visibleH + extentGrowthHeadroom,
-      );
-      if (contentMinX <= contentMaxX) {
-        minX = contentMinX;
-        maxX = contentMaxX;
-      }
-      if (contentMinY <= contentMaxY) {
-        minY = contentMinY;
-        maxY = contentMaxY;
-      }
-      // Never clamp the world to one viewport width: the horizontal canvas
-      // may span many workspaces and every one of them must stay reachable.
-      maxX = maxX.clamp(0.0, (_horizontalExtent - visibleW).clamp(0.0, _horizontalExtent));
-      maxY = maxY.clamp(0.0, (_contentExtent - visibleH).clamp(0.0, _contentExtent));
-      if (maxX < minX) maxX = minX;
-      if (maxY < minY) maxY = minY;
-    }
-
-    return Offset(offset.dx.clamp(minX, maxX), offset.dy.clamp(minY, maxY));
+    if (bounds == null || bounds.isEmpty) return _cameraX;
+    return _clamp(
+      bounds.right + latestContentHeadroom * visibleWidth - visibleWidth,
+    );
   }
 
-  bool _isComfortablyVisible(BoardRect rect) {
-    final visible = visibleRect;
-    final marginX = comfortableMargin * visible.w;
-    final marginY = comfortableMargin * visible.h;
-    return rect.x >= visible.x - marginX &&
-        rect.y >= visible.y - marginY &&
-        rect.right <= visible.right + marginX &&
-        rect.bottom <= visible.bottom + marginY;
-  }
-
-  (Offset, double) _computeTarget(BoardRect rect) {
+  double _targetForRect(BoardRect rect) {
     final margin = comfortableMargin;
-    final scaleForWidth = (1.0 - 2 * margin) / math.max(rect.w, 0.001);
-    final scaleForHeight = (1.0 - 2 * margin) / math.max(rect.h, 0.001);
-    var targetScale = math.min(scaleForWidth, scaleForHeight);
-    targetScale = targetScale.clamp(minScale, maxScale);
-    final effectiveScale = math.max(_normalizedScale, targetScale);
-
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
-    final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
-
-    final targetOffset = Offset(
-      rect.centerX - visibleW / 2,
-      rect.centerY - visibleH / 2,
-    );
-    return (_clampOffsetValue(targetOffset, scale: effectiveScale), effectiveScale);
-  }
-
-  (Offset, double) _targetForLatestContent({BoardRect? bounds}) {
-    final rect = bounds ?? _contentBounds;
-    final effectiveScale = _normalizedScale.clamp(minScale, maxScale);
-    final visibleW = (1.0 / effectiveScale).clamp(0.0, _horizontalExtent);
-    final visibleH = (1.0 / effectiveScale).clamp(0.0, _contentExtent);
-    if (rect == null || rect.isEmpty) {
-      return (_clampOffsetValue(_normalizedOffset, scale: effectiveScale), effectiveScale);
+    if (rect.w <= visibleWidth * (1 - 2 * margin)) {
+      return _clamp(rect.centerX - visibleWidth / 2);
     }
-    final bottom = rect.bottom + latestContentHeadroom * visibleH;
-    final targetY = bottom - visibleH;
-    // Follow the newest content, not the center of the whole world: on a long
-    // lesson the union bounds span many workspaces, and centering it would
-    // park the viewport in the middle of old material instead of the lesson.
-    final targetX = rect.right + latestContentHeadroom * visibleW - visibleW;
-    return (
-      _clampOffsetValue(Offset(targetX, targetY), scale: effectiveScale),
-      effectiveScale,
-    );
+    return _clamp(rect.x - visibleWidth * margin);
   }
 
   @override
   void dispose() {
     _cancelAnimation();
-    _cooldownTimer?.cancel();
     _animationController?.dispose();
     super.dispose();
-  }
-}
-
-extension BoardViewportBounds on BoardDocument {
-  BoardRect? get allVisibleBounds {
-    BoardRect? union;
-    for (final element in visibleElements) {
-      final b = element.declaredBounds;
-      if (b == null || b.isEmpty) continue;
-      union = union == null ? b : union.union(b);
-    }
-    return union;
   }
 }

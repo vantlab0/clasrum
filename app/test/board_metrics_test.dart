@@ -15,6 +15,7 @@ BoardEvent _equation({
     'payload': <String, dynamic>{
       'latex': latex,
       'style': 'equation',
+      'coordinate_space': 'world',
       'position': <String, dynamic>{'x': 0.1, 'y': 0.1},
       if (maxWidth != null) 'max_width': maxWidth,
     },
@@ -50,6 +51,7 @@ void main() {
         'payload': <String, dynamic>{
           'latex': r'E = mc^2',
           'style': 'equation',
+          'coordinate_space': 'world',
           'position': <String, dynamic>{'x': 0.2, 'y': 0.2},
           'size': <String, dynamic>{'w': 0.25, 'h': 0.12},
         },

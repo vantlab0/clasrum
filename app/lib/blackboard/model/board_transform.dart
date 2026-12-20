@@ -3,71 +3,64 @@ import 'dart:ui' show Offset, Rect, Size;
 
 import 'board_geometry.dart';
 
-/// Maps normalized board coordinates (0..1 horizontally, 0..logicalExtent
-/// vertically, origin top-left) to logical pixels inside one padded content
-/// rect. The single transform used by every renderer and by hit testing — never
-/// duplicate viewport math elsewhere.
+/// Maps continuous world coordinates to logical pixels inside one padded
+/// content rect. This is the **single** transform used by every renderer, hit
+/// test and measurement path - never duplicate viewport math elsewhere.
 ///
-/// Supports an optional viewport [offset] (normalized board coords of the
-/// visible area's top-left corner) and [scale] (zoom factor) so the board can
-/// be panned and zoomed without changing the underlying content layout.
-/// [logicalExtent] is the authoritative virtual vertical scroll extent; it
-/// defaults to 1.0 for a single-screen board and grows as content extends below
-/// the first screen.
+/// World model (mirrors backend `app/board/world.py`):
+/// * one world unit equals the board viewport **height**, so x and y share one
+///   scale and content is never stretched;
+/// * `y` is fixed to `[0, 1]`; there is no vertical camera;
+/// * `x` is non-negative and unbounded; [cameraX] selects the visible slice.
+///
+/// [localMode] is used only for generated drawing plans whose payload
+/// coordinates are normalized `0..1` inside their own element region: in that
+/// mode x maps the region width and y the region height, exactly as before.
 class BoardTransform {
   BoardTransform._(
     this.size,
     this.contentRect, {
-    this.offset,
-    this.scale,
-    double logicalExtent = 1.0,
-    double horizontalExtent = 1.0,
-  })  : logicalExtent = math.max(1.0, logicalExtent),
-        horizontalExtent = math.max(1.0, horizontalExtent);
+    this.cameraX = 0.0,
+    this.worldRight,
+    this.localMode = false,
+  });
 
   /// Builds a transform that paints normalized `0..1` coordinates into
   /// [region] of [base]. Used by generated drawing plans, whose payload
   /// coordinates are plan-local while the board element owns the placement.
   factory BoardTransform.forRegion(BoardTransform base, BoardRect region) {
-    final scale = base.viewportScale;
-    final offset = base.viewportOffset;
-    final left = base.contentRect.left +
-        (region.x - offset.dx) * base.width * scale;
-    final top = base.contentRect.top +
-        (region.y - offset.dy) * base.height * scale;
+    final left = base.sx(region.x);
+    final top = base.sy(region.y);
     return BoardTransform._(
       base.size,
       Rect.fromLTWH(
         left,
         top,
-        region.w * base.width * scale,
-        region.h * base.height * scale,
+        math.max(1.0, base.worldWidthToPixels(region.w)),
+        math.max(1.0, base.worldHeightToPixels(region.h)),
       ),
-      scale: 1.0,
-      logicalExtent: base.logicalExtent,
-      horizontalExtent: base.horizontalExtent,
+      localMode: true,
     );
   }
 
   /// Builds a transform for [size] with a proportional padding (content inset)
-  /// so chalk never touches the physical board edge. The board occupies the
-  /// whole widget; only this inset lives inside it (no app chrome).
+  /// so chalk never touches the physical board edge.
   factory BoardTransform.fromSize(
     Size size, {
     double insetFactor = 0.03,
     double minInset = 10,
     double topExtraInset = 0,
-    double logicalExtent = 1.0,
-    double horizontalExtent = 1.0,
+    double cameraX = 0.0,
+    double? worldRight,
   }) {
     final width = size.width.isFinite && size.width > 0 ? size.width : 1.0;
     final height = size.height.isFinite && size.height > 0 ? size.height : 1.0;
     if (size.width <= 0 || size.height <= 0) {
-      // Degenerate constraints (first layout pass / zero-size test pump).
       return BoardTransform._(
         Size(width, height),
         Rect.fromLTWH(0, 0, width, height),
-        horizontalExtent: horizontalExtent,
+        cameraX: cameraX,
+        worldRight: worldRight,
       );
     }
     final inset = math.max(minInset, math.min(width, height) * insetFactor);
@@ -80,177 +73,143 @@ class BoardTransform {
     return BoardTransform._(
       Size(width, height),
       rect,
-      logicalExtent: logicalExtent,
-      horizontalExtent: horizontalExtent,
+      cameraX: math.max(0.0, cameraX),
+      worldRight: worldRight,
     );
   }
 
   final Size size;
 
-  /// The board drawing area in logical pixels (screen space), before viewport
-  /// offset/scale is applied.
+  /// The board drawing area in logical pixels (screen space).
   final Rect contentRect;
 
-  /// Normalized board-coordinate offset of the visible area's top-left corner.
-  /// Offset (0,0) with scale 1.0 shows the full board content rect.
-  final Offset? offset;
+  /// World-space x of the visible area's left edge (board-height units).
+  final double cameraX;
 
-  /// Zoom scale (1.0 = no zoom). Values > 1 zoom in; < 1 zoom out.
-  final double? scale;
+  /// Right edge of known world content (world units), when known.
+  final double? worldRight;
 
-  /// Virtual vertical board extent in normalized board units. 1.0 is a single
-  /// screen; larger values mean the board scrolls vertically.
-  final double logicalExtent;
-
-  /// Virtual horizontal board extent in normalized board units. 1.0 is one
-  /// board width; larger values mean the canvas scrolls sideways across
-  /// preserved board pages.
-  final double horizontalExtent;
+  /// Plan-local mapping mode (x by region width, y by region height).
+  final bool localMode;
 
   double get width => contentRect.width;
   double get height => contentRect.height;
 
-  /// Short edge of the content rect; used to scale jitter/strokes so the board
-  /// looks identical in portrait and landscape.
+  /// Short edge of the content rect; used for jitter/strokes so the board looks
+  /// identical in portrait and landscape.
   double get unit => math.min(width, height);
 
-  /// Effective viewport offset, defaulting to zero.
-  Offset get viewportOffset => offset ?? Offset.zero;
+  /// Pixels per world unit. Uniform: the board height defines the scale.
+  double get worldScale => contentRect.height;
 
-  /// Effective viewport scale, defaulting to 1.0.
-  double get viewportScale => scale ?? 1.0;
-
-  /// Visible height in normalized board units at the current scale.
-  double get visibleHeight => (1.0 / viewportScale).clamp(0.0, logicalExtent);
-
-  /// Visible width in normalized board units at the current scale.
-  double get visibleWidth => (1.0 / viewportScale).clamp(0.0, horizontalExtent);
-
-  /// Clamps [offset] so the visible viewport stays within the virtual board.
-  static Offset clampOffset(
-    Offset offset, {
-    required double scale,
-    required double logicalExtent,
-    double horizontalExtent = 1.0,
-  }) {
-    final extent = math.max(1.0, logicalExtent);
-    final horizontal = math.max(1.0, horizontalExtent);
-    final visibleW = (1.0 / scale).clamp(0.0, horizontal);
-    final visibleH = (1.0 / scale).clamp(0.0, extent);
-    final maxX = (horizontal - visibleW).clamp(0.0, horizontal);
-    final maxY = (extent - visibleH).clamp(0.0, extent);
-    return Offset(offset.dx.clamp(0.0, maxX), offset.dy.clamp(0.0, maxY));
+  /// Width of the visible world slice in world units.
+  double get visibleWidth {
+    if (localMode) return 1.0;
+    final width = contentRect.width / math.max(1.0, worldScale);
+    final right = worldRight;
+    return right == null ? width : math.min(width, math.max(width, right - cameraX));
   }
 
-  /// The normalized board rect currently visible through the viewport.
-  BoardRect get visibleLogicalRect {
-    final clamped = clampOffset(
-      viewportOffset,
-      scale: viewportScale,
-      logicalExtent: logicalExtent,
-      horizontalExtent: horizontalExtent,
-    );
-    return BoardRect(clamped.dx, clamped.dy, visibleWidth, visibleHeight);
+  /// The world rectangle currently visible (y is always the full board).
+  BoardRect get visibleWorldRect =>
+      BoardRect(cameraX, 0.0, math.max(0.0, visibleWidth), 1.0);
+
+  /// Backward-compatible alias used by older render call sites.
+  BoardRect get visibleLogicalRect => visibleWorldRect;
+
+  /// Pixel X for world X, honoring the horizontal camera.
+  double sx(double worldX) {
+    if (localMode) return contentRect.left + worldX * contentRect.width;
+    return contentRect.left + (worldX - cameraX) * worldScale;
   }
 
-  /// Pixel X for normalized board X, honoring viewport offset/scale.
-  double sx(double normalizedX) {
-    return contentRect.left +
-        (normalizedX - viewportOffset.dx) * width * viewportScale;
-  }
-
-  /// Pixel Y for normalized board Y, honoring viewport offset/scale.
-  double sy(double normalizedY) {
-    return contentRect.top +
-        (normalizedY - viewportOffset.dy) * height * viewportScale;
-  }
+  /// Pixel Y for world Y. There is no vertical camera: y is always 0..1.
+  double sy(double worldY) => contentRect.top + worldY * contentRect.height;
 
   Offset toPixels(BoardPoint point) => Offset(sx(point.x), sy(point.y));
 
-  Offset offsetPixels(double normalizedX, double normalizedY) =>
-      Offset(sx(normalizedX), sy(normalizedY));
-
   Size sizeToPixels(BoardSize boardSize) => Size(
-      boardSize.w * width * viewportScale,
-      boardSize.h * height * viewportScale);
+        worldWidthToPixels(boardSize.w),
+        worldHeightToPixels(boardSize.h),
+      );
 
   Rect rectToPixels(BoardRect rect) => Rect.fromLTWH(
         sx(rect.x),
         sy(rect.y),
-        rect.w * width * viewportScale,
-        rect.h * height * viewportScale,
+        worldWidthToPixels(rect.w),
+        worldHeightToPixels(rect.h),
       );
 
-  BoardPoint toNormalized(Offset pixels) {
-    final sx = (pixels.dx - contentRect.left) / (viewportScale * width) +
-        viewportOffset.dx;
-    final sy = (pixels.dy - contentRect.top) / (viewportScale * height) +
-        viewportOffset.dy;
-    return BoardPoint(sx, sy);
-  }
+  double worldWidthToPixels(double width) =>
+      localMode ? width * contentRect.width : width * worldScale;
 
-  BoardRect normalizedRect(Rect pixels) => BoardRect(
-        (pixels.left - contentRect.left) / (viewportScale * width) +
-            viewportOffset.dx,
-        (pixels.top - contentRect.top) / (viewportScale * height) +
-            viewportOffset.dy,
-        pixels.width / (width * viewportScale),
-        pixels.height / (height * viewportScale),
+  double worldHeightToPixels(double height) => height * contentRect.height;
+
+  /// Inverse mapping: pixels -> world coordinates.
+  BoardPoint toWorld(Offset pixels) {
+    if (localMode) {
+      return BoardPoint(
+        (pixels.dx - contentRect.left) / math.max(1.0, contentRect.width),
+        (pixels.dy - contentRect.top) / math.max(1.0, contentRect.height),
       );
-
-  /// Font size in pixels for a style expressed as a board-height fraction
-  /// (so text scales with the viewport and stays readable in both orientations).
-  double fontPixels(double heightFraction, {double fontScale = 1}) =>
-      height * heightFraction * fontScale * viewportScale;
-
-  /// Stroke width in logical pixels (CONTRACTS §4 bounds stroke widths 0.5..4).
-  double strokePixels(double? strokeWidth) =>
-      (strokeWidth ?? 1.6).clamp(0.5, 6.0) * viewportScale;
-
-  /// Deterministic chalk jitter in logical pixels, normalized by the board unit.
-  double jitterPixels(double normalizedJitter) =>
-      normalizedJitter * unit * viewportScale;
-
-  bool containsNormalized(BoardPoint point) =>
-      point.x >= 0 &&
-      point.x <= horizontalExtent &&
-      point.y >= 0 &&
-      point.y <= logicalExtent;
-
-  double distanceNormalized(BoardPoint a, BoardPoint b) {
-    final dx = (a.x - b.x) * width * viewportScale;
-    final dy = (a.y - b.y) * height * viewportScale;
-    return math.sqrt(dx * dx + dy * dy);
-  }
-
-  /// Returns a copy with the given [offset], [scale], and/or [logicalExtent]
-  /// applied. Use this to pan/zoom the board without changing content layout.
-  BoardTransform withViewport({
-    Offset? offset,
-    double? scale,
-    double? logicalExtent,
-    double? horizontalExtent,
-  }) {
-    return BoardTransform._(
-      size,
-      contentRect,
-      offset: offset ?? this.offset,
-      scale: scale ?? this.scale,
-      logicalExtent: logicalExtent ?? this.logicalExtent,
-      horizontalExtent: horizontalExtent ?? this.horizontalExtent,
+    }
+    return BoardPoint(
+      (pixels.dx - contentRect.left) / math.max(1.0, worldScale) + cameraX,
+      (pixels.dy - contentRect.top) / math.max(1.0, contentRect.height),
     );
   }
 
-  BoardTransform copyWithSize(
-    Size newSize, {
-    double insetFactor = 0.03,
-    double? logicalExtent,
-  }) =>
+  BoardRect worldRect(Rect pixels) => BoardRect(
+        (pixels.left - contentRect.left) / math.max(1.0, worldScale) + cameraX,
+        (pixels.top - contentRect.top) / math.max(1.0, contentRect.height),
+        pixels.width / math.max(1.0, worldScale),
+        pixels.height / math.max(1.0, contentRect.height),
+      );
+
+  /// Backward-compatible alias: pixels -> board coordinates.
+  BoardRect normalizedRect(Rect pixels) => worldRect(pixels);
+
+  /// Backward-compatible alias: pixels -> world coordinates.
+  BoardPoint toNormalized(Offset pixels) => toWorld(pixels);
+
+  /// Font size in pixels for a style expressed as a board-height fraction.
+  double fontPixels(double heightFraction, {double fontScale = 1}) =>
+      contentRect.height * heightFraction * fontScale;
+
+  /// Stroke width in logical pixels (CONTRACTS bounds stroke widths 0.5..4).
+  double strokePixels(double? strokeWidth) =>
+      (strokeWidth ?? 1.6).clamp(0.5, 6.0) * (worldScale / math.max(1.0, 400.0)) *
+          math.max(1.0, math.min(2.5, unit / 400.0));
+
+  /// Deterministic chalk jitter in logical pixels, normalized by the board unit.
+  double jitterPixels(double normalizedJitter) =>
+      normalizedJitter * unit;
+
+  bool containsWorld(BoardPoint point) =>
+      point.x >= 0 && point.y >= 0 && point.y <= 1.0;
+
+  double distanceWorld(BoardPoint a, BoardPoint b) {
+    final dx = (a.x - b.x) * worldScale;
+    final dy = (a.y - b.y) * contentRect.height;
+    return math.sqrt(dx * dx + dy * dy);
+  }
+
+  /// Returns a copy with another horizontal camera position.
+  BoardTransform withCamera(double cameraX, {double? worldRight}) =>
+      BoardTransform._(
+        size,
+        contentRect,
+        cameraX: math.max(0.0, cameraX),
+        worldRight: worldRight ?? this.worldRight,
+        localMode: localMode,
+      );
+
+  BoardTransform copyWithSize(Size newSize, {double insetFactor = 0.03}) =>
       BoardTransform.fromSize(
         newSize,
         insetFactor: insetFactor,
-        logicalExtent: logicalExtent ?? this.logicalExtent,
-        horizontalExtent: horizontalExtent,
+        cameraX: cameraX,
+        worldRight: worldRight,
       );
 
   @override
@@ -258,18 +217,16 @@ class BoardTransform {
       other is BoardTransform &&
       other.size == size &&
       other.contentRect == contentRect &&
-      other.offset == offset &&
-      other.scale == scale &&
-      other.logicalExtent == logicalExtent &&
-      other.horizontalExtent == horizontalExtent;
+      other.cameraX == cameraX &&
+      other.worldRight == worldRight &&
+      other.localMode == localMode;
 
   @override
   int get hashCode =>
-      Object.hash(size, contentRect, offset, scale, logicalExtent, horizontalExtent);
+      Object.hash(size, contentRect, cameraX, worldRight, localMode);
 
   @override
   String toString() =>
-      'BoardTransform(size=$size, content=$contentRect, offset=$offset, '
-      'scale=$scale, logicalExtent=$logicalExtent, '
-      'horizontalExtent=$horizontalExtent)';
+      'BoardTransform(size=$size, content=$contentRect, cameraX=$cameraX, '
+      'worldRight=$worldRight, local=$localMode)';
 }

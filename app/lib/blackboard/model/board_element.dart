@@ -128,6 +128,14 @@ class BoardElement {
 
   bool get isVisible => removedAtSequence == null;
 
+  /// True when this element already carries continuous-world coordinates.
+  /// Legacy page-local elements are projected by the document on display.
+  bool get isWorldSpace =>
+      payload['coordinate_space'] == 'world' ||
+      payload['world_space'] == true ||
+      payload['world_position'] is Map ||
+      (payload['world_x'] != null && payload['world_y'] != null);
+
   bool get isTextual => kind.isTextual;
 
   bool get isTable => kind == BoardEventType.writeTable;

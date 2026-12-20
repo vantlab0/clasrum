@@ -5,7 +5,6 @@ import 'dart:ui';
 
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/gestures.dart' show PointerScrollEvent;
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:record/record.dart';
 
@@ -19,7 +18,6 @@ import '../../blackboard/runtime/blackboard_controller.dart';
 import '../../blackboard/runtime/board_reveal_coordinator.dart';
 import '../../blackboard/runtime/speech_word_highlight.dart';
 import '../../blackboard/runtime/board_viewport_controller.dart';
-import '../../blackboard/runtime/board_vertical_layout.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
@@ -48,7 +46,7 @@ class _LiveScreenState extends State<LiveScreen>
   String? _lessonId;
   bool _connecting = false;
   String? _error;
-  String _connectionStatus = 'Connecting to Qwen model...';
+  String _connectionStatus = 'Connecting to your tutor...';
   String _connectionDetail = 'Starting realtime classroom session...';
   double? _connectionProgress;
   bool _waitingForTutor = false;
@@ -115,6 +113,9 @@ class _LiveScreenState extends State<LiveScreen>
   /// One tap enables the always-on mic; after that there is no mic button.
   bool _micGestureEnabled = false;
   bool _showMicEnableModal = false;
+
+  /// Server mic.unlock received before the one-time browser audio gesture.
+  (String, String?, bool?)? _pendingMicUnlock;
   bool _endingSession = false;
   Completer<void>? _sessionEndCompleter;
   // Subscription billing: latest tick values + one-shot alert guard.
@@ -176,8 +177,6 @@ class _LiveScreenState extends State<LiveScreen>
   /// updates notify the viewport listener too, but they are not the student
   /// exploring: they must never disable following.
   bool _syncingBoardLayout = false;
-  double _gestureBaseScale = 1.0;
-  bool _isScaling = false;
 
   StreamSubscription<ConnectionState>? _connSub;
   StreamSubscription<String>? _errSub;
@@ -211,13 +210,9 @@ class _LiveScreenState extends State<LiveScreen>
     WidgetsBinding.instance.addObserver(this);
     _boardController = BlackboardController();
     _boardController.addListener(_handleBoardChanged);
-    // The live classroom is a continuous world on every device class, so the
-    // viewport follows the tutor even on wide desktop/web screens. Without
-    // forceAutoPan, follow/focus silently no-op above the mobile breakpoint.
-    _viewportController = BoardViewportController(
-      tickerProvider: this,
-      forceAutoPan: true,
-    );
+    // The live classroom is a continuous world on every device class; the
+    // camera follows the tutor horizontally and never moves vertically.
+    _viewportController = BoardViewportController(tickerProvider: this);
     _viewportController.addListener(_onCanvasViewportChanged);
     _boardController.renderCache.bounds.onChanged = _handleRenderBoundsChanged;
     _boardController.onBackfillRequested = (afterSequence) {
@@ -261,7 +256,6 @@ class _LiveScreenState extends State<LiveScreen>
           state == ConnectionState.connecting ||
           state == ConnectionState.interrupted) {
         _boardSync.cancelAllPending();
-        _boardController.setPreviewDocument(null);
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
       }
       setState(() {
@@ -490,7 +484,7 @@ class _LiveScreenState extends State<LiveScreen>
         _connecting = true;
         _loaderActive = true;
         _firstAiResponseReceived = false;
-        _connectionStatus = 'Connecting to Qwen...';
+        _connectionStatus = 'Connecting to your tutor...';
         _connectionDetail = 'Establishing realtime session...';
         _connectionProgress = null; // indeterminate - no fake progress
         _connectProgressTimer?.cancel();
@@ -502,7 +496,7 @@ class _LiveScreenState extends State<LiveScreen>
         // response arrives (see _markFirstAiResponse).
         if (!_firstAiResponseReceived) {
           _loaderActive = true;
-          _connectionStatus = 'Connecting to Qwen...';
+          _connectionStatus = 'Connecting to your tutor...';
           _connectionDetail = _startupStatusMessage;
         }
         _connectionProgress = 1.0;
@@ -553,11 +547,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// the extent calculation, so auto-follow could never scroll down to it.
   void _syncBoardViewportBounds() {
     if (!mounted) return;
-    final extent = _viewportController.contentExtent;
-    final bounds = _boardController.measuredContentBounds(
-      verticalExtent: extent,
-      clampToExtent: false,
-    );
+    final bounds = _boardController.measuredContentBounds(clampToExtent: false);
     _viewportController.onContentBoundsChanged(bounds);
   }
 
@@ -577,7 +567,6 @@ class _LiveScreenState extends State<LiveScreen>
       if (!mounted) return;
       _syncBoardViewportBounds();
       if (shouldFollow &&
-          !_boardController.isPreviewingPage &&
           _viewportController.followLatest &&
           !_viewportController.isManuallyInteracting) {
         unawaited(
@@ -599,7 +588,7 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.connected:
         if (mounted && _connecting) {
           setState(() {
-            _connectionStatus = 'Connecting to Qwen...';
+            _connectionStatus = 'Connecting to your tutor...';
             _connectionDetail = 'Establishing realtime session...';
           });
         }
@@ -691,16 +680,26 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.drawingLifecycle:
         _applyDrawingLifecycle(message.payload);
         break;
-      case RealtimeMessageType.teachingEvent:
-        _handleTeachingEvent(message);
-        break;
       case RealtimeMessageType.micUnlock:
-        if (message.micRequiresAnswer) {
-          unawaited(_unlockMicForQuestion(
-            requestId: message.micRequestId ?? '',
-            reason: message.micReason,
-            serverVad: message.micServerVadEnabled,
-          ));
+        if (message.micRequiresAnswer || message.micServerVadEnabled) {
+          final requestId = message.micRequestId ?? '';
+          if (_micGestureEnabled) {
+            unawaited(_unlockMicForQuestion(
+              requestId: requestId,
+              reason: message.micReason,
+              serverVad: message.micServerVadEnabled,
+            ));
+          } else {
+            // Browser audio can only start inside the one-time enable tap.
+            // Remember the server's unlock and open capture from the gesture.
+            _pendingMicUnlock = (
+              requestId,
+              message.micReason,
+              message.micServerVadEnabled,
+            );
+            _serverVadEnabled = message.micServerVadEnabled || _serverVadEnabled;
+            _autoMicEnabled = _serverVadEnabled;
+          }
         }
         break;
       case RealtimeMessageType.micLock:
@@ -778,64 +777,21 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
-  /// Teaching envelopes from the segment engine. Board mutations still arrive
-  /// as ordinary `board.event` messages; these events only drive playback,
-  /// drawing indicators and interruption state.
-  void _handleTeachingEvent(RealtimeMessage message) {
-    final type = message.teachingEventType;
-    final payload = message.teachingEventPayload;
-    final operationId = message.teachingOperationId;
-    switch (type) {
-      case 'speech.cancelled':
-      case 'tutor.interrupted':
-        final utterance = payload['utterance_id']?.toString() ??
-            message.teachingSegmentId;
-        if (utterance != null && utterance.isNotEmpty) {
-          _boardSync.cancelResponse(utterance);
-          unawaited(_audioPlayback.interrupt(
-            interruptedResponseId: utterance,
-            keepNewer: false,
-          ));
-        }
-        break;
-      case 'board.operation.pending':
-        if (payload['tool'] == 'draw') {
-          _boardController.notifyDrawingRequested(
-            requestId: operationId,
-            region: BoardRect.tryParse(payload['region']),
-          );
-        }
-        break;
-      case 'board.operation.failed':
-        _boardController.notifyDrawingFailed(requestId: operationId);
-        break;
-      case 'board.operation.completed':
-        _boardController.notifyDrawingCancelled(requestId: operationId);
-        break;
-      default:
-        // lesson.segment.*, board.write/svg.ready, speech.*, tutor.resumed,
-        // session.recovering/restored: the board and audio streams already
-        // carry the visible effects; no extra UI mutation is needed.
-        break;
-    }
-  }
 
-  /// Transient progressive-drawing lifecycle (never a persisted board event).
+  /// Progressive drawing lifecycle (region reserved / failed / cancelled).
   void _applyDrawingLifecycle(Map<String, dynamic> payload) {
-    final event = payload['event'] is Map
+    final raw = payload['event'] is Map
         ? Map<String, dynamic>.from(payload['event'] as Map)
         : payload;
-    final type = event['type']?.toString();
-    final body = event['payload'] is Map
-        ? Map<String, dynamic>.from(event['payload'] as Map)
-        : event;
-    final requestId = body['request_id']?.toString();
+    final body = raw['payload'] is Map
+        ? Map<String, dynamic>.from(raw['payload'] as Map)
+        : raw;
+    final type = raw['type']?.toString();
+    final requestId = body['request_id']?.toString() ??
+        body['drawing_id']?.toString() ??
+        body['operation_id']?.toString();
     switch (type) {
       case 'drawing_requested':
-        final notice = body['message']?.toString();
-        if (notice != null && notice.isNotEmpty) {
-          debugPrint('[LiveScreen] $notice');
-        }
         final region = BoardRect.tryParse(body['region']);
         _boardController.notifyDrawingRequested(
           requestId: requestId,
@@ -921,16 +877,6 @@ class _LiveScreenState extends State<LiveScreen>
         event.kind == BoardEventType.highlightEquation) {
       _focusOnEventTargets(event);
     }
-    // Segment-engine operations are acknowledged only after the event has
-    // entered the ordered board queue (never before rendering can happen).
-    final operationId = event.payload['operation_id']?.toString();
-    if (operationId != null && operationId.isNotEmpty) {
-      unawaited(widget.client.ackBoardOperation(
-        operationId: operationId,
-        eventId: event.eventId,
-        sequence: event.sequence,
-      ));
-    }
     if (_isFullBoardClear(event)) _recycleViewportAfterClear();
   }
 
@@ -947,7 +893,7 @@ class _LiveScreenState extends State<LiveScreen>
     if (targetIds.isEmpty) return;
     unawaited(_viewportController.focusOnElements(
       targetIds,
-      document: _boardController.document.asCanvas(),
+      document: _boardController.document,
       measuredBounds: Map<String, BoardRect>.fromEntries(
         _boardController.renderCache.bounds.entries,
       ),
@@ -964,7 +910,7 @@ class _LiveScreenState extends State<LiveScreen>
     // animation bringing the viewport there.
     if (_syncingBoardLayout || _viewportController.isAnimating) return;
     final visible = _viewportController.visibleRect;
-    final latest = _boardController.liveDocument.worldExtent;
+    final latest = _boardController.document.worldExtent;
     final nearLatest = visible.right >= latest - visible.w * 0.35;
     if (!nearLatest) {
       if (_viewportController.followLatest) _viewportController.suspendFollow();
@@ -977,11 +923,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// Keep the continuous world extent in sync with all preserved content.
   /// No page index is involved: the extent is the right edge of the world.
   void _syncCanvasViewport({bool jump = false}) {
-    final document = _boardController.liveDocument;
-    final extent = math.max(1.0, document.worldExtent);
-    if ((_viewportController.horizontalExtent - extent).abs() > 1e-6) {
-      _viewportController.setHorizontalExtent(extent);
-    }
+    final document = _boardController.document;
     if (jump) {
       final bounds = BoardWorldLayout.worldBounds(
         document.elements.values.where((element) => element.isVisible),
@@ -991,10 +933,7 @@ class _LiveScreenState extends State<LiveScreen>
       final target = bounds == null || bounds.isEmpty
           ? 0.0
           : math.max(0.0, bounds.right - visibleWidth + 0.08);
-      _viewportController.setViewport(
-        Offset(target, 0),
-        _viewportController.scale,
-      );
+      _viewportController.setCameraX(target);
     }
   }
 
@@ -1093,7 +1032,7 @@ class _LiveScreenState extends State<LiveScreen>
   void _recycleViewportAfterClear() {
     _boardController.renderCache.resetForSnapshot();
     _viewportController.onContentBoundsChanged(null);
-    _viewportController.setViewport(Offset.zero, 1.0);
+    _viewportController.setCameraX(0.0);
     _viewportController.resumeFollow();
   }
 
@@ -1115,11 +1054,6 @@ class _LiveScreenState extends State<LiveScreen>
     }
 
     final position = BoardPoint.tryParse(payload['position'] ?? payload['at']);
-    final scale = payload['scale'] is num
-        ? (payload['scale'] as num).toDouble()
-        : (payload['scale'] is String
-            ? double.tryParse(payload['scale'].toString())
-            : null);
     final animate = payload['animate'] != false;
 
     if (targetIds.isNotEmpty) {
@@ -1143,19 +1077,13 @@ class _LiveScreenState extends State<LiveScreen>
         position.y - 0.02,
         0.04,
         0.04,
-      ).clampToExtent(_viewportController.contentExtent);
+      ).clampToExtent(1.0, horizontalExtent: position.x + 0.1);
       unawaited(_viewportController.focusOnRect(
         pointRect,
         animate: animate,
       ));
     }
-    if (scale != null && scale > 0) {
-      // Apply requested scale after any pan.
-      _viewportController.setViewport(
-        _viewportController.offset,
-        scale.clamp(0.5, 2.0),
-      );
-    }
+    // Scale hints are ignored: the board has no zoom, only horizontal camera.
   }
 
   bool get _isAiPlaybackActive =>
@@ -1471,6 +1399,17 @@ class _LiveScreenState extends State<LiveScreen>
       // gesture. Do not pre-open a continuous stream.
       if (mounted) setState(() {});
       return;
+    }
+    final pending = _pendingMicUnlock;
+    _pendingMicUnlock = null;
+    if (pending != null && pending.$1.isNotEmpty) {
+      await _unlockMicForQuestion(
+        requestId: pending.$1,
+        reason: pending.$2,
+        serverVad: pending.$3,
+      );
+    } else {
+      await _startAlwaysOnMic();
     }
   }
 
@@ -2413,16 +2352,15 @@ class _LiveScreenState extends State<LiveScreen>
         ),
       );
     }
-    final avatarExclusion = BoardVerticalLayout.avatarExclusionFor(
-      screenSize: viewportSize,
-      bottomPadding: MediaQuery.of(context).padding.bottom,
-    );
+    final avatarExclusion = BoardWorldLayout.avatarExclusion(viewportSize);
     _avatarExclusionRect = avatarExclusion;
     if (_lastViewportSize != viewportSize) {
       _lastViewportSize = viewportSize;
       _viewportController.onViewportSizeChanged(viewportSize);
       _scheduleBoardBoundsSync();
-      unawaited(widget.client.sendLayoutContext(avatarRect: avatarExclusion));
+      if (avatarExclusion != null) {
+        unawaited(widget.client.sendLayoutContext(avatarRect: avatarExclusion));
+      }
     }
 
     return Scaffold(
@@ -2438,53 +2376,13 @@ class _LiveScreenState extends State<LiveScreen>
               onPanStart: (_) =>
                   _viewportController.onManualInteractionStart(),
               onPanUpdate: (details) {
-                if (_isScaling) return;
-                final dxNorm = details.delta.dx / viewportSize.width;
-                final dyNorm = details.delta.dy / viewportSize.height;
-                _viewportController.setViewport(
-                  _viewportController.offset + Offset(dxNorm, dyNorm),
-                  _viewportController.scale,
-                );
+                _viewportController.panByPixels(details.delta.dx);
               },
               onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
               onPanCancel: () => _viewportController.onManualInteractionEnd(),
-              onScaleStart: (_) {
-                _isScaling = true;
-                _gestureBaseScale = _viewportController.scale;
-                _viewportController.onManualInteractionStart();
-              },
-              onScaleUpdate: (details) {
-                // details.scale is cumulative from scale start. Multiplying it
-                // by the live scale on every update compounds zoom.
-                _viewportController.setViewport(
-                  _viewportController.offset,
-                  (_gestureBaseScale * details.scale).clamp(0.5, 2.0),
-                );
-              },
-              onScaleEnd: (_) {
-                _isScaling = false;
-                _viewportController.onManualInteractionEnd();
-              },
-              child: Listener(
-                // Mouse-wheel / trackpad zoom keeps desktop and web usable.
-                onPointerSignal: (signal) {
-                  if (signal is PointerScrollEvent) {
-                    final factor =
-                        signal.scrollDelta.dy > 0 ? 0.92 : 1.08;
-                    _viewportController.setViewport(
-                      _viewportController.offset,
-                      (_viewportController.scale * factor)
-                          .clamp(0.5, 2.0),
-                      userInitiated: true,
-                    );
-                  }
-                },
-                child: BlackboardView(
-                  controller: _boardController,
-                  viewportController: _viewportController,
-                  avatarExclusion: avatarExclusion,
-                  canvasMode: true,
-                ),
+              child: BlackboardView(
+                controller: _boardController,
+                viewportController: _viewportController,
               ),
             ),
           ),
@@ -2515,7 +2413,7 @@ class _LiveScreenState extends State<LiveScreen>
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                   ),
                   onPressed: () {
-                    _viewportController.resumeFollow(snapToLatest: true);
+                    unawaited(_viewportController.returnToLive());
                   },
                   icon: const Icon(Icons.play_arrow_rounded, size: 16),
                   label: const Text(

@@ -501,13 +501,13 @@ class GenerativeDrawingRenderer {
     final rect = Rect.fromLTWH(
       transform.sx(g.position.x),
       transform.sy(g.position.y),
-      g.size.w * transform.width * transform.viewportScale,
-      g.size.h * transform.height * transform.viewportScale,
+      transform.worldWidthToPixels(g.size.w),
+      transform.worldHeightToPixels(g.size.h),
     );
     ui.Path path;
     final r = g.cornerRadius ?? 0.0;
     if (r > 0) {
-      final radius = Radius.circular(r * transform.unit * transform.viewportScale);
+      final radius = Radius.circular(r * transform.unit);
       path = ui.Path()..addRRect(RRect.fromRectAndRadius(rect, radius));
     } else {
       path = ui.Path()..addRect(rect);
@@ -525,8 +525,8 @@ class GenerativeDrawingRenderer {
     if (g is! EllipseGeometry) return;
     final rect = Rect.fromCenter(
       center: Offset(transform.sx(g.center.x), transform.sy(g.center.y)),
-      width: g.rx * 2 * transform.width * transform.viewportScale,
-      height: g.ry * 2 * transform.height * transform.viewportScale,
+      width: transform.worldWidthToPixels(g.rx * 2),
+      height: transform.worldHeightToPixels(g.ry * 2),
     );
     final path = ui.Path()..addOval(rect);
     _drawStrokedPath(canvas, path, element, transform, progress, closeForFill: true);
@@ -542,8 +542,8 @@ class GenerativeDrawingRenderer {
     if (g is! ArcGeometry) return;
     final rect = Rect.fromCenter(
       center: Offset(transform.sx(g.center.x), transform.sy(g.center.y)),
-      width: g.rx * 2 * transform.width * transform.viewportScale,
-      height: g.ry * 2 * transform.height * transform.viewportScale,
+      width: transform.worldWidthToPixels(g.rx * 2),
+      height: transform.worldHeightToPixels(g.ry * 2),
     );
     final startRad = g.startAngle * math.pi / 180.0;
     final sweepRad = g.sweepAngle * math.pi / 180.0;
@@ -654,8 +654,8 @@ class GenerativeDrawingRenderer {
           final center = seg.center!;
           final rect = Rect.fromCenter(
             center: Offset(transform.sx(center.x), transform.sy(center.y)),
-            width: (seg.rx ?? 0) * 2 * transform.width * transform.viewportScale,
-            height: (seg.ry ?? 0) * 2 * transform.height * transform.viewportScale,
+            width: transform.worldWidthToPixels((seg.rx ?? 0) * 2),
+            height: transform.worldHeightToPixels((seg.ry ?? 0) * 2),
           );
           final startRad = (seg.startAngle ?? 0) * math.pi / 180.0;
           final sweepRad = (seg.sweepAngle ?? 0) * math.pi / 180.0;
@@ -690,8 +690,8 @@ class GenerativeDrawingRenderer {
     final fontScale = g.fontScale ?? 1.0;
     final fontSizePx = transform.fontPixels(0.028 * fontScale);
     final maxWidth = g.size != null
-        ? g.size!.w * transform.width * transform.viewportScale
-        : (transform.width * (1.0 - g.position.x)).clamp(40.0, transform.width);
+        ? transform.worldWidthToPixels(g.size!.w)
+        : transform.worldWidthToPixels(1.0 - g.position.x).clamp(40.0, transform.worldWidthToPixels(3.2));
     final align = g.align == 'center'
         ? TextAlign.center
         : g.align == 'right'
@@ -759,7 +759,7 @@ class GenerativeDrawingRenderer {
     final headProgress = ((sp - 0.8) / 0.2).clamp(0.0, 1.0);
     if (headProgress > 0) {
       final angle = math.atan2(tangentEnd.dy, tangentEnd.dx);
-      final headSize = transform.unit * 0.018 * transform.viewportScale;
+      final headSize = transform.unit * 0.018;
       final head = ui.Path()
         ..moveTo(end.dx, end.dy)
         ..lineTo(
@@ -789,12 +789,12 @@ class GenerativeDrawingRenderer {
         final rect = Rect.fromLTWH(
           transform.sx(g.position.x),
           transform.sy(g.position.y),
-          g.size.w * transform.width * transform.viewportScale,
-          g.size.h * transform.height * transform.viewportScale,
+          transform.worldWidthToPixels(g.size.w),
+          transform.worldHeightToPixels(g.size.h),
         );
         final r = g.cornerRadius ?? 0.0;
         if (r > 0) {
-          final radius = Radius.circular(r * transform.unit * transform.viewportScale);
+          final radius = Radius.circular(r * transform.unit);
           return ui.Path()..addRRect(RRect.fromRectAndRadius(rect, radius));
         }
         return ui.Path()..addRect(rect);
@@ -802,8 +802,8 @@ class GenerativeDrawingRenderer {
         if (g is! EllipseGeometry) return null;
         final rect = Rect.fromCenter(
           center: Offset(transform.sx(g.center.x), transform.sy(g.center.y)),
-          width: g.rx * 2 * transform.width * transform.viewportScale,
-          height: g.ry * 2 * transform.height * transform.viewportScale,
+          width: transform.worldWidthToPixels(g.rx * 2),
+          height: transform.worldHeightToPixels(g.ry * 2),
         );
         return ui.Path()..addOval(rect);
       case DrawingElementKind.polygon:

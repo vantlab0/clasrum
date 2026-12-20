@@ -26,7 +26,6 @@ import 'render/writing_pen.dart';
 import 'runtime/animation_scheduler.dart';
 import 'runtime/blackboard_controller.dart';
 import 'runtime/board_viewport_controller.dart';
-import 'runtime/board_vertical_layout.dart';
 
 /// True when a `draw_diagram` payload uses the legacy step list.
 ///
@@ -40,13 +39,6 @@ const double _textPaddingPx = 4.0;
 
 /// Nudge all painted board text slightly right so it does not hug the edge.
 const double _textInkOffsetPx = 10.0;
-
-/// On narrow screens never let an explicit (often tiny backend column) wrap
-/// width squeeze prose into a tall stack. The board is reflowed vertically, so
-/// a generous width is safe and keeps every line readable.
-const double _narrowMinWrapFraction = 0.90;
-
-bool _isNarrowBoard(Size size) => BoardVerticalLayout.isNarrow(size);
 
 String? _textForTextElement(BoardElement element) {
   final payload = element.payload;
@@ -88,79 +80,22 @@ int _headingLevel(BoardElement element) {
   return (asDouble(raw)?.round() ?? 1).clamp(1, 6);
 }
 
-/// Logical-pixel wrap width shared by painting and measurement so the reflow
-/// heights always match the chalk that is actually drawn.
+/// Logical-pixel wrap width shared by painting and measurement.
+///
+/// `max_width` is expressed in world units (1.0 = board height), so it is
+/// converted through the single [BoardTransform]; without it, the text wraps
+/// at the right edge of the visible world slice.
 double _textWrapWidthPx({
   required BoardTransform transform,
   required Map<String, dynamic> payload,
   required double originPx,
-  required bool narrow,
 }) {
-  final maxWidthNorm = (payload['max_width'] as num?)?.toDouble();
-  final scaledWidth = transform.width * transform.viewportScale;
-  // The right edge of the *viewport* is independent of pan offset. Using
-  // sx(1.0) here collapses the wrap width after a rightward pan and turns one
-  // line of prose into a huge stack of stale measured bounds.
+  final maxWidthWorld = (payload['max_width'] as num?)?.toDouble();
   final viewportRightPx = transform.contentRect.right;
-  var width = maxWidthNorm != null
-      ? maxWidthNorm * scaledWidth - 2 * _textPaddingPx
+  final width = maxWidthWorld != null
+      ? transform.worldWidthToPixels(maxWidthWorld) - 2 * _textPaddingPx
       : viewportRightPx - originPx - 2 * _textPaddingPx;
-  if (narrow && width < scaledWidth * _narrowMinWrapFraction) {
-    width = scaledWidth * _narrowMinWrapFraction;
-  }
-  return width.clamp(40.0, scaledWidth);
-}
-
-/// Real measured size for reflow. Text is measured with the same chalk engine
-/// and the same narrow wrap width the painter will use, so stacked blocks get
-/// their true height on the very first frame (no extra paint pass needed).
-BoardRect? _boundsForVerticalReflow({
-  required BoardElement element,
-  required BoardTransform transform,
-  required bool narrow,
-  required ChalkTextEngine textEngine,
-  required BoardBoundsRegistry bounds,
-}) {
-  final cached = bounds[element.elementId];
-  final text = _textForTextElement(element);
-  if (!narrow || text == null || text.isEmpty || element.isLatex) {
-    return cached ?? BoardBoundsEstimator.estimate(element);
-  }
-  final rawStyle =
-      (element.style ?? element.payload['style'] ?? _styleForType(element.type))
-          .toString()
-          .toLowerCase();
-  final spec = ChalkTextStyleSpec.forName(
-    rawStyle,
-    headingLevel: _headingLevel(element),
-    definitionTerm: element.type == BoardEventType.writeDefinition.wireName,
-  );
-  final fontScale = (element.payload['font_scale'] as num?)?.toDouble() ?? 1.0;
-  final fontSizePx =
-      transform.fontPixels(spec.heightFraction) * fontScale.clamp(0.5, 2.5);
-  final wrapPx = _textWrapWidthPx(
-    transform: transform,
-    payload: element.payload,
-    originPx: transform.sx(BoardVerticalLayout.sideMargin),
-    narrow: true,
-  );
-  final align = element.payload['align']?.toString();
-  final textAlign = align == 'center'
-      ? TextAlign.center
-      : align == 'right'
-          ? TextAlign.right
-          : TextAlign.left;
-  final sizePx = textEngine.measure(
-    text: text,
-    spec: spec,
-    color: ChalkPalette.resolve(element.color),
-    fontSizePx: fontSizePx,
-    maxWidthPx: wrapPx,
-    textAlign: textAlign,
-  );
-  return transform.normalizedRect(
-    Rect.fromLTWH(0, 0, sizePx.width, sizePx.height),
-  );
+  return width.clamp(40.0, math.max(40.0, transform.worldWidthToPixels(3.2)));
 }
 
 /// The tutorial board widget (CONTRACTS §10).
@@ -175,20 +110,11 @@ class BlackboardView extends StatelessWidget {
     required this.controller,
     this.interactive = true,
     this.viewportController,
-    this.avatarExclusion,
-    this.canvasMode = false,
   });
 
   final BlackboardController controller;
   final bool interactive;
   final BoardViewportController? viewportController;
-
-  /// Render every preserved page side by side on one horizontal canvas.
-  final bool canvasMode;
-
-  /// Normalized rect occupied by the tutor avatar overlay. Narrow-screen
-  /// reflow keeps content out of it (right-side switch, else below it).
-  final BoardRect? avatarExclusion;
 
   /// Elements actually sent to a canvas in the most recent paint. Exposed for
   /// culling regressions without depending on the private painter type.
@@ -218,34 +144,13 @@ class BlackboardView extends StatelessWidget {
               constraints.maxWidth.isFinite ? constraints.maxWidth : 600,
               constraints.maxHeight.isFinite ? constraints.maxHeight : 400,
             );
-            var transform = BoardTransform.fromSize(size);
             final viewport = viewportController;
-            if (viewport != null) {
-              transform = transform.withViewport(
-                offset: viewport.offset,
-                scale: viewport.scale,
-                logicalExtent: viewport.contentExtent,
-                horizontalExtent: viewport.horizontalExtent,
-              );
-            }
-            final document =
-                canvasMode ? controller.document.asCanvas() : controller.document;
-            // Vertical reading reflow is for a single legacy board page only.
-            // The continuous world keeps its two-lane authoritative layout and
-            // is navigated by pan/zoom on every device class.
-            final narrow = _isNarrowBoard(size) && !canvasMode;
-            final reflow = BoardVerticalLayout.positions(
-              document: document,
-              narrow: narrow,
-              exclusionRect: avatarExclusion,
-              boundsOf: (element) => _boundsForVerticalReflow(
-                element: element,
-                transform: transform,
-                narrow: narrow,
-                textEngine: controller.renderCache.textEngine,
-                bounds: controller.renderCache.bounds,
-              ),
+            final transform = BoardTransform.fromSize(
+              size,
+              cameraX: viewport?.cameraX ?? 0.0,
+              worldRight: viewport?.worldExtent,
             );
+            final document = controller.document;
 
             return Stack(
               clipBehavior: Clip.hardEdge,
@@ -262,20 +167,17 @@ class BlackboardView extends StatelessWidget {
                     textEngine: controller.renderCache.textEngine,
                     geometryCache: controller.renderCache.geometry,
                     layerPictures: controller.renderCache.layerPictures,
-                    reflow: reflow,
-                    narrow: narrow,
                     speechTokenHighlights: controller.speechTokenHighlights,
                   ),
                 ),
                 // LaTeX elements are real flutter_math_fork widgets layered on
-                // the same normalized transform. The canvas painter still owns
-                // every other layer and owns measured bounds for annotations.
+                // the same world transform. The canvas painter still owns every
+                // other layer and owns measured bounds for annotations.
                 Positioned.fill(
                   child: _LatexOverlay(
                     controller: controller,
                     document: document,
                     transform: transform,
-                    reflow: reflow,
                     speechTokenHighlights: controller.speechTokenHighlights,
                   ),
                 ),
@@ -383,14 +285,12 @@ class _LatexOverlay extends StatefulWidget {
     required this.controller,
     required this.document,
     required this.transform,
-    required this.reflow,
     this.speechTokenHighlights = const <String, Set<int>>{},
   });
 
   final BlackboardController controller;
   final BoardDocument document;
   final BoardTransform transform;
-  final Map<String, BoardPoint> reflow;
 
   /// Live speech-highlight state (elementId → matched token indexes).
   final Map<String, Set<int>> speechTokenHighlights;
@@ -442,7 +342,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
 
     final position = widget.controller.animations.resolvedPosition(
       element.elementId,
-      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+      element.position ?? BoardPoint.zero,
     );
     final estimated = BoardBoundsEstimator.estimate(element);
     final width = element.size?.w ?? estimated?.w ?? 0.34;
@@ -451,10 +351,10 @@ class _LatexOverlayState extends State<_LatexOverlay> {
       widget.transform.sx(position.x),
       widget.transform.sy(position.y),
       math.max(24.0,
-          width * widget.transform.width * widget.transform.viewportScale),
+          widget.transform.worldWidthToPixels(width)),
       math.max(
         20.0,
-        height * widget.transform.height * widget.transform.viewportScale,
+        widget.transform.worldHeightToPixels(height),
       ),
     );
     final progress = widget.controller.animations
@@ -526,7 +426,7 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     if (data == null || !data.isValid) return const SizedBox.shrink();
     final position = widget.controller.animations.resolvedPosition(
       element.elementId,
-      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+      element.position ?? BoardPoint.zero,
     );
     final estimated = BoardBoundsEstimator.estimate(element);
     final width = element.size?.w ?? estimated?.w ?? 0.6;
@@ -534,8 +434,8 @@ class _LatexOverlayState extends State<_LatexOverlay> {
     final rect = Rect.fromLTWH(
       widget.transform.sx(position.x),
       widget.transform.sy(position.y),
-      math.max(24.0, width * widget.transform.width * widget.transform.viewportScale),
-      math.max(20.0, height * widget.transform.height * widget.transform.viewportScale),
+      math.max(24.0, widget.transform.worldWidthToPixels(width)),
+      math.max(20.0, widget.transform.worldHeightToPixels(height)),
     );
     final progress =
         widget.controller.animations.progress(element.elementId).clamp(0.0, 1.0);
@@ -656,14 +556,14 @@ class _LatexOverlayState extends State<_LatexOverlay> {
   Widget _richElement(BoardElement element) {
     final position = widget.controller.animations.resolvedPosition(
       element.elementId,
-      widget.reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+      element.position ?? BoardPoint.zero,
     );
     final estimated = BoardBoundsEstimator.estimate(element);
     final maxWidthNorm = (element.payload['max_width'] as num?)?.toDouble();
     final widthNorm = element.size?.w ?? maxWidthNorm ?? estimated?.w ?? 0.5;
     final widthPx = math.max(
       24.0,
-      widthNorm * widget.transform.width * widget.transform.viewportScale,
+      widget.transform.worldWidthToPixels(widthNorm),
     );
     final progress = widget.controller.animations
         .progress(element.elementId)
@@ -1000,8 +900,6 @@ class _BoardPainter extends CustomPainter {
     required this.textEngine,
     required this.geometryCache,
     required this.layerPictures,
-    required this.reflow,
-    required this.narrow,
     this.speechTokenHighlights = const <String, Set<int>>{},
   });
 
@@ -1014,8 +912,6 @@ class _BoardPainter extends CustomPainter {
   final ChalkTextEngine textEngine;
   final BoardGeometryCache geometryCache;
   final BoardLayerPictureCache layerPictures;
-  final Map<String, BoardPoint> reflow;
-  final bool narrow;
 
   /// Live speech-highlight state: elementId → matched board-token indexes.
   final Map<String, Set<int>> speechTokenHighlights;
@@ -1035,8 +931,7 @@ class _BoardPainter extends CustomPainter {
       // Drop measurement bounds for erased/removed elements so a restored board
       // cannot reuse stale geometry from a previous revision.
       bounds.pruneIfChanged(document.revision, document.elements.keys);
-      final visible = transform.visibleLogicalRect.inflate(_cullMarginNorm);
-      final reflowKey = _reflowSignature();
+      final visible = transform.visibleWorldRect.inflate(_cullMarginNorm);
 
       // 1. background — true black board (no border frame)
       final bgPaint = Paint()..color = ChalkPalette.board;
@@ -1045,7 +940,7 @@ class _BoardPainter extends CustomPainter {
       // Layer order: 2 text, 3 equation, 4 drawing, 5 graph, 6 annotation.
       // Within a level, insertion order = z-order.
       for (final layer in <int>[2, 3, 4, 5, 6]) {
-        final key = _layerKey(layer, reflowKey);
+        final key = _layerKey(layer);
         if (animations.isAnimatingLevel(layer)) {
           // Animated layers change every frame. Paint them directly and drop
           // their stale picture; they are recorded once after they settle.
@@ -1102,33 +997,13 @@ class _BoardPainter extends CustomPainter {
     }
   }
 
-  String _reflowSignature() {
-    final keys = reflow.keys.toList()..sort();
-    final buffer = StringBuffer();
-    for (final key in keys) {
-      final point = reflow[key]!;
-      buffer
-        ..write(key)
-        ..write(':')
-        ..write(point.x.toStringAsFixed(4))
-        ..write(',')
-        ..write(point.y.toStringAsFixed(4))
-        ..write(';');
-    }
-    return buffer.toString();
-  }
-
-  String _layerKey(int layer, String reflowKey) {
+  String _layerKey(int layer) {
     final buffer = StringBuffer()
       ..write(layer)
       ..write('|')
       ..write(document.revision)
       ..write('|')
-      ..write(transform.hashCode)
-      ..write('|')
-      ..write(narrow)
-      ..write('|')
-      ..write(reflowKey);
+      ..write(transform.hashCode);
     // Annotations read the bounds registry, so their cached commands must also
     // follow any measurement change in the other layers.
     if (layer == 6)
@@ -1162,7 +1037,7 @@ class _BoardPainter extends CustomPainter {
     for (final element in document.elementsForLayerInRect(layer, visible)) {
       final resolved = animations.resolvedPosition(
         element.elementId,
-        reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+        element.position ?? BoardPoint.zero,
       );
       // Highlights paint against the measured bounds of their targets and are
       // cheap, so never cull them by their own (often placeholder) box.
@@ -1190,10 +1065,7 @@ class _BoardPainter extends CustomPainter {
     final dy = resolvedPosition.y - base.y;
     final source = bounds[element.elementId] ??
         element.declaredBounds ??
-        BoardBoundsEstimator.estimate(
-          element,
-          verticalExtent: transform.logicalExtent,
-        );
+        BoardBoundsEstimator.estimate(element);
     if (source == null) return null;
     return BoardRect(
       source.x + dx + _worldShiftFor(element),
@@ -1210,7 +1082,7 @@ class _BoardPainter extends CustomPainter {
       final progress = animations.progress(element.elementId);
       final resolvedPosition = animations.resolvedPosition(
         element.elementId,
-        reflow[element.elementId] ?? element.position ?? BoardPoint.zero,
+        element.position ?? BoardPoint.zero,
       );
       final color = ChalkPalette.resolve(element.color);
       // Illustrations never inherit muted teaching chalk: dark/gray/off-white
@@ -1339,16 +1211,14 @@ class _BoardPainter extends CustomPainter {
   }
 
   /// World-space X translation for elements that paint absolute page-local
-  /// geometry (lines, diagrams, drawing plans, graph samples).
+  /// geometry (legacy lines, diagrams, drawing plans, graph samples).
   ///
-  /// Positioned elements are already shifted by
-  /// [BoardDocument._displayElement] in canvas mode; elements without a
-  /// position carry their geometry in workspace-local coordinates, so their
-  /// origin must be applied here or every workspace paints on top of page 0.
-  /// Annotations resolve target bounds (already in world space) and are never
-  /// shifted.
+  /// Positioned world elements are already stamped by the backend; legacy
+  /// elements without a position carry their geometry in workspace-local
+  /// coordinates, so their origin must be applied here. Annotations resolve
+  /// target bounds (already in world space) and are never shifted.
   double _worldShiftFor(BoardElement element) {
-    if (!document.canvasMode) return 0.0;
+    if (element.isWorldSpace) return 0.0;
     if (element.position != null) return 0.0;
     if (element.isAnnotation) return 0.0;
     if (element.pageIndex <= 0) return 0.0;
@@ -1403,7 +1273,6 @@ class _BoardPainter extends CustomPainter {
       transform: transform,
       payload: payload,
       originPx: px,
-      narrow: narrow,
     );
 
     final alignStr = (payload['align'] as String?) ?? 'left';
@@ -1503,8 +1372,8 @@ class _BoardPainter extends CustomPainter {
     // so measured bounds stay truthful while zoomed or panned. They are what
     // collision checks, focus and viewport clamping should consume.
     final measured = transform.normalizedRect(paintedRect);
-    final padX = _textPaddingPx / (transform.width * transform.viewportScale);
-    final padY = _textPaddingPx / (transform.height * transform.viewportScale);
+    final padX = _textPaddingPx / transform.worldWidthToPixels(1.0);
+    final padY = _textPaddingPx / transform.worldHeightToPixels(1.0);
     final padded = BoardRect(
       measured.x - padX,
       measured.y - padY,
@@ -1794,7 +1663,7 @@ class _BoardPainter extends CustomPainter {
         tip + const Offset(8, -10),
         color: color,
         progress: progress,
-        maxWidthPx: transform.width * 0.3,
+        maxWidthPx: transform.worldWidthToPixels(0.3),
         payload: element.payload,
       );
     }
@@ -2167,7 +2036,7 @@ class _BoardPainter extends CustomPainter {
       Offset(center.dx + 6, center.dy),
       color: color,
       progress: progress,
-      maxWidthPx: transform.width * 0.3,
+      maxWidthPx: transform.worldWidthToPixels(0.3),
       payload: element.payload,
     );
     final measured = transform.normalizedRect(
@@ -2205,7 +2074,7 @@ class _BoardPainter extends CustomPainter {
     // Keep the raw union in the registry for extent growth, but paint only
     // inside the current virtual board.
     final pixelRect = transform.rectToPixels(
-      union.clampToExtent(transform.logicalExtent),
+      union.clampToExtent(1.0, horizontalExtent: union.right),
     );
     final highlightColor = ChalkPalette.resolveIllustration(
       payload['color'],
@@ -2485,15 +2354,8 @@ class _BoardPainter extends CustomPainter {
     final t = animations.animationClock.inMicroseconds / 1000000.0;
 
     // Map the reserved region through the live transform so the pen stays
-    // inside it while scrolling/zooming, on mobile and desktop alike. The
-    // region is workspace-local: in continuous world mode it must be placed at
-    // the active workspace origin, not at page 0.
-    final originShift = document.canvasMode
-        ? document.worldOriginOf(document.activePage)
-        : 0.0;
-    final rect = transform
-        .rectToPixels(region)
-        .shift(Offset(transform.sx(originShift), 0));
+    // inside it while the camera moves. Regions are world coordinates.
+    final rect = transform.rectToPixels(region);
     final w = rect.width;
     final h = rect.height;
     final ox = rect.left;
@@ -2577,7 +2439,7 @@ class _BoardPainter extends CustomPainter {
     if (progress >= 1.0) return null;
     final position = animations.resolvedPosition(
       id,
-      reflow[id] ?? element.position ?? BoardPoint.zero,
+      element.position ?? BoardPoint.zero,
     );
     return WritingPenResolver.resolve(
       element: element,
@@ -2586,15 +2448,14 @@ class _BoardPainter extends CustomPainter {
       transform: transform,
       textEngine: _textEngine,
       bounds: bounds,
-      narrow: narrow,
+      narrow: false,
       textForElement: _textForTextElement,
       styleForType: _styleForType,
       headingLevel: _headingLevel,
-      textWrapWidthPx: (t, payload, originPx, narrowFlag) => _textWrapWidthPx(
+      textWrapWidthPx: (t, payload, originPx, _) => _textWrapWidthPx(
         transform: t,
         payload: payload,
         originPx: originPx,
-        narrow: narrowFlag,
       ),
     );
   }
@@ -2645,14 +2506,5 @@ class _BoardPainter extends CustomPainter {
       old.document.lastSequence != document.lastSequence ||
       old.animations.frameEpoch != animations.frameEpoch ||
       old.transform != transform ||
-      old.narrow != narrow ||
-      !_sameReflow(old.reflow, reflow);
-}
-
-bool _sameReflow(Map<String, BoardPoint> a, Map<String, BoardPoint> b) {
-  if (a.length != b.length) return false;
-  for (final entry in a.entries) {
-    if (b[entry.key] != entry.value) return false;
-  }
-  return true;
+      false;
 }

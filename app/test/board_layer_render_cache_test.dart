@@ -12,6 +12,7 @@ BoardEvent _textEvent({
   required int sequence,
   required String id,
   required double y,
+  double x = 0.06,
 }) {
   return BoardEvent.fromJson(<String, dynamic>{
     'event_id': 'layer_cache_$sequence',
@@ -22,7 +23,8 @@ BoardEvent _textEvent({
     'payload': <String, dynamic>{
       'text': 'Lesson line $sequence',
       'style': 'body',
-      'position': <String, dynamic>{'x': 0.06, 'y': y},
+      'coordinate_space': 'world',
+      'position': <String, dynamic>{'x': x, 'y': y},
       'size': <String, dynamic>{'w': 0.4, 'h': 0.05},
     },
     'created_at': '2026-11-28T00:00:00.000Z',
@@ -100,14 +102,14 @@ void main() {
     controller.enqueueAll(<BoardEvent>[
       _textEvent(sequence: 1, id: 'near_1', y: 0.05),
       _textEvent(sequence: 2, id: 'near_2', y: 0.20),
-      _textEvent(sequence: 3, id: 'far', y: 2.50),
+      _textEvent(sequence: 3, id: 'far', y: 0.30, x: 40.0),
     ]);
     await controller.waitForIdle();
 
     final viewport = BoardViewportController();
     addTearDown(viewport.dispose);
-    viewport.onContentBoundsChanged(const BoardRect(0, 0, 1, 2.82));
-    viewport.setViewport(ui.Offset.zero, 1.0, userInitiated: true);
+    viewport.onContentBoundsChanged(const BoardRect(0, 0, 40.5, 1));
+    viewport.setCameraX(0.0, userInitiated: true);
 
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -128,12 +130,9 @@ void main() {
     // deterministic bounds estimator (the painter no longer scans offscreen
     // elements: visible-region rendering goes through the spatial index).
     expect(BlackboardView.debugPaintedElementCount, lessThanOrEqualTo(2));
-    final contentBounds = controller.measuredContentBounds(
-      verticalExtent: 2.82,
-      clampToExtent: false,
-    );
+    final contentBounds = controller.measuredContentBounds(clampToExtent: false);
     expect(contentBounds, isNotNull);
-    expect(contentBounds!.bottom, greaterThan(2.5));
+    expect(contentBounds!.right, greaterThan(40.0));
     expect(tester.takeException(), isNull);
   });
 

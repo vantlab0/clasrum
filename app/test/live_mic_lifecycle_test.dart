@@ -44,9 +44,9 @@ void main() {
     expect(liveScreen, isNot(contains('requestPageTransition(')));
     expect(liveScreen, isNot(contains('animateToPage(')));
     expect(liveScreen, contains('worldExtent'));
-    expect(liveScreen, contains('setHorizontalExtent('));
     expect(liveScreen, contains('followLatestContent('));
-    expect(liveScreen, contains('canvasMode: true'));
+    expect(liveScreen, contains('panByPixels('));
+    expect(liveScreen, isNot(contains('canvasMode:')));
   });
 
   test('viewport follows on every screen size without self-suspending', () {
@@ -54,7 +54,8 @@ void main() {
     // focus silently no-op. Board-driven extent/bounds updates and their
     // animations notify the viewport too; those notifications must not be
     // mistaken for the student panning away and cancel following.
-    expect(liveScreen, contains('forceAutoPan: true'));
+    expect(liveScreen, contains('BoardViewportController(tickerProvider: this)'));
+    expect(liveScreen, isNot(contains('forceAutoPan')));
     expect(liveScreen, contains('_syncingBoardLayout'));
     expect(
       liveScreen,

@@ -44,6 +44,10 @@ class BoardTextMetrics {
   /// fonts (Patrick Hand is condensed; this is a conservative estimate).
   static const double glyphWidthFactor = 0.54;
 
+  /// Natural teaching column in world units (1.0 = board height). Mirrors
+  /// backend `TEXT_COLUMN_WIDTH`; text wraps here, never at a device width.
+  static const double worldColumnWidth = 0.62;
+
   /// Line height multiplier used by both the estimate and the TextPainter.
   static const double lineHeight = 1.28;
 
@@ -152,11 +156,8 @@ class BoardBoundsEstimator {
         ) *
         fontScale;
     final maxWidth = _num(data['max_width']);
-    final available = maxWidth != null
-        ? maxWidth.clamp(0.05, 1.0)
-        : (position.x >= 1.0
-            ? 0.5
-            : (1.0 - position.x - 0.02).clamp(0.05, 1.0));
+    final available = (maxWidth ?? BoardTextMetrics.worldColumnWidth)
+        .clamp(0.05, 3.2);
     final naturalWidth =
         math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor;
     final width = math.min(naturalWidth, available);
@@ -174,7 +175,7 @@ class BoardBoundsEstimator {
     final level = _headingLevel(data);
     final font = BoardTextMetrics.headingFraction(level);
     final width = math.min(
-      (1.0 - position.x - 0.04).clamp(0.05, 1.0),
+      BoardTextMetrics.worldColumnWidth,
       math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor,
     );
     final height =
@@ -204,7 +205,7 @@ class BoardBoundsEstimator {
     final font = BoardTextMetrics.fractionForStyle('definition');
     final termFont = BoardTextMetrics.fractionForStyle('subheading');
     final width = math.min(
-      (1.0 - position.x - 0.03).clamp(0.05, 1.0),
+      BoardTextMetrics.worldColumnWidth,
       math.max(term.length, text.length) *
           font *
           BoardTextMetrics.glyphWidthFactor,
@@ -241,7 +242,7 @@ class BoardBoundsEstimator {
       );
     }
     final width = math.min(
-      (1.0 - position.x - 0.08).clamp(0.05, 1.0),
+      BoardTextMetrics.worldColumnWidth,
       widest + font,
     );
     final height =
@@ -261,10 +262,9 @@ class BoardBoundsEstimator {
     final font =
         BoardTextMetrics.fractionForStyle('equation') * fontScale;
     final declaredWidth = element.size?.w ?? _num(data['max_width']);
-    final available = declaredWidth ??
-        (1.0 - position.x - 0.02).clamp(0.05, 1.0);
+    final available = declaredWidth ?? BoardTextMetrics.worldColumnWidth;
     final naturalWidth = math.max(3, latex.length) * font * 0.62;
-    final width = math.min(available.clamp(0.05, 1.0), naturalWidth);
+    final width = math.min(available.clamp(0.05, 3.2), naturalWidth);
     final lines = math.max(1, (naturalWidth / math.max(width, 0.05)).ceil());
     var height = element.size?.h ??
         lines * font * BoardTextMetrics.lineHeightForStyle('equation') * 2.4;
@@ -383,10 +383,7 @@ class BoardBoundsEstimator {
     final text = data['text']?.toString() ?? '';
     if (at == null) return null;
     final font = BoardTextMetrics.fractionForStyle('label');
-    final width = math.min(
-      (1.0 - at.x).clamp(0.05, 1.0),
-      math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor,
-    );
+    final width = math.max(1, text.length) * font * BoardTextMetrics.glyphWidthFactor;
     return BoardRect(at.x, at.y, width, font * BoardTextMetrics.lineHeight)
         .clampToWorldExtent(verticalExtent);
   }
