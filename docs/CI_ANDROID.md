@@ -46,6 +46,21 @@ Without all four, the workflow fails on purpose with an annotation and a
 summary. It never uploads a debug-signed APK as a release. Locally the Gradle
 configuration keeps debug signing so `flutter run --release` still works.
 
+### Syncing from a local `.env`
+
+For temporary testing you can keep the values in the gitignored `./.env`
+(`ANDROID_*`, `CLASRUM_API_BASE_URL`, `CLASRUM_SUPABASE_URL`,
+`CLASRUM_SUPABASE_ANON_KEY`) and push them to GitHub with:
+
+```bash
+gh auth login
+scripts/sync_github_secrets.sh
+```
+
+The script sends values over stdin and never prints them. `GROK_LIVE_API_KEY`
+is deliberately excluded: the tutor key is backend-only and must never be
+bundled into the APK.
+
 Optional app-build secrets: `CLASRUM_API_BASE_URL`, `CLASRUM_SUPABASE_URL`,
 `CLASRUM_SUPABASE_ANON_KEY`.
 
