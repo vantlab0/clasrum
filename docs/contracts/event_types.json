@@ -3,12 +3,25 @@
   "architecture": "grok-infinite-classroom",
   "coordinate_system": {
     "unit": "board_height",
-    "x": { "min": 0.0, "max": null, "bounded": false },
-    "y": { "min": 0.0, "max": 1.0, "bounded": true },
-    "camera": ["x"],
+    "x": {
+      "min": 0.0,
+      "max": null,
+      "bounded": false
+    },
+    "y": {
+      "min": 0.0,
+      "max": 1.0,
+      "bounded": true
+    },
+    "camera": [
+      "x"
+    ],
     "legacy_aspect": 1.7777777777777777
   },
-  "board_tools": ["write_to_board", "draw_on_board"],
+  "board_tools": [
+    "write_to_board",
+    "draw_on_board"
+  ],
   "active_board_event_types": [
     "write_heading",
     "write_text",
@@ -86,7 +99,9 @@
     "board.clear",
     "board.layout_context",
     "ping",
-    "mic.diag"
+    "mic.diag",
+    "session.pause",
+    "session.resume"
   ],
   "audio": {
     "format": "pcm16",

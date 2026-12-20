@@ -94,6 +94,7 @@ class FakeTools:
         *,
         call_id: str | None = None,
         source: str = "grok_tool",
+        **kwargs,
     ) -> dict[str, Any]:
         self.calls.append(
             {"lesson_id": lesson_id, "name": name, "arguments": arguments, "call_id": call_id}

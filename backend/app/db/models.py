@@ -750,4 +750,29 @@ class ProviderUsageRecord(IdMixin, TimestampMixin, Base):
     audio_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     requests: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    #: Cost accounting: integer minor units, never floats. ``cost_kind`` says
+    #: whether the number is an estimate or an invoiced/actual provider cost.
+    cost_minor: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    cost_currency: Mapped[str] = mapped_column(String(3), default="USD", nullable=False)
+    cost_kind: Mapped[str] = mapped_column(String(16), default="estimated", nullable=False)
+    request_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    billing_session_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     detail: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+
+
+# Register the tutoring-billing tables on the same metadata. Imported last so
+# the module above can reference the lesson/user tables by name.
+from app.db.billing_models import (  # noqa: E402,F401
+    BillingAuditLog,
+    BillingConfig,
+    BillingCredit,
+    BillingLedgerEntry,
+    BillingPayment,
+    BillingPrice,
+    BillingProduct,
+    BillingSession,
+    BillingSubscription,
+    BillingWallet,
+    BillingWebhookEvent,
+)
+

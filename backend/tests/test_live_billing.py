@@ -239,66 +239,40 @@ def _billing_session(lesson_id: str, student_id: str, ws: FakeWs, settings) -> L
         settings=settings,
     )
     session.student_id = student_id
-    session.billing_enabled = True
-    session.billing_deadline = time.monotonic() + 0.05
     return session
 
 
-async def test_voice_billing_loop_ends_session_when_period_minutes_spent(
-    client, seeded_student, auth_headers, payments_on, monkeypatch
-):
-    await _seed_subscription(seeded_student["id"], used_seconds=899 * 60)
-    lesson_id = await _make_lesson(client, seeded_student, auth_headers)
+async def test_voice_billing_loop_ticks_seconds(seeded_student, make_lesson):
+    from app.billing import engine, wallet
+    from app.config import Settings
 
+    lesson = await make_lesson(seeded_student)
+    settings = Settings(
+        billing_enforcement_enabled=True,
+        billing_tick_seconds=1,
+        billing_min_start_seconds=1,
+    )
     async with session_scope() as db:
-        decision = await live_billing.begin_live_billing(
-            db, seeded_student["id"], lesson_id, payments_on
+        await wallet.grant_seconds(
+            db, seeded_student["id"], 600,
+            source=wallet.SOURCE_PREPAID, idempotency_key="loop:pack:a",
         )
-    assert decision.allowed and decision.minute_index == 1
-
-    ended: dict[str, Any] = {}
-
-    async def fake_end_lesson(db, lesson, reason=None):
-        ended["reason"] = reason
-        ended["lesson_id"] = lesson.id
-        return lesson
-
-    monkeypatch.setattr(voice_lesson_module.lessons_service, "end_lesson", fake_end_lesson)
+        start = await engine.begin_session(
+            db,
+            student_id=seeded_student["id"],
+            lesson_id=lesson["id"],
+            lease_id="loop-lease-a",
+            settings=settings,
+        )
+    assert start.allowed
 
     ws = FakeWs()
-    session = _billing_session(lesson_id, seeded_student["id"], ws, payments_on)
-    await asyncio.wait_for(session._billing_loop(), timeout=5)
-
-    exhausted = ws.of_type(MSG_BILLING_EXHAUSTED)
-    assert len(exhausted) == 1
-    assert exhausted[0]["reason"] == "period_limit"
-    assert exhausted[0]["period_limit_minutes"] == 900
-    assert exhausted[0]["period_minutes_remaining"] == 0
-    assert exhausted[0]["billed_minutes"] == 1
-    assert ws.of_type(MSG_BILLING_TICK) == []
-    assert ws.close_code == CLOSE_BILLING_EXHAUSTED
-    assert ws.close_reason == "period_limit"
-    assert ended == {"reason": "subscription_exhausted", "lesson_id": lesson_id}
-    assert await _used_seconds(seeded_student["id"]) == 900 * 60
-
-
-async def test_voice_billing_loop_ticks_and_consumes_next_minute(
-    client, seeded_student, auth_headers, payments_on
-):
-    await _seed_subscription(seeded_student["id"])
-    lesson_id = await _make_lesson(client, seeded_student, auth_headers)
-
-    async with session_scope() as db:
-        decision = await live_billing.begin_live_billing(
-            db, seeded_student["id"], lesson_id, payments_on
-        )
-    assert decision.allowed
-
-    ws = FakeWs()
-    session = _billing_session(lesson_id, seeded_student["id"], ws, payments_on)
+    session = _billing_session(lesson["id"], seeded_student["id"], ws, settings)
+    session.billing_session_id = start.session_id
+    session.billing_billable = True
     task = asyncio.create_task(session._billing_loop())
     try:
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + 8
         while not ws.of_type(MSG_BILLING_TICK):
             assert time.monotonic() < deadline
             await asyncio.sleep(0.02)
@@ -310,8 +284,53 @@ async def test_voice_billing_loop_ticks_and_consumes_next_minute(
             pass
 
     ticks = ws.of_type(MSG_BILLING_TICK)
-    assert ticks[0]["minute_index"] == 2
-    assert ticks[0]["period_seconds_used"] == 120
-    assert ticks[0]["subscription_status"] == "active"
+    assert ticks
+    assert ticks[0]["remaining_seconds"] <= 600
+    assert ticks[0]["remaining_seconds"] >= 590
+    async with session_scope() as db:
+        summary = await wallet.wallet_summary(db, seeded_student["id"])
+    assert summary.prepaid_seconds < 600
     assert ws.close_code is None
-    assert await _used_seconds(seeded_student["id"]) == 120
+
+
+async def test_voice_billing_loop_winds_down_at_zero(seeded_student, make_lesson):
+    from app.billing import engine, wallet
+    from app.config import Settings
+    from app.db.models import Lesson
+
+    lesson = await make_lesson(seeded_student)
+    settings = Settings(
+        billing_enforcement_enabled=True,
+        billing_tick_seconds=1,
+        billing_min_start_seconds=1,
+        billing_zero_balance_grace_seconds=0,
+    )
+    async with session_scope() as db:
+        await wallet.grant_seconds(
+            db, seeded_student["id"], 2,
+            source=wallet.SOURCE_PREPAID, idempotency_key="loop:pack:zero",
+        )
+        start = await engine.begin_session(
+            db,
+            student_id=seeded_student["id"],
+            lesson_id=lesson["id"],
+            lease_id="loop-lease-zero",
+            settings=settings,
+        )
+    assert start.allowed
+
+    ws = FakeWs()
+    session = _billing_session(lesson["id"], seeded_student["id"], ws, settings)
+    session.billing_session_id = start.session_id
+    session.billing_billable = True
+    await asyncio.wait_for(session._billing_loop(), timeout=12)
+
+    exhausted = ws.of_type(MSG_BILLING_EXHAUSTED)
+    assert len(exhausted) == 1
+    assert exhausted[0]["remaining_seconds"] == 0
+    assert ws.close_code == CLOSE_BILLING_EXHAUSTED
+    async with session_scope() as db:
+        row = await db.get(Lesson, lesson["id"])
+        summary = await wallet.wallet_summary(db, seeded_student["id"])
+    assert row.status == "paused"
+    assert summary.total_seconds == 0

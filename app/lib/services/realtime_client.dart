@@ -86,6 +86,28 @@ class RealtimeMessage {
           ? (payload['sequence'] as num).toInt()
           : null);
   bool get teacherSpeaking => payload['speaking'] == true;
+
+  /// Remaining tutoring seconds reported by the server billing clock.
+  int? get billingRemainingSeconds {
+    final raw = payload['remaining_seconds'];
+    return raw is num ? raw.toInt() : int.tryParse(raw?.toString() ?? '');
+  }
+
+  /// Warning level crossed (600/300/60), when the tick carries one.
+  int? get billingWarnSeconds {
+    final raw = payload['warn_seconds'];
+    return raw is num ? raw.toInt() : null;
+  }
+
+  int? get billingSubscriptionSeconds {
+    final raw = payload['subscription_seconds'];
+    return raw is num ? raw.toInt() : null;
+  }
+
+  int? get billingPrepaidSeconds {
+    final raw = payload['prepaid_seconds'];
+    return raw is num ? raw.toInt() : null;
+  }
   bool get teacherListening => payload['listening'] == true;
   bool get teacherThinking => payload['thinking'] == true;
   String? get micRequestId => payload['request_id'] as String?;
@@ -315,6 +337,16 @@ class RealtimeClient extends ChangeNotifier {
   /// End the lesson on the socket.
   Future<void> endSession({String? reason}) async {
     await _send({'type': 'session.end', if (reason != null) 'reason': reason});
+  }
+
+  /// Pause billable tutoring time (e.g. the app went to the background).
+  Future<void> pauseSession() async {
+    await _send({'type': 'session.pause'});
+  }
+
+  /// Resume billable tutoring time after a pause.
+  Future<void> resumeSession() async {
+    await _send({'type': 'session.resume'});
   }
 
   /// Request a full board snapshot from the server.

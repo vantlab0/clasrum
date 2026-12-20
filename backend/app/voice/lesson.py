@@ -51,7 +51,7 @@ from app.graph import service as graph_service
 from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.lessons.transcripts import append_transcript_entry
-from app.payments import live_billing
+from app.billing import engine, usage as billing_usage, wallet
 from app.voice.grok import (
     AUDIO_TRANSCRIPT_DONE,
     FUNCTION_CALL_DONE,
@@ -141,6 +141,8 @@ CLIENT_MESSAGE_TYPES = frozenset(
         CLIENT_AUDIO_STOP,
         CLIENT_SESSION_INTERRUPT,
         CLIENT_SESSION_END,
+        "session.pause",
+        "session.resume",
         CLIENT_BOARD_REQUEST_SNAPSHOT,
         CLIENT_BOARD_BACKFILL,
         CLIENT_BOARD_CLEAR,
@@ -261,11 +263,13 @@ class LessonVoiceSession:
     learning_description: str | None = None
     lesson_detail: dict[str, Any] = field(default_factory=dict)
 
-    # billing + usage
-    billing_enabled: bool = False
-    billing_deadline: float = 0.0
-    billing_prepaid: bool = False
+    # tutoring-time billing + provider usage
+    billing_session_id: str | None = None
     billing_task: asyncio.Task[None] | None = None
+    billing_billable: bool = False
+    billing_exhausted_sent: bool = False
+    billing_remaining_seconds: int = 0
+    billing_paused: bool = False
     stats_last_flush_at: float = field(default_factory=time.monotonic)
     usage_input_tokens: int = 0
     usage_output_tokens: int = 0
@@ -290,7 +294,7 @@ class LessonVoiceSession:
                 self.websocket,
                 {MSG_TYPE: "connected", "lease_id": self.lease_id, "lesson_id": self.lesson_id},
             )
-            if not await self._begin_billing():
+            if not await self._preflight_billing():
                 return
             context = await self._load_context()
             await self._write_lesson_title()
@@ -299,8 +303,10 @@ class LessonVoiceSession:
             if not await self._connect_grok(context):
                 return
             await self._send_session_ready(context)
+            if not await self._start_billing():
+                return
             self.grok_task = asyncio.create_task(self._grok_loop(), name=f"grok-{self.lesson_id}")
-            if self.billing_enabled:
+            if self.billing_billable:
                 self.billing_task = asyncio.create_task(
                     self._billing_loop(), name=f"billing-{self.lesson_id}"
                 )
@@ -362,9 +368,9 @@ class LessonVoiceSession:
         except Exception:  # pragma: no cover - best effort
             logger.debug("superseded socket close failed lesson=%s", self.lesson_id, exc_info=True)
         await old._flush_session_stats()
-        await old._store_billing_credit()
         if old.billing_task is not None:
             old.billing_task.cancel()
+        await old._end_billing_session(reason="superseded")
         old.closed.set()
 
     async def _load_context(self) -> dict[str, Any]:
@@ -588,6 +594,10 @@ class LessonVoiceSession:
             await self._interrupt(reason="manual_barge_in")
         elif mtype == CLIENT_SESSION_END:
             await self._end_lesson(str(message.get("reason") or "student_ended"))
+        elif mtype == "session.pause":
+            await self._set_billing_paused(True)
+        elif mtype == "session.resume":
+            await self._set_billing_paused(False)
         elif mtype == CLIENT_BOARD_REQUEST_SNAPSHOT:
             async with session_scope() as db:
                 lesson = await db.get(Lesson, self.lesson_id)
@@ -1065,6 +1075,27 @@ class LessonVoiceSession:
             input_tokens,
             output_tokens,
         )
+        try:
+            async with session_scope() as db:
+                await billing_usage.record_grok_usage(
+                    db,
+                    student_id=self.student_id,
+                    lesson_id=self.lesson_id,
+                    session_id=self.billing_session_id,
+                    model=self.settings.grok_live_model,
+                    usage={
+                        "input_tokens": input_tokens,
+                        "output_tokens": output_tokens,
+                        "total_tokens": total_tokens,
+                    },
+                    # No provider-invoiced cost is available; token rates (when
+                    # configured) produce an explicitly estimated cost.
+                    elapsed_seconds=0,
+                    settings=self.settings,
+                    request_id=response_id or None,
+                )
+        except Exception:  # pragma: no cover - cost tracking must not break voice
+            logger.warning("grok usage record failed lesson=%s", self.lesson_id, exc_info=True)
         await self._flush_session_stats()
 
     async def _flush_session_stats(self) -> None:
@@ -1095,129 +1126,219 @@ class LessonVoiceSession:
         except Exception:  # pragma: no cover - stats are best effort
             logger.warning("session stats flush failed lesson=%s", self.lesson_id, exc_info=True)
 
-    @staticmethod
-    def _billing_payload(msg_type: str, lesson_id: str, decision: Any) -> dict[str, Any]:
+    def _billing_payload(
+        self,
+        msg_type: str,
+        *,
+        remaining_seconds: int,
+        warn_seconds: int | None = None,
+        exhausted: bool = False,
+        reason: str = engine.REASON_OK,
+        subscription_seconds: int = 0,
+        prepaid_seconds: int = 0,
+    ) -> dict[str, Any]:
         return {
             MSG_TYPE: msg_type,
-            "lesson_id": lesson_id,
-            "minute_index": decision.minute_index,
-            "billed_minutes": decision.billed_minutes,
-            "reason": decision.reason,
-            "subscription_status": decision.subscription_status,
-            "period_limit_minutes": decision.period_limit_minutes,
-            "period_seconds_used": decision.period_seconds_used,
-            "period_seconds_remaining": decision.period_seconds_remaining,
-            "period_minutes_remaining": decision.period_seconds_remaining // 60,
-            "period_end": decision.period_end.isoformat() if decision.period_end else None,
-            "cancel_at_period_end": decision.cancel_at_period_end,
+            "lesson_id": self.lesson_id,
+            "remaining_seconds": max(0, int(remaining_seconds)),
+            "remaining_minutes": max(0, int(remaining_seconds)) // 60,
+            "warn_seconds": warn_seconds,
+            "exhausted": bool(exhausted),
+            "reason": reason,
+            "subscription_seconds": max(0, int(subscription_seconds)),
+            "prepaid_seconds": max(0, int(prepaid_seconds)),
         }
 
-    async def _begin_billing(self) -> bool:
+    async def _preflight_billing(self) -> bool:
+        """Refuse a paid session before opening Grok when no time is left."""
         async with session_scope() as db:
-            decision = await live_billing.begin_live_billing(
-                db, self.student_id, self.lesson_id, self.settings
+            check = await engine.preflight(db, self.student_id, self.settings)
+            summary = await wallet.wallet_summary(db, self.student_id)
+        self.billing_remaining_seconds = check.remaining_seconds
+        if check.allowed:
+            return True
+        await _send_json(
+            self.websocket,
+            self._billing_payload(
+                MSG_BILLING_EXHAUSTED,
+                remaining_seconds=summary.total_seconds,
+                exhausted=True,
+                reason=check.reason,
+                subscription_seconds=summary.subscription_seconds,
+                prepaid_seconds=summary.prepaid_seconds,
+            ),
+        )
+        await self.websocket.close(code=CLOSE_BILLING_EXHAUSTED, reason=check.reason)
+        return False
+
+    async def _start_billing(self) -> bool:
+        """Begin the billable session now that Grok is established."""
+        async with session_scope() as db:
+            start = await engine.begin_session(
+                db,
+                student_id=self.student_id,
+                lesson_id=self.lesson_id,
+                lease_id=self.lease_id,
+                settings=self.settings,
+                model=self.settings.grok_live_model,
             )
-        self.billing_enabled = decision.enabled
-        self.billing_prepaid = decision.credit_seconds == 0
-        if decision.enabled and not decision.allowed:
+            summary = await wallet.wallet_summary(db, self.student_id)
+        self.billing_session_id = start.session_id
+        self.billing_billable = start.billable
+        self.billing_remaining_seconds = start.remaining_seconds
+        if not start.allowed:
             await _send_json(
                 self.websocket,
-                self._billing_payload(MSG_BILLING_EXHAUSTED, self.lesson_id, decision),
+                self._billing_payload(
+                    MSG_BILLING_EXHAUSTED,
+                    remaining_seconds=start.remaining_seconds,
+                    exhausted=True,
+                    reason=start.reason,
+                    subscription_seconds=summary.subscription_seconds,
+                    prepaid_seconds=summary.prepaid_seconds,
+                ),
             )
-            await self.websocket.close(
-                code=CLOSE_BILLING_EXHAUSTED,
-                reason=decision.reason or "subscription_exhausted",
-            )
+            await self.websocket.close(code=CLOSE_BILLING_EXHAUSTED, reason=start.reason)
             return False
-        if decision.enabled:
-            self.billing_deadline = time.monotonic() + (
-                decision.credit_seconds or live_billing.MINUTE_SECONDS
-            )
-            await _send_json(
-                self.websocket,
-                self._billing_payload(MSG_BILLING_TICK, self.lesson_id, decision),
-            )
+        await _send_json(
+            self.websocket,
+            self._billing_payload(
+                MSG_BILLING_TICK,
+                remaining_seconds=start.remaining_seconds,
+                subscription_seconds=summary.subscription_seconds,
+                prepaid_seconds=summary.prepaid_seconds,
+            ),
+        )
         return True
 
     async def _billing_loop(self) -> None:
+        """Debit actual active seconds on the server clock."""
+        interval = max(1, int(self.settings.billing_tick_seconds))
         try:
             while not self.closed.is_set():
-                wait = self.billing_deadline - time.monotonic()
-                if wait > 0:
-                    await asyncio.sleep(wait)
+                await asyncio.sleep(interval)
                 if self.closed.is_set():
                     return
-                async with session_scope() as db:
-                    decision = await live_billing.charge_next_minute(
-                        db, self.student_id, self.lesson_id, self.settings
-                    )
-                if not decision.enabled:
+                session_id = self.billing_session_id
+                if session_id is None:
                     return
-                if decision.allowed:
-                    self.billing_prepaid = True
-                    next_deadline = self.billing_deadline + live_billing.MINUTE_SECONDS
-                    now = time.monotonic()
-                    self.billing_deadline = (
-                        next_deadline if next_deadline > now else now + live_billing.MINUTE_SECONDS
-                    )
-                    await _send_json(
-                        self.websocket,
-                        self._billing_payload(MSG_BILLING_TICK, self.lesson_id, decision),
-                    )
-                    continue
+                async with session_scope() as db:
+                    tick = await engine.tick_session(db, session_id, self.settings)
+                    summary = await wallet.wallet_summary(db, self.student_id)
+                self.billing_remaining_seconds = tick.remaining_seconds
                 await _send_json(
                     self.websocket,
-                    self._billing_payload(MSG_BILLING_EXHAUSTED, self.lesson_id, decision),
+                    self._billing_payload(
+                        MSG_BILLING_TICK,
+                        remaining_seconds=tick.remaining_seconds,
+                        warn_seconds=tick.warn_seconds,
+                        exhausted=tick.exhausted,
+                        subscription_seconds=summary.subscription_seconds,
+                        prepaid_seconds=summary.prepaid_seconds,
+                    ),
                 )
-                self.lesson_finished = True
-                try:
-                    async with session_scope() as db:
-                        lesson = await db.get(Lesson, self.lesson_id)
-                        if lesson is not None:
-                            await lessons_service.end_lesson(
-                                db, lesson, reason="subscription_exhausted"
-                            )
-                except Exception:  # pragma: no cover
-                    logger.warning("end lesson on billing exhaustion failed", exc_info=True)
-                try:
-                    await self.websocket.close(
-                        code=CLOSE_BILLING_EXHAUSTED,
-                        reason=decision.reason or "subscription_exhausted",
-                    )
-                except Exception:  # pragma: no cover
-                    pass
-                return
+                if tick.warn_seconds is not None and tick.warn_seconds <= 60:
+                    await self._ask_tutor_to_wrap_up(tick.warn_seconds)
+                if tick.exhausted:
+                    await self._wind_down_for_balance()
+                    return
         except asyncio.CancelledError:
             raise
-        except Exception:  # pragma: no cover
+        except Exception:  # pragma: no cover - billing fault must not crash the socket
             logger.warning("billing loop failed lesson=%s", self.lesson_id, exc_info=True)
 
-    async def _store_billing_credit(self) -> None:
-        if not self.billing_enabled or not self.billing_deadline:
+    async def _ask_tutor_to_wrap_up(self, warn_seconds: int) -> None:
+        grok = self.grok
+        if grok is None or not grok.is_connected:
             return
-        remaining = self.billing_deadline - time.monotonic()
-        self.billing_deadline = 0.0
-        release = int(remaining) if self.billing_prepaid else 0
-        self.billing_prepaid = False
-        if remaining <= 1 or remaining >= live_billing.MINUTE_SECONDS:
+        minutes = max(1, int(warn_seconds) // 60)
+        try:
+            await grok.send_text(
+                f"System note: the student has about {minutes} minute(s) of tutoring "
+                "time left. Finish the current idea and wrap up gracefully; do not "
+                "start a long new topic."
+            )
+            await grok.request_response()
+        except Exception:  # pragma: no cover - best effort
+            logger.debug("wrap-up prompt failed", exc_info=True)
+
+    async def _wind_down_for_balance(self) -> None:
+        """Stop the billable session, keep the lesson resumable after purchase."""
+        if self.billing_exhausted_sent:
+            return
+        self.billing_exhausted_sent = True
+        await self._end_billing_session(reason=engine.REASON_EXHAUSTED)
+        try:
+            async with session_scope() as db:
+                lesson = await db.get(Lesson, self.lesson_id)
+                if lesson is not None and lesson.status not in {"completed", "abandoned"}:
+                    # Paused (not completed): the student can buy more time and
+                    # reconnect to the same board/history.
+                    lesson.status = "paused"
+                    lesson.last_activity_at = datetime.now(timezone.utc)
+        except Exception:  # pragma: no cover
+            logger.warning("could not pause lesson on balance exhaustion", exc_info=True)
+        await _send_json(
+            self.websocket,
+            self._billing_payload(
+                MSG_BILLING_EXHAUSTED,
+                remaining_seconds=0,
+                exhausted=True,
+                reason=engine.REASON_EXHAUSTED,
+            ),
+        )
+        try:
+            await self.websocket.close(
+                code=CLOSE_BILLING_EXHAUSTED, reason=engine.REASON_EXHAUSTED
+            )
+        except Exception:  # pragma: no cover
+            pass
+
+    async def _set_billing_paused(self, paused: bool) -> None:
+        """Explicit pause policy: paused time is never billed."""
+        session_id = self.billing_session_id
+        if session_id is None:
+            return
+        async with session_scope() as db:
+            if paused:
+                await engine.pause_session(db, session_id)
+            else:
+                await engine.resume_session(db, session_id)
+        self.billing_paused = bool(paused)
+        await _send_json(
+            self.websocket,
+            self._billing_payload(
+                MSG_BILLING_TICK,
+                remaining_seconds=self.billing_remaining_seconds,
+                reason="paused" if paused else "resumed",
+            ),
+        )
+
+    async def _end_billing_session(self, *, reason: str) -> None:
+        session_id = self.billing_session_id
+        self.billing_session_id = None
+        if session_id is None:
             return
         try:
             async with session_scope() as db:
-                await live_billing.store_billing_credit(
-                    db,
-                    self.lesson_id,
-                    remaining,
-                    student_id=self.student_id,
-                    release_seconds=release,
-                )
-        except Exception:  # pragma: no cover - credit is best effort
-            logger.warning("bank billing credit failed lesson=%s", self.lesson_id, exc_info=True)
+                await engine.end_session(db, session_id, self.settings, reason=reason)
+        except Exception:  # pragma: no cover - settlement is retried by reconciliation
+            logger.warning(
+                "billing session end failed lesson=%s session=%s",
+                self.lesson_id, session_id, exc_info=True,
+            )
 
     # -- lifecycle ---------------------------------------------------------
     async def _end_lesson(self, reason: str) -> None:
         if self.lesson_finished:
             return
         self.lesson_finished = True
+        if self.billing_task is not None:
+            self.billing_task.cancel()
+            self.billing_task = None
+        # Settle the final seconds now: a client that keeps the socket open
+        # after session.ended must not keep accruing billable time.
+        await self._end_billing_session(reason="lesson_ended")
         await self._flush_session_stats()
         try:
             async with session_scope() as db:
@@ -1246,10 +1367,10 @@ class LessonVoiceSession:
     async def _teardown(self) -> None:
         self.closed.set()
         await self._flush_session_stats()
-        await self._store_billing_credit()
         if self.billing_task is not None:
             self.billing_task.cancel()
             self.billing_task = None
+        await self._end_billing_session(reason="disconnected")
         if self.grok_task is not None:
             self.grok_task.cancel()
             self.grok_task = None

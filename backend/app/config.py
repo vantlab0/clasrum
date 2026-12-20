@@ -154,6 +154,50 @@ class Settings(BaseSettings):
     board_snapshot_interval_events: int = 40
     board_snapshot_keep: int = 5
 
+    # --- tutoring-time billing --------------------------------------------
+    # Enforced when explicitly enabled or when a payment provider is live.
+    # With no provider configured (local development), lessons stay free.
+    billing_enforcement_enabled: bool = False
+    #: Server tick cadence for seconds-based debits.
+    billing_tick_seconds: int = 5
+    #: Remaining-time warnings delivered to the client.
+    billing_warning_thresholds_seconds: list[int] = [600, 300, 60]
+    #: A session may not start with less than this much tutoring time.
+    billing_min_start_seconds: int = 30
+    #: Top-up credits expire after this many days (unless disputed).
+    billing_topup_expiry_days: int = 90
+    #: Country used when the client does not report one.
+    billing_default_region: str = "US"
+    billing_default_currency: str = "USD"
+    #: Grace before a zero-balance lesson is wound down.
+    billing_zero_balance_grace_seconds: int = 10
+    #: Sessions without a tick for this long are reconciled as orphaned.
+    billing_orphan_timeout_seconds: int = 120
+    #: Estimated Grok cost used only when no provider usage is available.
+    grok_estimated_cost_per_minute_usd_cents: int = 8
+    #: Token rates for actual cost derivation (integer cents per million).
+    grok_input_usd_cents_per_million_tokens: int = 0
+    grok_output_usd_cents_per_million_tokens: int = 0
+    qwen_input_usd_cents_per_million_tokens: int = 0
+    qwen_output_usd_cents_per_million_tokens: int = 0
+    #: Monthly infrastructure allocation for the admin contribution report.
+    billing_infrastructure_cost_usd_cents: int = 0
+    #: Emails allowed to read/write the admin billing surface.
+    admin_emails: list[str] = []
+
+    # --- Paddle (website checkout + recurring billing) --------------------
+    paddle_api_key: str = ""
+    paddle_webhook_secret: str = ""
+    paddle_environment: str = "sandbox"  # sandbox | production
+    paddle_client_token: str = ""
+
+    # --- Google Play Billing ----------------------------------------------
+    google_play_package_name: str = "com.pwony.app"
+    #: Service-account JSON (full document) or a path to it; server-side only.
+    google_play_service_account_json: str = ""
+    #: Shared secret expected on the RTDN push endpoint.
+    google_play_rtdn_secret: str = ""
+
     @property
     def is_sqlite(self) -> bool:
         return self.database_url.startswith("sqlite")
@@ -173,6 +217,31 @@ class Settings(BaseSettings):
     @property
     def grok_configured(self) -> bool:
         return bool(self.grok_live_api_key.strip())
+
+    @property
+    def paddle_configured(self) -> bool:
+        return bool(self.paddle_api_key.strip() and self.paddle_webhook_secret.strip())
+
+    @property
+    def google_play_configured(self) -> bool:
+        return bool(
+            self.google_play_package_name.strip()
+            and self.google_play_service_account_json.strip()
+        )
+
+    @property
+    def billing_enforced(self) -> bool:
+        """Whether live tutoring consumes paid time.
+
+        Explicitly enabled, or a provider is live. With no provider (local
+        development/tests) lessons stay free, matching the previous behaviour.
+        """
+        return bool(
+            self.billing_enforcement_enabled
+            or self.paddle_configured
+            or self.google_play_configured
+            or self.payments_ready
+        )
 
     @property
     def bachs_configured(self) -> bool:

@@ -357,6 +357,23 @@ BoardElement { element_id, type, level, payload, position, size, style, color,
 TranscriptEntry { id, session_id, sequence, speaker, text, started_at, ended_at? }
 ```
 
+### Tutoring-time billing (see docs/BILLING.md)
+
+| method | path | purpose |
+|---|---|---|
+| GET | `/billing/overview?currency=&region=` | wallet, membership, products, history, consumed seconds |
+| GET | `/billing/products?kind=&currency=&region=&provider=` | localized catalog |
+| POST | `/billing/checkout` | `{product_code, provider?, currency?, region?}` -> hosted checkout or store product id |
+| POST | `/billing/google-play/verify` | `{product_id, purchase_token, subscription}` -> verified grant |
+| GET | `/billing/history?limit=` | payment records |
+| GET | `/billing/admin/usage-report` | admin revenue/cost report |
+| GET/PUT | `/billing/admin/config` | admin runtime configuration |
+| PATCH | `/billing/admin/products/{code}` | admin product/price update |
+| POST | `/billing/admin/adjust` | audited seconds adjustment |
+| POST | `/billing/admin/reconcile/{student_id}` | wallet reconciliation |
+| POST | `/webhooks/paddle` | signature-verified Paddle events |
+| POST | `/webhooks/google-play?secret=` | RTDN push (re-verifies with Play) |
+
 ---
 
 ## 7. Realtime WebSocket protocol
@@ -386,8 +403,8 @@ key nor the DashScope key ever reaches the client.
 | `lesson.state` | `{lesson: LessonDetail}` |
 | `session.interrupted` | `{reason, at_sequence}` |
 | `session.ended` | `{reason, needs_notes_prompt, lesson?, board?}` |
-| `billing.tick` | `{minute_index, billed_minutes, period_seconds_remaining, …}` |
-| `billing.exhausted` | same shape; the server ends the lesson and closes `4021` |
+| `billing.tick` | `{lesson_id, remaining_seconds, remaining_minutes, warn_seconds?, exhausted, reason, subscription_seconds, prepaid_seconds}` — server billing clock |
+| `billing.exhausted` | same shape with `remaining_seconds: 0`; the lesson is paused (board kept) and the socket closes `4021` |
 | `session.recovering` | `{attempt}` |
 | `session.restored` | `{attempt}` |
 | `viewport.focus` | `{target_ids?, region?, position?, animate?}` |
@@ -403,6 +420,8 @@ key nor the DashScope key ever reaches the client.
 | `audio.stop` | `{submitted, request_id}` — `submitted:true` is a manual commit hint |
 | `session.interrupt` | `{keep_mic_unlocked?}` — barge-in: cancel the active Grok response |
 | `session.end` | `{reason?}` |
+| `session.pause` | `{}` — explicit pause: paused seconds are not billable |
+| `session.resume` | `{}` — resume the billing clock |
 | `board.request_snapshot` | `{}` |
 | `board.backfill` | `{after_sequence}` |
 | `board.clear` | `{sequence}` — explicit student clear; persisted and broadcast |
@@ -447,7 +466,8 @@ Grok adapter with server VAD and the `note_capture` tool. Server frames:
 `connected`, `session.ready`, `audio.delta`, `audio.done`, `audio.truncated`,
 `transcript.entry`, `teacher.state`, `user.speech_started`,
 `session.interrupted`, `session.ended`, `error`, `pong`. Client frames:
-binary PCM16, `session.interrupt`, `session.end`, `ping`.
+binary PCM16, `session.interrupt`, `session.end`, `session.pause`,
+`session.resume`, `ping`.
 
 ---
 

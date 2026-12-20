@@ -474,6 +474,12 @@ async def _apply_subscription_event(db: AsyncSession, data: dict[str, Any]) -> s
         row.student_id = student_id
     _apply_subscription_fields(row, data)
     await db.flush()
+    try:
+        from app.billing import migration as billing_migration
+
+        await billing_migration.sync_bachs_subscription(db, row, get_settings())
+    except Exception:  # pragma: no cover - legacy mirror must not break webhooks
+        logger.warning("billing subscription mirror failed", exc_info=True)
     return f"subscription_{row.status}"
 
 
@@ -507,6 +513,18 @@ async def _apply_invoice_paid(db: AsyncSession, data: dict[str, Any]) -> str:
         row.status = "active"
         row.cancel_at_period_end = False
     await db.flush()
+    try:
+        from app.billing import migration as billing_migration
+
+        await billing_migration.on_bachs_period_paid(
+            db,
+            row,
+            get_settings(),
+            period_start=parsed_start,
+            period_end=parsed_end,
+        )
+    except Exception:  # pragma: no cover - legacy invoice must not fail on new mirror
+        logger.warning("billing allowance grant from Bachs failed", exc_info=True)
     return "renewed"
 
 

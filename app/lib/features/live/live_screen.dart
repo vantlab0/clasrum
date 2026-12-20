@@ -169,6 +169,10 @@ class _LiveScreenState extends State<LiveScreen>
 
   Size? _lastViewportSize;
   BoardRect? _avatarExclusionRect;
+  int? _remainingTutoringSeconds;
+  int? _subscriptionSecondsLeft;
+  int? _prepaidSecondsLeft;
+  int? _lastBillingWarnSeconds;
   bool _orientationRequested = false;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
@@ -350,6 +354,15 @@ class _LiveScreenState extends State<LiveScreen>
         _micContinuous = false;
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
       }
+      if ((state == AppLifecycleState.paused ||
+              state == AppLifecycleState.detached) &&
+          widget.client.state == ConnectionState.connected) {
+        // Explicit pause policy: background time is not billable.
+        unawaited(widget.client.pauseSession());
+      }
+    } else if (state == AppLifecycleState.resumed &&
+        widget.client.state == ConnectionState.connected) {
+      unawaited(widget.client.resumeSession());
     }
   }
 
@@ -729,15 +742,33 @@ class _LiveScreenState extends State<LiveScreen>
         }
         break;
       case RealtimeMessageType.billingTick:
+        final remaining = message.billingRemainingSeconds;
+        final warn = message.billingWarnSeconds;
         setState(() {
+          if (remaining != null) _remainingTutoringSeconds = remaining;
+          _subscriptionSecondsLeft =
+              message.billingSubscriptionSeconds ?? _subscriptionSecondsLeft;
+          _prepaidSecondsLeft =
+              message.billingPrepaidSeconds ?? _prepaidSecondsLeft;
           _billingReason = message.billingReason ?? _billingReason;
           _billingPeriodEnd = message.billingPeriodEnd ?? _billingPeriodEnd;
         });
+        if (warn != null && warn != _lastBillingWarnSeconds) {
+          _lastBillingWarnSeconds = warn;
+          final minutes = warn ~/ 60;
+          final label = minutes >= 1
+              ? '$minutes minute${minutes == 1 ? '' : 's'} of tutoring time remaining'
+              : 'Less than a minute of tutoring time remaining';
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(label), duration: const Duration(seconds: 4)),
+          );
+        }
         break;
       case RealtimeMessageType.billingExhausted:
-        // No entitlement / today's minutes spent: the server has ended
-        // the lesson and is closing the socket (4021, no auto-reconnect).
+        // Tutoring time is spent: the server paused the lesson and closed
+        // the socket (4021). The board/history stay; buy more time to resume.
         setState(() {
+          _remainingTutoringSeconds = 0;
           _billingReason = message.billingReason ?? _billingReason;
           _billingPeriodEnd = message.billingPeriodEnd ?? _billingPeriodEnd;
         });
@@ -2342,6 +2373,16 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
+  String _formatTutoringTime(int seconds) {
+    final total = seconds.clamp(0, 864000);
+    final hours = total ~/ 3600;
+    final minutes = (total % 3600) ~/ 60;
+    final secs = total % 60;
+    final mm = minutes.toString().padLeft(2, '0');
+    final ss = secs.toString().padLeft(2, '0');
+    return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
+  }
+
   @override
   Widget build(BuildContext context) {
     // Report viewport size to the controller for mobile-first auto-pan decisions.
@@ -2437,6 +2478,33 @@ class _LiveScreenState extends State<LiveScreen>
               },
             ),
           ),
+
+          if (_remainingTutoringSeconds != null && !_endingSession)
+            Positioned(
+              left: 12,
+              bottom: MediaQuery.of(context).padding.bottom + 12,
+              child: IgnorePointer(
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: AppColors.surface.withValues(alpha: 0.62),
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: AppColors.border.withValues(alpha: 0.5),
+                    ),
+                  ),
+                  child: Text(
+                    '${_formatTutoringTime(_remainingTutoringSeconds!)} tutoring time remaining',
+                    style: const TextStyle(
+                      color: AppColors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ),
+            ),
 
           if (_error != null && !_connecting)
             Center(

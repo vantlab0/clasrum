@@ -72,6 +72,41 @@ The key is never compiled into Flutter and never sent to the client.
 | `DRAWING_CACHE_SIZE` | `64` | illustration cache entries |
 | `NOTES_MODEL` / `NOTES_BASE_URL` / `NOTES_API_KEY` | Qwen Flash | structured notes |
 
+### Tutoring-time billing
+
+| variable | default | meaning |
+|---|---|---|
+| `BILLING_ENFORCEMENT_ENABLED` | `false` | charge for live seconds even without a provider key |
+| `BILLING_TICK_SECONDS` | `5` | server debit cadence |
+| `BILLING_WARNING_THRESHOLDS_SECONDS` | `[600,300,60]` | remaining-time warnings |
+| `BILLING_MIN_START_SECONDS` | `30` | minimum balance to start a session |
+| `BILLING_TOPUP_EXPIRY_DAYS` | `90` | top-up validity |
+| `BILLING_DEFAULT_REGION` / `BILLING_DEFAULT_CURRENCY` | `US` / `USD` | pricing fallback |
+| `BILLING_ZERO_BALANCE_GRACE_SECONDS` | `10` | wind-down window |
+| `BILLING_ORPHAN_TIMEOUT_SECONDS` | `120` | restart reconciliation |
+| `ADMIN_EMAILS` | `[]` | JSON list allowed to use the admin billing API |
+| `GROK_ESTIMATED_COST_PER_MINUTE_USD_CENTS` | `8` | fallback estimate only |
+| `GROK_INPUT/OUTPUT_USD_CENTS_PER_MILLION_TOKENS` | `0` | token cost rates (0 = unavailable) |
+| `QWEN_INPUT/OUTPUT_USD_CENTS_PER_MILLION_TOKENS` | `0` | token cost rates |
+| `BILLING_INFRASTRUCTURE_COST_USD_CENTS` | `0` | monthly allocation for the contribution report |
+
+### Paddle
+
+`PADDLE_API_KEY`, `PADDLE_WEBHOOK_SECRET`, `PADDLE_ENVIRONMENT`
+(`sandbox`/`production`), `PADDLE_CLIENT_TOKEN`. Map each price to its Paddle
+price id in `billing_prices.provider_price_id` (provider `paddle`) through the
+admin API. Webhook URL: `/api/v1/webhooks/paddle`.
+
+### Google Play Billing
+
+`GOOGLE_PLAY_PACKAGE_NAME` (default `com.pwony.app`),
+`GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (full JSON or a path; server-side only) and
+`GOOGLE_PLAY_RTDN_SECRET`. Map Play product ids in
+`billing_prices.provider_price_id` (provider `google_play`). RTDN push URL:
+`/api/v1/webhooks/google-play?secret=<secret>`.
+
+Full model, prices and migration notes: `docs/BILLING.md`.
+
 ### Supabase, Bachs, media
 
 `SUPABASE_URL`, `SUPABASE_JWT_SECRET`, `SUPABASE_JWT_AUDIENCE`,

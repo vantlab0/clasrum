@@ -23,6 +23,7 @@ scrolling.
 | `docs/CONTRACTS.md` | **authoritative** wire contracts (board events, tools, REST, WS, DB ownership) |
 | `docs/ARCHITECTURE.md` | component/data-flow design, world model, voice lifecycle, reliability |
 | `docs/ENVIRONMENT.md` | provider configuration, deployment and testing |
+| `docs/BILLING.md` | tutoring-time wallet, ledger, engine, packages, providers and admin reporting |
 | `docs/contracts/event_types.json` | machine-readable contract fixture used by both test suites |
 | `docker-compose.yml` | PostgreSQL + backend container |
 
@@ -80,6 +81,30 @@ device use your machine's LAN IP and bind the backend to `0.0.0.0`.
 6. **End lesson** → transcript is already persisted; the app can generate
    structured notes with consent. **Notes** lists sessions and notes;
    **Profile** holds settings, subscription and data deletion.
+
+## Tutoring time & pricing
+
+Clasrum sells tutoring **time**, not app access. Balances are held in seconds in
+two separate wallets: membership allowance and prepaid credits (subscription
+allowance is spent first). Prices live in the backend catalog and are
+admin-editable; the displayed currency is always the charged currency.
+
+| product | USD |
+|---|---|
+| Single hour | $12.99 |
+| 3 hours | $35.99 |
+| 5 hours | $54.99 |
+| 10 hours | $99.99 |
+| Student membership (120 min/mo) | $19.99 |
+| Pro membership (240 min/mo) | $39.99 |
+| Premium membership (540 min/mo) | $79.99 |
+| Top-up 30 / 60 / 120 min | $4.99 / $9.99 / $17.99 |
+
+UK and Eurozone prices are configured for the hourly pack and all memberships.
+Top-ups expire after 90 days unless a refund/chargeback is unresolved. See
+`docs/BILLING.md` for the ledger, engine, provider and migration details.
+
+
 
 ## The board
 

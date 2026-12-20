@@ -24,10 +24,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.api.health import router as health_router
 from app.api.router import api_router
+from app.billing import catalog as billing_catalog
+from app.billing import migration as billing_migration
+from app.billing import engine as billing_engine
 from app.board.service import BoardService
 from app.config import get_settings
 from app.core.errors import ApiError, ErrorCode, envelope
-from app.db.session import dispose_engine, init_models
+from app.db.session import dispose_engine, init_models, session_scope
 from app.graph import service as graph_service
 from app.voice.router import configure_hub, router as voice_router
 
@@ -77,6 +80,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 "environment in production; refusing to start with a dev default."
             )
     await graph_service.init_persistence()
+    if settings.environment != "test":
+        # Seed missing catalog rows (never overwrite admin prices) and settle
+        # sessions orphaned by a restart. Best effort: billing must not block
+        # application startup.
+        try:
+            async with session_scope() as db:
+                await billing_catalog.ensure_catalog(db, settings)
+                await billing_migration.backfill_legacy_entitlements(db, settings)
+                await billing_engine.reconcile_orphans(db, settings)
+        except Exception:  # pragma: no cover - startup resilience
+            logger.warning("billing startup maintenance failed", exc_info=True)
     # Wire the realtime hub into the board service so committed board events
     # publish to live sockets (best-effort; never rolls back persistence).
     board = BoardService()

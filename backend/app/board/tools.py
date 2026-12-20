@@ -304,6 +304,8 @@ class BoardTools:
         call_id: str | None = None,
         source: str = BoardEventSource.GROK_TOOL,
         animate: bool = True,
+        student_id: str | None = None,
+        billing_session_id: str | None = None,
     ) -> dict[str, Any]:
         """Validate and execute one tool call; always returns a compact dict."""
         try:
@@ -319,7 +321,16 @@ class BoardTools:
             if name == WRITE_TOOL_NAME:
                 return await self._write(db, lesson_id, parsed, source=source, animate=animate)
             if name == DRAW_TOOL_NAME:
-                return await self._draw(db, lesson_id, parsed, source=source, animate=animate, call_id=call_id)
+                return await self._draw(
+                    db,
+                    lesson_id,
+                    parsed,
+                    source=source,
+                    animate=animate,
+                    call_id=call_id,
+                    student_id=student_id,
+                    billing_session_id=billing_session_id,
+                )
             return {
                 "ok": False,
                 "error": "unknown_tool",
@@ -531,6 +542,8 @@ class BoardTools:
         source: str,
         animate: bool,
         call_id: str | None,
+        student_id: str | None = None,
+        billing_session_id: str | None = None,
     ) -> dict[str, Any]:
         try:
             args = DrawOnBoardArgs.model_validate(raw)
@@ -579,6 +592,13 @@ class BoardTools:
                     },
                 )
 
+        provider = getattr(self.drawing, "provider", None)
+        usage_before = getattr(provider, "usage", None)
+        tokens_before = (
+            (int(getattr(usage_before, "input_tokens", 0)), int(getattr(usage_before, "output_tokens", 0)))
+            if usage_before is not None
+            else None
+        )
         try:
             result = await self.drawing.generate(request)
         finally:
@@ -651,6 +671,25 @@ class BoardTools:
                 source=source,
                 animate=animate,
             )
+            if student_id and tokens_before is not None:
+                from app.billing import usage as billing_usage
+                from app.config import get_settings
+
+                now_usage = getattr(provider, "usage", None)
+                input_delta = max(0, int(getattr(now_usage, "input_tokens", 0)) - tokens_before[0])
+                output_delta = max(0, int(getattr(now_usage, "output_tokens", 0)) - tokens_before[1])
+                await billing_usage.record_qwen_usage(
+                    db,
+                    student_id=student_id,
+                    lesson_id=lesson_id,
+                    session_id=billing_session_id,
+                    model=str(getattr(provider, "model", "qwen3.7-flash")),
+                    input_tokens=input_delta,
+                    output_tokens=output_delta,
+                    requests=max(1, int(getattr(now_usage, "requests", 1))),
+                    request_id=result.drawing_id,
+                    settings=get_settings(),
+                )
         return {
             "ok": True,
             "event_id": record.event_id,

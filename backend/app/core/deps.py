@@ -70,6 +70,27 @@ async def get_current_student(credentials: BearerCredentials, db: DbSession) -> 
 CurrentStudent = Annotated[User, Depends(get_current_student)]
 
 
+async def require_admin(student: CurrentStudent) -> User:
+    """Administrator gate for billing configuration and cost reporting.
+
+    Admins are configured by email in ``ADMIN_EMAILS`` (comma-separated). An
+    empty list denies everyone, so the surface is closed by default.
+    """
+    from app.config import get_settings
+
+    allowed = {
+        email.strip().lower()
+        for email in (get_settings().admin_emails or [])
+        if email and email.strip()
+    }
+    if not allowed or (student.email or "").lower() not in allowed:
+        raise errors.forbidden("Administrator access is required")
+    return student
+
+
+AdminUser = Annotated[User, Depends(require_admin)]
+
+
 async def require_lesson_owner(
     lesson_id: str,
     student: User,
