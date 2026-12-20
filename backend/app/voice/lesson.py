@@ -257,6 +257,7 @@ class LessonVoiceSession:
     audio_sequence: int = 0
     tutor_transcript_buffer: dict[str, str] = field(default_factory=dict)
     exclusion_rect: tuple[float, float, float, float] | None = None
+    layout_viewport: tuple[float, float] | None = None
     board_envelope: dict[str, Any] = field(default_factory=dict)
     board_events: list[Any] = field(default_factory=list)
     transcript_cursor: int = 0
@@ -633,6 +634,15 @@ class LessonVoiceSession:
                     )
                 except (TypeError, ValueError):
                     self.exclusion_rect = None
+            viewport = message.get("viewport")
+            if isinstance(viewport, Mapping):
+                try:
+                    width = float(viewport.get("width", 0))
+                    height = float(viewport.get("height", 0))
+                    if width > 0 and height > 0:
+                        self.layout_viewport = (width, height)
+                except (TypeError, ValueError):
+                    self.layout_viewport = None
         elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:
             # Server VAD owns turn segmentation; audio frames are always
             # forwarded. A submitted stop is treated as a manual commit hint.
@@ -933,6 +943,10 @@ class LessonVoiceSession:
     async def _run_tool(self, call: _ToolCall) -> None:
         if self.exclusion_rect is not None:
             layout.current_exclusion_rect.set(self.exclusion_rect)
+        if self.layout_viewport is not None:
+            layout.current_layout_profile.set(
+                layout.LayoutProfile.from_viewport(*self.layout_viewport)
+            )
         output = self.tool_results.get(call.call_id)
         if output is None:
             try:

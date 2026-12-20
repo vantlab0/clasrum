@@ -1,0 +1,1389 @@
+{
+  "description": "Backend world placement per responsive profile.",
+  "viewports": [
+    {
+      "viewport": {
+        "width": 640,
+        "height": 360,
+        "profile": "mobile_landscape"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.3049
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3719
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.715,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.4461
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "size": {
+              "w": 0.2006,
+              "h": 0.074
+            },
+            "region": "world_flow",
+            "max_width": 0.2006,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.1732
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.7843
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 1.515,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.26
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 2.315,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.198
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 2.315,
+              "y": 0.265
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 740,
+        "height": 360,
+        "profile": "mobile_landscape"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.3049
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3719
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.715,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.4461
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "size": {
+              "w": 0.2006,
+              "h": 0.074
+            },
+            "region": "world_flow",
+            "max_width": 0.2006,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.1732
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.7843
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 1.515,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.26
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 2.315,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.198
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 2.315,
+              "y": 0.265
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 844,
+        "height": 390,
+        "profile": "mobile_landscape"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.3049
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3719
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.715,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.4461
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "size": {
+              "w": 0.2006,
+              "h": 0.074
+            },
+            "region": "world_flow",
+            "max_width": 0.2006,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.1732
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.7843
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 1.515,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.26
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 2.315,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.198
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 2.315,
+              "y": 0.265
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 915,
+        "height": 412,
+        "profile": "mobile_landscape"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.3049
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3719
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.715,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.4461
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5131
+            },
+            "size": {
+              "w": 0.2006,
+              "h": 0.074
+            },
+            "region": "world_flow",
+            "max_width": 0.2006,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.5991
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.1732
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.7843
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 1.515,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.26
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 1.515,
+              "y": 0.327
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 2.315,
+              "y": 0.055
+            },
+            "size": {
+              "w": 0.74,
+              "h": 0.198
+            },
+            "region": "world_flow",
+            "max_width": 0.74,
+            "layout_cursor": {
+              "x": 2.315,
+              "y": 0.265
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 1024,
+        "height": 600,
+        "profile": "tablet"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.2649
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3249
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.035,
+              "y": 0.3249
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.3402
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.6801
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.755,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.1849,
+              "h": 0.0667
+            },
+            "region": "world_flow",
+            "max_width": 0.1849,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.1267
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.755,
+              "y": 0.1267
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.168
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.3097
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 0.755,
+              "y": 0.3097
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.5008
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 0.755,
+              "y": 0.5008
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 1.475,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 1.475,
+              "y": 0.2361
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 768,
+        "height": 1024,
+        "profile": "tablet"
+      },
+      "avatar_exclusion": {
+        "x": 0.5129999999999999,
+        "y": 0.7999999999999999,
+        "w": 0.20700000000000002,
+        "h": 0.18000000000000002
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.5622,
+              "h": 0.0861
+            },
+            "region": "world_flow",
+            "max_width": 0.5622,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.1461
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.035,
+              "y": 0.1461
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.3402
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.5013
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.035,
+              "y": 0.5013
+            },
+            "size": {
+              "w": 0.1849,
+              "h": 0.0667
+            },
+            "region": "world_flow",
+            "max_width": 0.1849,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.583
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.035,
+              "y": 0.583
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.168
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.766
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 0.755,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.2361
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 0.755,
+              "y": 0.2361
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 0.755,
+              "y": 0.5511
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.7422
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 1024,
+        "height": 768,
+        "profile": "tablet"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.75,
+        "w": 0.2645,
+        "h": 0.23000000000000004
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.2096
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.2696
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.035,
+              "y": 0.2696
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.3402
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.6248
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.035,
+              "y": 0.6248
+            },
+            "size": {
+              "w": 0.1849,
+              "h": 0.0667
+            },
+            "region": "world_flow",
+            "max_width": 0.1849,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.7065
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.755,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.168
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.228
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 0.755,
+              "y": 0.228
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 0.755,
+              "y": 0.4191
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 0.755,
+              "y": 0.4191
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 1.475,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.66,
+              "h": 0.1761
+            },
+            "region": "world_flow",
+            "max_width": 0.66,
+            "layout_cursor": {
+              "x": 1.475,
+              "y": 0.2361
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    },
+    {
+      "viewport": {
+        "width": 1440,
+        "height": 900,
+        "profile": "desktop"
+      },
+      "avatar_exclusion": {
+        "x": 0.03,
+        "y": 0.7588888888888888,
+        "w": 0.25427777777777777,
+        "h": 0.22111111111111112
+      },
+      "elements": [
+        {
+          "type": "write_heading",
+          "payload": {
+            "text": "Newton's Second Law",
+            "level": 2,
+            "style": "heading",
+            "color": "blue",
+            "underline": true,
+            "position": {
+              "x": 0.035,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.2537
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.3147
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "The net force on an object equals its mass times its acceleration. This single relationship connects pushes, pulls and the motion you can actually observe.",
+            "style": "body",
+            "color": "primary",
+            "position": {
+              "x": 0.035,
+              "y": 0.3147
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.3191
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.6498
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_equation",
+          "payload": {
+            "latex": "F = m\\,a",
+            "color": "yellow",
+            "position": {
+              "x": 0.035,
+              "y": 0.6498
+            },
+            "size": {
+              "w": 0.1771,
+              "h": 0.0632
+            },
+            "region": "world_flow",
+            "max_width": 0.1771,
+            "layout_cursor": {
+              "x": 0.035,
+              "y": 0.729
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_bullet_list",
+          "payload": {
+            "items": [
+              "Force is a vector: direction matters",
+              "Mass resists acceleration",
+              "Doubling the force doubles the acceleration"
+            ],
+            "style": "bullet",
+            "marker_color": "yellow",
+            "position": {
+              "x": 0.715,
+              "y": 0.045
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.1654
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.2264
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "Worked example: a 2 kg block under a 10 N net force accelerates at 5 m/s\u00b2.",
+            "style": "body",
+            "position": {
+              "x": 0.715,
+              "y": 0.2264
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.1655
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.4079
+            },
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "draw_shape",
+          "payload": {
+            "shape": "circle",
+            "position": {
+              "x": 0.715,
+              "y": 0.4079
+            },
+            "size": {
+              "w": 0.42,
+              "h": 0.3
+            },
+            "color": "#00D9FF",
+            "stroke_width": 2.0,
+            "coordinate_space": "world"
+          }
+        },
+        {
+          "type": "write_text",
+          "payload": {
+            "text": "So when the force grows, the acceleration grows with it for the same mass.",
+            "style": "body",
+            "position": {
+              "x": 0.715,
+              "y": 0.7239
+            },
+            "size": {
+              "w": 0.62,
+              "h": 0.1655
+            },
+            "region": "world_flow",
+            "max_width": 0.62,
+            "layout_cursor": {
+              "x": 0.715,
+              "y": 0.9054
+            },
+            "coordinate_space": "world"
+          }
+        }
+      ]
+    }
+  ]
+}

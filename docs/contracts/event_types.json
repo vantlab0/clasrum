@@ -128,5 +128,51 @@
     "#FF9100",
     "#FF80AB",
     "#1DE9B6"
-  ]
+  ],
+  "responsive_profiles": {
+    "selection": {
+      "mobile_landscape_max_height_px": 520,
+      "desktop_min_width_px": 1200,
+      "desktop_min_height_px": 700
+    },
+    "mobile_landscape": {
+      "text_scale": 1.15,
+      "column_width": 0.74,
+      "margin_x": 0.025,
+      "margin_y": 0.055,
+      "element_gap": 0.012,
+      "section_gap": 0.024,
+      "min_text_px": 10.5,
+      "min_heading_px": 15.0,
+      "max_heading_px": 40.0,
+      "bottom_reserved": 0.12,
+      "safety": 1.18
+    },
+    "tablet": {
+      "text_scale": 1.05,
+      "column_width": 0.66,
+      "margin_x": 0.035,
+      "margin_y": 0.045,
+      "element_gap": 0.015,
+      "section_gap": 0.03,
+      "min_text_px": 10.5,
+      "min_heading_px": 15.0,
+      "max_heading_px": 52.0,
+      "bottom_reserved": 0.06,
+      "safety": 1.14
+    },
+    "desktop": {
+      "text_scale": 1.0,
+      "column_width": 0.62,
+      "margin_x": 0.035,
+      "margin_y": 0.045,
+      "element_gap": 0.016,
+      "section_gap": 0.032,
+      "min_text_px": 10.0,
+      "min_heading_px": 14.0,
+      "max_heading_px": 120.0,
+      "bottom_reserved": 0.0,
+      "safety": 1.12
+    }
+  }
 }

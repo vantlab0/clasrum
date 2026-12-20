@@ -194,9 +194,14 @@ class BoardWorldLayout {
       return null;
     }
     final aspect = size.width / size.height;
-    final width = math.min(0.26, 0.24 * aspect + 0.10);
-    final height = 0.24;
+    // Same responsive avatar side as BoardProfile.avatarSizePx: the exclusion
+    // must track the real overlay or the backend reserves the wrong space.
+    final avatarPx =
+        (math.min(size.width, size.height) * 0.20).clamp(72.0, 172.0);
+    final height = (avatarPx / size.height + 0.03).clamp(0.10, 0.35);
+    final width = height * 1.15;
     final x = aspect >= 1.2 ? 0.03 : math.max(0.03, aspect - width - 0.03);
-    return BoardRect(x, 1.0 - height - 0.03, width, height);
+    final y = math.max(0.0, 1.0 - height - 0.02);
+    return BoardRect(x, y, width, height);
   }
 }

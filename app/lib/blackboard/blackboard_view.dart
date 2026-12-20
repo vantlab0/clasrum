@@ -34,6 +34,12 @@ import 'runtime/board_viewport_controller.dart';
 bool boardDiagramUsesLegacySteps(Map<String, dynamic> payload) =>
     (payload['steps'] as List?)?.isNotEmpty ?? false;
 
+/// True for heading-family chalk specs (they carry the pixel cap).
+bool _isHeadingSpec(ChalkTextStyleSpec spec) =>
+    spec.name.startsWith('h') ||
+    spec.name == 'heading' ||
+    spec.name == 'subheading';
+
 /// Small breathing room around painted chalk text, in logical pixels.
 const double _textPaddingPx = 4.0;
 
@@ -1264,7 +1270,10 @@ class _BoardPainter extends CustomPainter {
     );
 
     final fontScale = (payload['font_scale'] as num?)?.toDouble() ?? 1.0;
-    final fontSizePx = transform.fontPixels(styleSpec.heightFraction) *
+    final fontSizePx = transform.fontPixels(
+          styleSpec.heightFraction,
+          heading: _isHeadingSpec(styleSpec),
+        ) *
         fontScale.clamp(0.5, 2.5);
     // TextPainter is the source of truth for wrapping. Its max width uses the
     // viewport scale and, on narrow screens, a generous minimum so prose never
@@ -1414,7 +1423,11 @@ class _BoardPainter extends CustomPainter {
       origin: origin,
       spec: spec,
       color: color,
-      fontSizePx: transform.fontPixels(spec.heightFraction) * fontScale,
+      fontSizePx: transform.fontPixels(
+            spec.heightFraction,
+            heading: _isHeadingSpec(spec),
+          ) *
+          fontScale,
       maxWidthPx: math.max(24.0, maxWidthPx),
       progress: progress,
     );
@@ -1771,7 +1784,11 @@ class _BoardPainter extends CustomPainter {
           text: label,
           spec: spec,
           color: nodeColor,
-          fontSizePx: transform.fontPixels(spec.heightFraction) * fontScale,
+          fontSizePx: transform.fontPixels(
+            spec.heightFraction,
+            heading: _isHeadingSpec(spec),
+          ) *
+          fontScale,
           maxWidthPx: math.max(24.0, rect.width - 12),
         );
         _paintChalkLabel(

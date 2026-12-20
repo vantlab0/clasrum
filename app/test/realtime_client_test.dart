@@ -1,6 +1,4 @@
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/model/board_geometry.dart';
 import 'package:pwony/services/realtime_client.dart';
 
 void main() {

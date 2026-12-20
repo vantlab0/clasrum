@@ -12,6 +12,7 @@ from app.board.tools import (
     WriteToBoardArgs,
     tool_schemas,
 )
+from app.board.layout import LayoutProfile
 from app.board.world import LEGACY_ASPECT
 from app.voice.lesson import CLIENT_MESSAGE_TYPES, SERVER_MESSAGE_TYPES
 
@@ -60,6 +61,25 @@ def test_world_coordinate_contract() -> None:
     assert coords["camera"] == ["x"]
     assert coords["legacy_aspect"] == LEGACY_ASPECT
     assert coords["unit"] == "board_height"
+
+
+def test_responsive_profiles_match_the_contract() -> None:
+    data = _fixture()["responsive_profiles"]
+    selection = data["selection"]
+    assert LayoutProfile.from_viewport(844, selection["mobile_landscape_max_height_px"]).name == "mobile_landscape"
+    assert LayoutProfile.from_viewport(1024, 768).name == "tablet"
+    assert LayoutProfile.from_viewport(
+        selection["desktop_min_width_px"], selection["desktop_min_height_px"]
+    ).name == "desktop"
+    for name, viewport in (
+        ("mobile_landscape", (844, 390)),
+        ("tablet", (1024, 768)),
+        ("desktop", (1440, 900)),
+    ):
+        profile = LayoutProfile.from_viewport(*viewport)
+        expected = data[name]
+        for field, value in expected.items():
+            assert getattr(profile, field) == value, (name, field)
 
 
 def test_websocket_vocabulary_matches_the_backend() -> None:

@@ -57,7 +57,38 @@ The board is **one continuous horizontal surface**, not a set of pages.
 * All positions are top-left corners of an element's bounding box unless a
   payload explicitly says otherwise.
 
-### 2.1 Legacy migration
+### 2.1 Responsive board profiles
+
+The client selects one profile from the **actual board viewport** and reports
+it with the layout hint. Both implementations share the constants in
+`docs/contracts/event_types.json` (`responsive_profiles`).
+
+| profile | selection | text scale | column | margins | bottom reserve |
+|---|---|---|---|---|---|
+| `mobile_landscape` | height ≤ 520 px | 1.15 | 0.74 | 0.025 / 0.055 | 0.12 |
+| `tablet` | otherwise | 1.05 | 0.66 | 0.035 / 0.045 | 0.06 |
+| `desktop` | width ≥ 1200 and height ≥ 700 px | 1.0 | 0.62 | 0.035 / 0.045 | 0.0 |
+
+Typography applies the profile multiplier, then a pixel floor (`10–10.5 px`
+text, `14–15 px` headings) and a heading ceiling (`40 px` mobile, `52 px`
+tablet, none on desktop). Desktop fractions are unchanged. The tutor avatar is
+`clamp(min(width,height) * 0.20, 72, 172)` px and the mic keeps a ≥48 px touch
+target.
+
+`board.layout_context` carries the hint:
+
+```json
+{
+  "type": "board.layout_context",
+  "avatar_rect": {"x": 0.03, "y": 0.75, "w": 0.26, "h": 0.23},
+  "viewport": {"width": 844, "height": 390, "profile": "mobile_landscape"}
+}
+```
+
+The backend applies the profile to its world layout engine (column width,
+margins, gaps, reserved bottom band, text safety) before reserving a region.
+
+### 2.2 Legacy migration
 
 Old lessons stored page-local coordinates (`x`/`w` normalized to viewport
 width, `y`/`h` to height) with a `page_index`. They are projected

@@ -13,6 +13,7 @@ import '../../blackboard/model/board_document.dart';
 import '../../blackboard/model/board_element.dart';
 import '../../blackboard/model/board_event.dart';
 import '../../blackboard/model/board_geometry.dart';
+import '../../blackboard/model/board_profile.dart';
 import '../../blackboard/model/board_world.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
 import '../../blackboard/runtime/board_reveal_coordinator.dart';
@@ -856,7 +857,13 @@ class _LiveScreenState extends State<LiveScreen>
   void _applySessionReady(Map<String, dynamic> payload) {
     final exclusion = _avatarExclusionRect;
     if (exclusion != null) {
-      unawaited(widget.client.sendLayoutContext(avatarRect: exclusion));
+      final viewport = _lastViewportSize;
+      unawaited(widget.client.sendLayoutContext(
+        avatarRect: exclusion,
+        viewportWidth: viewport?.width,
+        viewportHeight: viewport?.height,
+        profile: viewport == null ? null : BoardProfile.forViewport(viewport).name,
+      ));
     }
     final audio = payload['audio'];
     if (audio is Map) {
@@ -2373,6 +2380,10 @@ class _LiveScreenState extends State<LiveScreen>
     }
   }
 
+  BoardProfile get _boardProfile => BoardProfile.forViewport(
+        _lastViewportSize ?? MediaQuery.sizeOf(context),
+      );
+
   String _formatTutoringTime(int seconds) {
     final total = seconds.clamp(0, 864000);
     final hours = total ~/ 3600;
@@ -2413,7 +2424,12 @@ class _LiveScreenState extends State<LiveScreen>
       _viewportController.onViewportSizeChanged(viewportSize);
       _scheduleBoardBoundsSync();
       if (avatarExclusion != null) {
-        unawaited(widget.client.sendLayoutContext(avatarRect: avatarExclusion));
+        unawaited(widget.client.sendLayoutContext(
+          avatarRect: avatarExclusion,
+          viewportWidth: viewportSize.width,
+          viewportHeight: viewportSize.height,
+          profile: BoardProfile.forViewport(viewportSize).name,
+        ));
       }
     }
 
@@ -2605,7 +2621,7 @@ class _LiveScreenState extends State<LiveScreen>
               child: TutorAvatarOverlay(
                 level: _tutorAudioLevel,
                 speaking: _isAiPlaybackActive,
-                size: 172,
+                size: _boardProfile.avatarSizePx,
               ),
             ),
           ),
@@ -2618,6 +2634,8 @@ class _LiveScreenState extends State<LiveScreen>
                 phase: _micPhase,
                 waveLevels: _waveLevels,
                 pulse: _pulseController,
+                height: _boardProfile.micHeightPx,
+                listeningWidth: _boardProfile.micListeningWidthPx,
                 onTapDown: _onMicPressDown,
                 onTapUp: _onMicPressUp,
                 onTapCancel: _onMicPressCancel,
@@ -3163,6 +3181,8 @@ class _PushToTalkButton extends StatelessWidget {
     required this.onTapUp,
     required this.onTapCancel,
     required this.onLongPress,
+    this.height = 64,
+    this.listeningWidth = 156,
   });
 
   final _MicPhase phase;
@@ -3172,6 +3192,8 @@ class _PushToTalkButton extends StatelessWidget {
   final VoidCallback onTapUp;
   final VoidCallback onTapCancel;
   final VoidCallback onLongPress;
+  final double height;
+  final double listeningWidth;
 
   static const Color _red = Color(0xFFE5484D);
 
@@ -3191,8 +3213,8 @@ class _PushToTalkButton extends StatelessWidget {
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOutCubic,
-          width: listening ? 156 : 64,
-          height: 64,
+          width: listening ? listeningWidth : height,
+          height: height,
           decoration: BoxDecoration(
             color: _red.withValues(alpha: busy ? 0.75 : 1.0),
             borderRadius: BorderRadius.circular(999),

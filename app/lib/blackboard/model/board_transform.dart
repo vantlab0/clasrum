@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' show Offset, Rect, Size;
 
 import 'board_geometry.dart';
+import 'board_profile.dart';
 
 /// Maps continuous world coordinates to logical pixels inside one padded
 /// content rect. This is the **single** transform used by every renderer, hit
@@ -23,6 +24,7 @@ class BoardTransform {
     this.cameraX = 0.0,
     this.worldRight,
     this.localMode = false,
+    required this.profile,
   });
 
   /// Builds a transform that paints normalized `0..1` coordinates into
@@ -40,6 +42,7 @@ class BoardTransform {
         math.max(1.0, base.worldHeightToPixels(region.h)),
       ),
       localMode: true,
+      profile: base.profile,
     );
   }
 
@@ -52,6 +55,7 @@ class BoardTransform {
     double topExtraInset = 0,
     double cameraX = 0.0,
     double? worldRight,
+    BoardProfile? profile,
   }) {
     final width = size.width.isFinite && size.width > 0 ? size.width : 1.0;
     final height = size.height.isFinite && size.height > 0 ? size.height : 1.0;
@@ -61,8 +65,10 @@ class BoardTransform {
         Rect.fromLTWH(0, 0, width, height),
         cameraX: cameraX,
         worldRight: worldRight,
+        profile: profile ?? BoardProfile.forViewport(Size(width, height)),
       );
     }
+    final resolvedProfile = profile ?? BoardProfile.forViewport(Size(width, height));
     final inset = math.max(minInset, math.min(width, height) * insetFactor);
     final rect = Rect.fromLTRB(
       inset,
@@ -75,10 +81,14 @@ class BoardTransform {
       rect,
       cameraX: math.max(0.0, cameraX),
       worldRight: worldRight,
+      profile: resolvedProfile,
     );
   }
 
   final Size size;
+
+  /// Responsive typography/column profile for this viewport.
+  final BoardProfile profile;
 
   /// The board drawing area in logical pixels (screen space).
   final Rect contentRect;
@@ -173,8 +183,16 @@ class BoardTransform {
   BoardPoint toNormalized(Offset pixels) => toWorld(pixels);
 
   /// Font size in pixels for a style expressed as a board-height fraction.
-  double fontPixels(double heightFraction, {double fontScale = 1}) =>
-      contentRect.height * heightFraction * fontScale;
+  ///
+  /// Applies the responsive profile (multiplier + pixel floor/heading cap)
+  /// using the same constants as the backend layout engine.
+  double fontPixels(double heightFraction, {double fontScale = 1, bool heading = false}) {
+    final effective = profile.effectiveFontFraction(
+      heightFraction,
+      heading: heading,
+    );
+    return contentRect.height * effective * fontScale;
+  }
 
   /// Stroke width in logical pixels (CONTRACTS bounds stroke widths 0.5..4).
   double strokePixels(double? strokeWidth) =>
@@ -202,6 +220,7 @@ class BoardTransform {
         cameraX: math.max(0.0, cameraX),
         worldRight: worldRight ?? this.worldRight,
         localMode: localMode,
+        profile: profile,
       );
 
   BoardTransform copyWithSize(Size newSize, {double insetFactor = 0.03}) =>
@@ -210,6 +229,7 @@ class BoardTransform {
         insetFactor: insetFactor,
         cameraX: cameraX,
         worldRight: worldRight,
+        profile: profile,
       );
 
   @override
@@ -219,11 +239,12 @@ class BoardTransform {
       other.contentRect == contentRect &&
       other.cameraX == cameraX &&
       other.worldRight == worldRight &&
-      other.localMode == localMode;
+      other.localMode == localMode &&
+      other.profile.kind == profile.kind;
 
   @override
   int get hashCode =>
-      Object.hash(size, contentRect, cameraX, worldRight, localMode);
+      Object.hash(size, contentRect, cameraX, worldRight, localMode, profile.kind);
 
   @override
   String toString() =>

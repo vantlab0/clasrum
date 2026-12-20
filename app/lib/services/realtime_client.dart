@@ -371,10 +371,21 @@ class RealtimeClient extends ChangeNotifier {
 
   /// Report the avatar exclusion rect (normalized board coords) so the
   /// backend layout engine never places content under the tutor avatar.
-  Future<void> sendLayoutContext({required BoardRect avatarRect}) async {
+  Future<void> sendLayoutContext({
+    required BoardRect avatarRect,
+    double? viewportWidth,
+    double? viewportHeight,
+    String? profile,
+  }) async {
     await _send(<String, dynamic>{
       'type': 'board.layout_context',
       'avatar_rect': avatarRect.toJson(),
+      if (viewportWidth != null && viewportHeight != null)
+        'viewport': <String, dynamic>{
+          'width': viewportWidth,
+          'height': viewportHeight,
+          if (profile != null) 'profile': profile,
+        },
     });
   }
 

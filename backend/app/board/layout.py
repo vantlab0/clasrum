@@ -136,6 +136,66 @@ current_exclusion_rect: contextvars.ContextVar[tuple[float, float, float, float]
 )
 
 
+@dataclass(frozen=True)
+class LayoutProfile:
+    """Responsive board profile (mirrors Flutter ``BoardProfile``).
+
+    Selected from the real viewport dimensions reported by the client. The
+    constants are validated against ``docs/contracts/event_types.json`` by both
+    test suites so backend reservations and Flutter rendering never drift.
+    """
+
+    name: str
+    viewport_width: float
+    viewport_height: float
+    text_scale: float
+    column_width: float
+    margin_x: float
+    margin_y: float
+    element_gap: float
+    section_gap: float
+    min_text_px: float
+    min_heading_px: float
+    max_heading_px: float
+    bottom_reserved: float
+    safety: float
+
+    @classmethod
+    def from_viewport(cls, width: float, height: float) -> "LayoutProfile":
+        w = width if math.isfinite(width) and width > 0 else 800.0
+        h = height if math.isfinite(height) and height > 0 else 600.0
+        if h <= 520:
+            return cls("mobile_landscape", w, h, 1.15, 0.74, 0.025, 0.055,
+                       0.012, 0.024, 10.5, 15.0, 40.0, 0.12, 1.18)
+        if w >= 1200 and h >= 700:
+            return cls("desktop", w, h, 1.0, 0.62, 0.035, 0.045,
+                       0.016, 0.032, 10.0, 14.0, 120.0, 0.0, 1.12)
+        return cls("tablet", w, h, 1.05, 0.66, 0.035, 0.045,
+                   0.015, 0.030, 10.5, 15.0, 52.0, 0.06, 1.14)
+
+    def apply_to(self, config: "LayoutConfig") -> "LayoutConfig":
+        return replace(
+            config,
+            margin_x=self.margin_x,
+            margin_y=self.margin_y,
+            element_gap=self.element_gap,
+            section_gap=self.section_gap,
+            text_column_width=self.column_width,
+            text_scale=self.text_scale,
+            min_text_px=self.min_text_px,
+            min_heading_px=self.min_heading_px,
+            max_heading_px=self.max_heading_px,
+            bottom_reserved=self.bottom_reserved,
+            safety=self.safety,
+            viewport_height=self.viewport_height,
+        )
+
+
+current_layout_profile: contextvars.ContextVar[LayoutProfile | None] = (
+    contextvars.ContextVar("clasrum_board_layout_profile", default=None)
+)
+
+
 # ---------------------------------------------------------------------------
 # Configuration
 # ---------------------------------------------------------------------------
@@ -157,6 +217,17 @@ class LayoutConfig:
     min_height: float = MIN_HEIGHT
     max_width: float = MAX_WIDTH
     max_height: float = MAX_HEIGHT
+    #: Responsive typography multiplier (Flutter BoardProfile.textScale).
+    text_scale: float = 1.0
+    min_text_px: float = 0.0
+    min_heading_px: float = 0.0
+    max_heading_px: float = 0.0
+    #: Bottom band kept clear for the live controls (world units).
+    bottom_reserved: float = 0.0
+    #: Extra height safety for text reservations.
+    safety: float = 1.12
+    #: Reference viewport height for the pixel floors/caps.
+    viewport_height: float = 0.0
     #: Client-reported avatar rect (world coordinates).
     exclusion_rect: "Rect | None" = None
 
@@ -166,7 +237,10 @@ class LayoutConfig:
 
     @property
     def bottom(self) -> float:
-        return max(self.top + self.min_height, self.height - self.margin_y)
+        return max(
+            self.top + self.min_height,
+            self.height - self.margin_y - self.bottom_reserved,
+        )
 
     @property
     def safe_height(self) -> float:
@@ -431,6 +505,12 @@ def estimate_text_size(
     max_width: float | None = None,
     heading_level: int | None = None,
     bold: bool = False,
+    text_scale: float = 1.0,
+    min_text_px: float = 0.0,
+    min_heading_px: float = 0.0,
+    max_heading_px: float = 0.0,
+    viewport_height: float = 0.0,
+    safety: float = 1.12,
 ) -> tuple[float, float]:
     """Estimate a text block's world size ``(w, h)`` in board-height units.
 
@@ -445,8 +525,17 @@ def estimate_text_size(
     if key == "subheading" and heading_level:
         key = f"h{max(2, min(6, int(heading_level)))}"
     metrics = TEXT_STYLE_SPECS.get(key, TEXT_STYLE_SPECS["body"])
-    scale = max(0.5, min(2.5, float(font_scale or 1.0)))
+    scale = max(0.5, min(2.5, float(font_scale or 1.0))) * max(0.5, float(text_scale or 1.0))
     font = metrics.fraction * scale
+    if viewport_height > 0:
+        is_heading = key.startswith("h") or key in {"heading", "subheading"}
+        px = font * viewport_height
+        floor = float(min_heading_px if is_heading else min_text_px)
+        if floor > 0 and px < floor:
+            font = floor / viewport_height
+            px = floor
+        if is_heading and max_heading_px > 0 and px > max_heading_px:
+            font = max_heading_px / viewport_height
     char_width = font * metrics.glyph_width_factor * (1.08 if bold else 1.0)
     char_width += font * metrics.letter_spacing_em
     usable = max_width if max_width and max_width > 0 else TEXT_COLUMN_WIDTH
@@ -461,7 +550,7 @@ def estimate_text_size(
     # Conservative safety factor: the backend estimate must never be shorter
     # than the chalk renderer's real wrapped height, or the next block could
     # be placed on top of this one.
-    height = lines * font * metrics.line_height * 1.12 + 0.012
+    height = lines * font * metrics.line_height * max(1.0, safety) + 0.012
     return _r(clamp_world_width(width)), _r(clamp_world_height(height))
 
 
@@ -490,6 +579,14 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
     style = str(data.get("style") or kind).lower()
     font_scale = float(data.get("font_scale") or 1.0)
     text = str(data.get("text") or data.get("latex") or "")
+    metrics = dict(
+        text_scale=config.text_scale,
+        min_text_px=config.min_text_px,
+        min_heading_px=config.min_heading_px,
+        max_heading_px=config.max_heading_px,
+        viewport_height=config.viewport_height,
+        safety=config.safety,
+    )
     if kind in {"equation"} or style == "equation":
         return estimate_equation_size(str(data.get("latex") or text), font_scale=font_scale)
     if kind in {"table", "write_table"}:
@@ -502,15 +599,28 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
     if kind in {
         "illustration", "svg", "diagram", "graph", "visual", "drawing", "visual_lane",
     }:
-        return _r(VISUAL_COLUMN_WIDTH), _r(0.38)
+        return _r(config.visual_column_width), _r(0.38)
     if kind in {"label", "caption"}:
-        return estimate_text_size(text or "label", "label", font_scale=font_scale)
+        return estimate_text_size(
+            text or "label", "label", font_scale=font_scale, **metrics
+        )
+    if kind in {"write_bullet_list", "bullet_list"}:
+        items = [str(item) for item in (data.get("items") or [])]
+        longest = max(items, key=len, default="")
+        width, _ = estimate_text_size(
+            longest or " ", "bullet", font_scale=font_scale, **metrics
+        )
+        spec = TEXT_STYLE_SPECS["bullet"]
+        line = spec.fraction * max(0.5, font_scale) * spec.line_height
+        height = max(0.05, len(items) * line * max(1.0, config.safety) + 0.02)
+        return _r(clamp_world_width(width)), _r(clamp_world_height(height))
     return estimate_text_size(
         text or " ",
         style,
         font_scale=font_scale,
         heading_level=data.get("heading_level") if isinstance(data.get("heading_level"), int) else None,
         bold=bool(data.get("bold")),
+        **metrics,
     )
 
 
@@ -646,6 +756,9 @@ class BlackboardLayoutManager:
         exclusion = current_exclusion_rect.get()
         if exclusion is not None:
             config = replace(config, exclusion_rect=Rect(*exclusion))
+        profile = current_layout_profile.get()
+        if profile is not None:
+            config = profile.apply_to(config)
         self.config = config
         self._lock = threading.RLock()
         self._extra_occupied = list(extra_occupied or ())
@@ -694,9 +807,16 @@ class BlackboardLayoutManager:
             # narrower preferred width unless explicitly sized.
             is_text = _is_text_placement(kind, data) or kind in TEXT_LIKE_EVENT_TYPES
             if is_text:
-                target_w = min(w, self.config.column_width)
-                if target_w < w - EPS:
+                prose = str(kind).lower() in {
+                    "write_text", "text", "write_definition", "definition",
+                    "write_bullet_list", "bullet_list",
+                }
+                if prose and not _as_float(data.get("max_width")):
+                    # Prose gets the full reading column: a short sentence must
+                    # not wrap inside a 10%-wide sliver and stack into a tower.
                     target_w = self.config.column_width
+                else:
+                    target_w = min(w, self.config.column_width)
                 size = Rect(0, 0, target_w, h)
             else:
                 size = Rect(0, 0, min(w, self.config.max_width), h)
@@ -1106,6 +1226,7 @@ __all__ = [
     "LAYOUT_CURSOR_KEY",
     "LayoutConfig",
     "LayoutNoSpaceError",
+    "LayoutProfile",
     "LayoutState",
     "Occupied",
     "PlacementResult",
@@ -1119,6 +1240,7 @@ __all__ = [
     "board_layout_lock",
     "build_layout_state",
     "current_exclusion_rect",
+    "current_layout_profile",
     "estimate_equation_size",
     "estimate_table_size",
     "estimate_text_size",

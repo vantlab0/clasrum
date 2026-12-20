@@ -86,8 +86,14 @@ class WritingPenResolver {
         definitionTerm: kind == BoardEventType.writeDefinition,
       );
       final fontScale = (payload['font_scale'] as num?)?.toDouble() ?? 1.0;
-      final fontSizePx =
-          transform.fontPixels(styleSpec.heightFraction) * fontScale.clamp(0.5, 2.5);
+      final heading = styleSpec.name.startsWith('h') ||
+          styleSpec.name == 'heading' ||
+          styleSpec.name == 'subheading';
+      final fontSizePx = transform.fontPixels(
+            styleSpec.heightFraction,
+            heading: heading,
+          ) *
+          fontScale.clamp(0.5, 2.5);
       final maxWidthPx = textWrapWidthPx(transform, payload, px, narrow);
       final alignStr = (payload['align'] as String?) ?? 'left';
       final textAlign = alignStr == 'center'

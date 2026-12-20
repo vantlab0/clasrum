@@ -109,6 +109,16 @@ Concurrency:
 
 Nothing is ever erased to make room. The world simply extends to the right.
 
+### 2.2b Responsive profiles
+
+`BoardProfile.forViewport` (Flutter) and `LayoutProfile.from_viewport`
+(backend) derive `mobile_landscape`, `tablet` or `desktop` from the real
+viewport dimensions. They share typography multipliers, pixel floors/heading
+caps, reading-column width, margins, gaps, a reserved bottom control band and
+a text safety factor. Flutter reports the viewport in `board.layout_context`;
+the backend applies the same profile before reserving space. Desktop constants
+remain the previous values.
+
 ### 2.3 Viewport (`BoardViewportController`)
 
 * `cameraX`, fixed `cameraY = 0`, no zoom.
