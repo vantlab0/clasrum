@@ -218,3 +218,21 @@ async def test_write_then_draw_do_not_overlap(make_lesson, seeded_student) -> No
                 and a[1] < b[1] + b[3] - 1e-6
                 and b[1] < a[1] + a[3] - 1e-6
             ), (a, b)
+
+
+async def test_heading_cap_downgrades_extra_headings(make_lesson, seeded_student) -> None:
+    lesson = await make_lesson(seeded_student)
+    tools = BoardTools(BoardService())
+    blocks = [
+        {"kind": "heading", "text": f"Heading number {i}"} for i in range(4)
+    ]
+    async with session_scope() as db:
+        result = await tools.execute(
+            db, lesson["id"], WRITE_TOOL_NAME, json.dumps({"blocks": blocks})
+        )
+    assert result["ok"], result
+    async with session_scope() as db:
+        events = await BoardService().get_events(db, lesson["id"])
+    types = [event.type for event in events]
+    assert types.count("write_heading") == 2
+    assert types.count("write_text") == 2

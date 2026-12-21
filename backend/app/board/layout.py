@@ -276,14 +276,14 @@ class TextStyleMetrics:
 
 
 TEXT_STYLE_SPECS: dict[str, TextStyleMetrics] = {
-    "h1": TextStyleMetrics(0.0843, 0.022),
-    "h2": TextStyleMetrics(0.0693, 0.020),
-    "h3": TextStyleMetrics(0.06, 0.018),
-    "h4": TextStyleMetrics(0.0525, 0.015),
-    "h5": TextStyleMetrics(0.0468, 0.012),
-    "h6": TextStyleMetrics(0.0413, 0.010),
-    "heading": TextStyleMetrics(0.0843, 0.022),
-    "subheading": TextStyleMetrics(0.0693, 0.020),
+    "h1": TextStyleMetrics(0.05058, 0.022),
+    "h2": TextStyleMetrics(0.04158, 0.020),
+    "h3": TextStyleMetrics(0.036, 0.018),
+    "h4": TextStyleMetrics(0.0315, 0.015),
+    "h5": TextStyleMetrics(0.02808, 0.012),
+    "h6": TextStyleMetrics(0.02478, 0.010),
+    "heading": TextStyleMetrics(0.05058, 0.022),
+    "subheading": TextStyleMetrics(0.04158, 0.020),
     "body": TextStyleMetrics(0.0357, 0.010),
     "small": TextStyleMetrics(0.0281, 0.010),
     "equation": TextStyleMetrics(0.0413, 0.005),

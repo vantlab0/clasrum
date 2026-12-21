@@ -108,13 +108,13 @@ class Settings(BaseSettings):
     grok_live_model: str = "grok-voice-latest"
     grok_live_voice: str = "Zagan"
     #: "high" gives the best teaching quality; "none" minimises latency.
-    grok_live_reasoning_effort: str = "high"
+    grok_live_reasoning_effort: str = "none"
     grok_live_connect_timeout_seconds: float = 25.0
     grok_live_handshake_timeout_seconds: float = 20.0
     grok_live_input_sample_rate: int = 16000
     grok_live_output_sample_rate: int = 24000
     #: Server-side VAD silence before Grok ends a student turn.
-    grok_live_vad_silence_ms: int = 800
+    grok_live_vad_silence_ms: int = 450
     #: Server-side VAD activation threshold (provider default 0.5).
     grok_live_vad_threshold: float = 0.5
     #: Provider reconnects attempted within one lesson before giving up.

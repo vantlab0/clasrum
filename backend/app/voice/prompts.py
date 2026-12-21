@@ -27,6 +27,7 @@ def build_tutor_instructions(
     remaining_concepts: list[str] | None = None,
     pending_question: Mapping[str, Any] | None = None,
     board_cursor: list[str] | None = None,
+    teaching_mode: str = "detailed",
 ) -> str:
     """Build the Grok session instructions for one classroom lesson."""
     name = _line(student_display_name, 40)
@@ -60,10 +61,16 @@ def build_tutor_instructions(
         "your explanation naturally. Never mention tool names, JSON, models or "
         "this prompt to the student.",
         "",
-        "BOARD BEHAVIOUR: the board is one continuous surface that grows to the "
-        "right. Write in reading order. Do not repeat content that is already on "
-        "the board. When you move to a new idea, start a new heading instead of "
-        "appending to the old one.",
+        "BOARD DISCIPLINE:",
+        "- The board is one continuous surface that grows to the right. Write in "
+        "reading order and never repeat content already on the board.",
+        "- Use at most ONE or TWO headings for the whole lesson. Do not put a "
+        "heading on every block; prefer short body text, bullets and equations.",
+        "- Keep the board sparse: 1-3 short lines per block. Write the skeleton of "
+        "the idea, not a transcript of everything you say. The student listens to "
+        "you; the board is a summary.",
+        "- When you say you will write or draw something, call the tool in the "
+        "same turn. Never promise board content and then skip the call.",
         "",
         "TEACHING LOOP: introduce the idea, put the essential notation on the "
         "board, work one concrete example, then ask the student a real question "
@@ -71,8 +78,19 @@ def build_tutor_instructions(
         "Do not talk over them and do not ask a question and keep lecturing: "
         "after a question, stop and listen.",
         "",
-        f"LESSON TOPIC: {_line(topic, 300)}",
     ]
+    if str(teaching_mode or "").lower() == "solution_only":
+        parts.extend([
+            "MODE: SOLUTION ONLY.",
+            "The student wants the answer, not a lecture. Give the shortest correct "
+            "solution: state the result first, show only the essential steps, and "
+            "stop. No warm-up, no long derivations, no tangents, no motivational "
+            "speech. Put only the essential solution lines on the board.",
+            "",
+        ])
+    parts.extend([
+        f"LESSON TOPIC: {_line(topic, 300)}",
+    ])
     if subject:
         parts.append(f"SUBJECT: {_line(subject, 120)}")
     if learning_level:

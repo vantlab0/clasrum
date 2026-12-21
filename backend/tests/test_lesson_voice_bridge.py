@@ -306,3 +306,43 @@ async def test_client_audio_is_noise_gated_before_grok() -> None:
     loud = _tone(3000)
     await session._client_audio(loud)
     assert grok.audio[-1] == loud
+
+
+class _SlowDrawTools:
+    def __init__(self) -> None:
+        self.started = asyncio.Event()
+        self.release = asyncio.Event()
+        self.calls: list[str] = []
+
+    async def execute(self, db, lesson_id, name, arguments, *, call_id=None, source="grok_tool", **kwargs):
+        self.calls.append(name)
+        self.started.set()
+        await self.release.wait()
+        return {"ok": True, "event_id": "evt_draw", "sequence": 1}
+
+
+async def test_draw_is_acknowledged_before_generation_finishes() -> None:
+    import json as _json
+
+    session, _ws, grok = _session()
+    slow = _SlowDrawTools()
+    session.tools = slow  # type: ignore[assignment]
+    session.active_response_id = "resp_1"
+    await session._handle_grok_event(
+        {
+            "type": "response.function_call_arguments.done",
+            "response_id": "resp_1",
+            "call_id": "call_draw",
+            "name": "draw_on_board",
+            "arguments": _json.dumps({"description": "a labelled force diagram"}),
+        }
+    )
+    await asyncio.wait_for(slow.started.wait(), timeout=3)
+    # The tutor is acknowledged and continued while Qwen is still drawing.
+    assert grok.tool_outputs
+    ack = _json.loads(grok.tool_outputs[0][1])
+    assert ack["status"] == "drawing"
+    assert grok.continuations == 1
+    slow.release.set()
+    await _drain(session)
+    assert slow.calls == ["draw_on_board"]

@@ -255,6 +255,7 @@ class LessonVoiceSession:
     tool_results: dict[str, str] = field(default_factory=dict)
     completed_calls: set[str] = field(default_factory=set)
     tool_tasks: set[asyncio.Task[None]] = field(default_factory=set)
+    detached_draws: set[str] = field(default_factory=set)
     audio_sequence: int = 0
     tutor_transcript_buffer: dict[str, str] = field(default_factory=dict)
     exclusion_rect: tuple[float, float, float, float] | None = None
@@ -267,6 +268,7 @@ class LessonVoiceSession:
     board_events: list[Any] = field(default_factory=list)
     transcript_cursor: int = 0
     learning_description: str | None = None
+    teaching_mode: str = "detailed"
     lesson_detail: dict[str, Any] = field(default_factory=dict)
 
     # tutoring-time billing + provider usage
@@ -302,9 +304,6 @@ class LessonVoiceSession:
             )
             if not await self._preflight_billing():
                 return
-            context = await self._load_context()
-            await self._write_lesson_title()
-            # Refresh the snapshot so session.ready already contains the title.
             context = await self._load_context()
             if not await self._connect_grok(context):
                 return
@@ -391,53 +390,18 @@ class LessonVoiceSession:
             self.board_events = await BoardService().get_events(db, self.lesson_id)
             self.transcript_cursor = await get_transcript_cursor(db, self.lesson_id)
             self.learning_description = lesson.learning_description
+            metadata = lesson.session_metadata if isinstance(lesson.session_metadata, dict) else {}
+            self.teaching_mode = (
+                "solution_only"
+                if str(metadata.get("teaching_mode") or "") == "solution_only"
+                else "detailed"
+            )
             self.lesson_detail = detail
         return {
             "detail": self.lesson_detail,
             "board": self.board_envelope,
             "cursor": self.transcript_cursor,
         }
-
-    async def _write_lesson_title(self) -> None:
-        title = self.lesson_title
-        if not title:
-            return
-        try:
-            board = self.hub.board
-            async with session_scope() as db:
-                existing = await board.get_events(db, self.lesson_id)
-            key = title.casefold()
-            for record in existing:
-                if getattr(record, "type", None) not in {EVENT_WRITE_TEXT, EVENT_WRITE_HEADING}:
-                    continue
-                text = str((record.payload or {}).get("text") or "").strip().casefold()
-                if text == key:
-                    return
-            async with layout.board_layout_lock(self.lesson_id):
-                async with session_scope() as db:
-                    document = await board.reconstruct_document(db, self.lesson_id)
-                    manager = layout.BlackboardLayoutManager(document)
-                    payload = manager.place_payload(
-                        {
-                            "text": title,
-                            "style": "heading",
-                            "level": 2,
-                            "color": "blue",
-                            "underline": True,
-                            "coordinate_space": "world",
-                        },
-                        kind=EVENT_WRITE_HEADING,
-                    )
-                    await board.append_event(
-                        db,
-                        self.lesson_id,
-                        EVENT_WRITE_HEADING,
-                        payload,
-                        source="system",
-                        animate=False,
-                    )
-        except Exception:  # pragma: no cover - the title must never kill a session
-            logger.warning("lesson title pre-write failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _connect_grok(self, context: dict[str, Any]) -> bool:
         detail = context["detail"]
@@ -464,12 +428,19 @@ class LessonVoiceSession:
         )
         board_cursor = _board_cursor_lines(self.board_events, limit=2)
         fresh = not self.board_events or len(self.board_events) <= 1
-        kickoff = (
-            "Begin the lesson now: greet the student briefly and teach the first idea."
-            if fresh
-            else "Continue the lesson from where it left off. Do not repeat content that is "
-            "already on the board; write the next idea and keep teaching."
-        )
+        if not fresh:
+            kickoff = (
+                "Continue the lesson from where it left off. Do not repeat content that is "
+                "already on the board; write the next idea and keep teaching."
+            )
+        elif self.teaching_mode == "solution_only":
+            kickoff = (
+                "Begin now in SOLUTION-ONLY mode: give the direct solution in the fewest "
+                "words, put only the essential steps on the board, then stop."
+            )
+        else:
+            kickoff = "Begin the lesson now: greet the student briefly and teach the first idea."
+
         instructions = build_tutor_instructions(
             topic=str(detail.get("topic") or self.lesson_title or "this topic"),
             subject=str(detail.get("subject") or ""),
@@ -482,6 +453,7 @@ class LessonVoiceSession:
             remaining_concepts=remaining,
             pending_question=detail.get("pending_question"),
             board_cursor=board_cursor,
+            teaching_mode=self.teaching_mode,
         )
         config = GrokSessionConfig(
             instructions=instructions,
@@ -981,6 +953,38 @@ class LessonVoiceSession:
                 layout.LayoutProfile.from_viewport(*self.layout_viewport)
             )
         output = self.tool_results.get(call.call_id)
+        if output is None and call.name == DRAW_TOOL_NAME and call.call_id not in self.detached_draws:
+            # Illustrations are slow (a separate Qwen request). Acknowledge
+            # immediately so Grok keeps teaching, and let the drawing land on
+            # the board asynchronously instead of muting the tutor for 30s+.
+            self.detached_draws.add(call.call_id)
+            output = json.dumps(
+                {
+                    "ok": True,
+                    "status": "drawing",
+                    "message": (
+                        "Illustration queued. It will appear on the board "
+                        "shortly; keep teaching without waiting."
+                    ),
+                }
+            )[:MAX_TOOL_RESULT_CHARS]
+            self.tool_results[call.call_id] = output
+            grok = self.grok
+            if grok is not None and grok.is_connected:
+                try:
+                    await grok.send_tool_output(
+                        call.call_id, output, request_continuation=False
+                    )
+                except Exception:  # pragma: no cover
+                    logger.warning(
+                        "draw ack delivery failed lesson=%s", self.lesson_id, exc_info=True
+                    )
+            self.completed_calls.add(call.call_id)
+            await self._maybe_continue(call.response_id)
+            task = asyncio.create_task(self._run_detached_draw(call))
+            self.tool_tasks.add(task)
+            task.add_done_callback(self.tool_tasks.discard)
+            return
         if output is None:
             try:
                 async with session_scope() as db:
@@ -991,6 +995,8 @@ class LessonVoiceSession:
                         call.arguments,
                         call_id=call.call_id,
                         source="grok_tool",
+                        student_id=self.student_id,
+                        billing_session_id=self.billing_session_id,
                     )
             except Exception:
                 logger.exception("tool execution failed lesson=%s call=%s", self.lesson_id, call.call_id)
@@ -1014,6 +1020,25 @@ class LessonVoiceSession:
                 logger.warning("tool output delivery failed lesson=%s", self.lesson_id, exc_info=True)
         self.completed_calls.add(call.call_id)
         await self._maybe_continue(call.response_id)
+
+    async def _run_detached_draw(self, call: _ToolCall) -> None:
+        """Generate an illustration after the tutor has already moved on."""
+        try:
+            async with session_scope() as db:
+                await self._tools().execute(
+                    db,
+                    self.lesson_id,
+                    call.name,
+                    call.arguments,
+                    call_id=call.call_id,
+                    source="grok_tool",
+                    student_id=self.student_id,
+                    billing_session_id=self.billing_session_id,
+                )
+        except Exception:  # pragma: no cover - board failure is reported transiently
+            logger.exception(
+                "detached draw failed lesson=%s call=%s", self.lesson_id, call.call_id
+            )
 
     async def _maybe_continue(self, response_id: str) -> None:
         if not response_id or response_id in self.continuation_sent:

@@ -18,14 +18,14 @@ class BoardTextMetrics {
   static const Map<String, double> heightFraction = <String, double>{
     // H1-H6 are deliberately distinct: direct board writing preserves the
     // semantic level, so the renderer must not collapse h3..h6 into h2.
-    'h1': 0.0843,
-    'h2': 0.0693,
-    'h3': 0.06,
-    'h4': 0.0525,
-    'h5': 0.0468,
-    'h6': 0.0413,
-    'heading': 0.0843,
-    'subheading': 0.0693,
+    'h1': 0.05058,
+    'h2': 0.04158,
+    'h3': 0.036,
+    'h4': 0.0315,
+    'h5': 0.02808,
+    'h6': 0.02478,
+    'heading': 0.05058,
+    'subheading': 0.04158,
     'body': 0.0357,
     'definition': 0.0357,
     'label': 0.0263,

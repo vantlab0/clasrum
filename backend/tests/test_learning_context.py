@@ -360,3 +360,14 @@ def test_generation_prompt_includes_learning_context():
     )
     assert "Explain osmosis visually." in prompt
     assert "Osmosis moves water across a membrane" in prompt
+
+
+def test_tutor_prompt_enforces_board_discipline_and_solution_mode():
+    from app.voice.prompts import build_tutor_instructions
+
+    detailed = build_tutor_instructions(topic="Calculus")
+    assert "at most ONE or TWO headings" in detailed
+    assert "Never promise board content" in detailed
+    assert "SOLUTION ONLY" not in detailed
+    solution = build_tutor_instructions(topic="Calculus", teaching_mode="solution_only")
+    assert "SOLUTION ONLY" in solution

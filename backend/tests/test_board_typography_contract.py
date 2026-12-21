@@ -93,11 +93,12 @@ def test_h1_h6_wrapping_and_font_scale_use_the_contract():
         spec = TEXT_STYLE_SPECS[f"h{level}"]
         base = estimate_text_size("Photosynthesis", style="heading", heading_level=level)
         assert base[1] >= spec.fraction * spec.line_height
-        assert base[1] <= spec.fraction * (spec.line_height + 0.5)
+        assert base[1] <= spec.fraction * spec.line_height * 1.12 + 0.02
         scaled = estimate_text_size(
             "Photosynthesis", style="heading", heading_level=level, font_scale=2.0
         )
-        assert scaled[1] > base[1] * 1.8
+        # The +0.012 padding is constant, so compare the scaled text part.
+        assert scaled[1] - 0.012 > (base[1] - 0.012) * 1.8
         assert scaled[0] >= base[0]
 
 

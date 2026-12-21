@@ -57,6 +57,9 @@ MAX_LABEL = 200
 MAX_LATEX = 2000
 MAX_ITEMS = 24
 MAX_BLOCKS = 12
+#: Hard board cap: a lesson gets at most this many headings; later heading
+#: blocks are written as emphasized body text instead.
+MAX_HEADINGS_PER_SESSION = 2
 MAX_TABLE_ROWS = 24
 MAX_TABLE_COLUMNS = 8
 
@@ -395,11 +398,25 @@ class BoardTools:
                 document,
                 extra_occupied=layout.active_reservations(lesson_id),
             )
+            heading_count = sum(
+                1
+                for element in document.get("elements", [])
+                if element.get("removed_at_sequence") is None
+                and element.get("type") == EVENT_WRITE_HEADING
+            )
             planned: list[tuple[dict[str, Any], layout.Rect]] = []
             # Plan every block before committing anything: a bad table cannot
             # leave half a write behind.
             for block in args.blocks:
                 event_type, payload = self._block_payload(block, args.group_id)
+                if event_type == EVENT_WRITE_HEADING:
+                    if heading_count >= MAX_HEADINGS_PER_SESSION:
+                        # Keep the content, lose the heading: the board stays
+                        # readable instead of becoming a stack of titles.
+                        event_type = EVENT_WRITE_TEXT
+                        payload = {**payload, "style": "body", "bold": True}
+                    else:
+                        heading_count += 1
                 try:
                     placed = manager.place_payload(payload, kind=event_type)
                 except layout.LayoutNoSpaceError:
