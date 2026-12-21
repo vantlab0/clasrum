@@ -488,6 +488,14 @@ The backend opens `wss://api.x.ai/v1/realtime?model=<grok_live_model>` with
 9. reconnects with bounded attempts (3 by default), reusing the provider
    conversation id when resumption is enabled.
 
+Grok's realtime schema exposes only `server_vad` (or `null` for manual turns);
+there is no semantic-VAD mode and no provider noise-reduction field. Clasrum
+therefore keeps server VAD for turn boundaries, forwards mic audio through an
+adaptive backend noise gate (low-energy frames are zeroed, preserving cadence),
+and treats a VAD `speech_started` as a real barge-in only when the gated signal
+level confirms speech. The red push-to-talk button is not part of the live
+board: the microphone is hands-free after the one-time browser audio gesture.
+
 Flutter never sees Grok event names: the backend normalises them to §7.1.
 
 ### 7.4 MiniGPT conversation voice

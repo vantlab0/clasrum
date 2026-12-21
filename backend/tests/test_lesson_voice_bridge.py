@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
+import struct
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -133,8 +135,9 @@ async def _drain(session: LessonVoiceSession) -> None:
 
 async def test_microphone_frames_reach_grok() -> None:
     session, _ws, grok = _session()
-    await session._client_audio(b"\x01\x00\x02\x00")
-    assert grok.audio == [b"\x01\x00\x02\x00"]
+    frame = _tone(3000)
+    await session._client_audio(frame)
+    assert grok.audio == [frame]
 
 
 async def test_audio_delta_is_forwarded_with_sequence_and_response() -> None:
@@ -206,6 +209,7 @@ async def test_replayed_function_call_never_executes_twice() -> None:
 async def test_speech_started_interrupts_and_truncates_playback() -> None:
     session, ws, grok = _session()
     session.active_response_id = "resp_1"
+    session._recent_level = 4000.0
     await session._handle_grok_event(
         {"type": "input_audio_buffer.speech_started", "item_id": "item_1"}
     )
@@ -237,3 +241,68 @@ async def test_grok_loop_reconnects_with_bounded_attempts() -> None:
     assert grok.reconnects == 1
     assert "session.recovering" in ws.types()
     assert "session.restored" in ws.types()
+
+
+# ---------------------------------------------------------------------------
+# Noise gating / confirmed barge-in (Grok has server VAD only)
+# ---------------------------------------------------------------------------
+
+
+def _pcm(samples: list[int]) -> bytes:
+    return struct.pack(f"<{len(samples)}h", *samples)
+
+
+def _tone(amplitude: int, count: int = 320) -> bytes:
+    return _pcm([int(amplitude * math.sin(i / 3)) for i in range(count)])
+
+
+def test_adaptive_noise_gate_silences_noise_and_keeps_speech() -> None:
+    from app.voice.audio import AdaptiveNoiseGate, pcm16_rms, silence_like
+
+    gate = AdaptiveNoiseGate()
+    quiet = _tone(20)
+    loud = _tone(3000)
+    gated_quiet, quiet_level, quiet_speech = gate.process(quiet)
+    assert quiet_speech is False
+    assert gated_quiet == silence_like(quiet)
+    assert quiet_level == pcm16_rms(quiet)
+
+    gated_loud, _, loud_speech = gate.process(loud)
+    assert loud_speech is True
+    assert gated_loud == loud
+
+    # While a student turn is open, even quiet frames pass untouched.
+    forced, _, _ = gate.process(quiet, force_forward=True)
+    assert forced == quiet
+
+
+async def test_low_energy_speech_started_does_not_cancel_tutor() -> None:
+    session, ws, grok = _session()
+    session.active_response_id = "resp_1"
+    session._recent_level = 5.0
+    session._noise_gate.floor = 60.0
+    await session._handle_grok_event(
+        {"type": "input_audio_buffer.speech_started", "item_id": "item_1"}
+    )
+    assert grok.cancels == 0
+    assert "user.speech_started" not in ws.types()
+    assert "audio.truncated" not in ws.types()
+
+    # A real, energetic utterance interrupts immediately.
+    session._recent_level = 4000.0
+    await session._handle_grok_event(
+        {"type": "input_audio_buffer.speech_started", "item_id": "item_2"}
+    )
+    assert grok.cancels == 1
+    assert "user.speech_started" in ws.types()
+    assert "audio.truncated" in ws.types()
+
+
+async def test_client_audio_is_noise_gated_before_grok() -> None:
+    session, _ws, grok = _session()
+    quiet = _tone(20)
+    await session._client_audio(quiet)
+    assert grok.audio[-1] == b"\x00" * len(quiet)
+    loud = _tone(3000)
+    await session._client_audio(loud)
+    assert grok.audio[-1] == loud

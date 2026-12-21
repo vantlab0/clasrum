@@ -52,6 +52,7 @@ from app.lessons import service as lessons_service
 from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 from app.lessons.transcripts import append_transcript_entry
 from app.billing import engine, usage as billing_usage, wallet
+from app.voice.audio import AdaptiveNoiseGate
 from app.voice.grok import (
     AUDIO_TRANSCRIPT_DONE,
     FUNCTION_CALL_DONE,
@@ -258,6 +259,10 @@ class LessonVoiceSession:
     tutor_transcript_buffer: dict[str, str] = field(default_factory=dict)
     exclusion_rect: tuple[float, float, float, float] | None = None
     layout_viewport: tuple[float, float] | None = None
+    #: Adaptive mic noise gate; speech confirmation for barge-in.
+    _noise_gate: AdaptiveNoiseGate = field(default_factory=AdaptiveNoiseGate)
+    _recent_level: float = 0.0
+    _student_turn_open: bool = False
     board_envelope: dict[str, Any] = field(default_factory=dict)
     board_events: list[Any] = field(default_factory=list)
     transcript_cursor: int = 0
@@ -574,7 +579,14 @@ class LessonVoiceSession:
         if grok is None or not grok.is_connected:
             return
         try:
-            await grok.append_audio(data)
+            # Zero low-energy frames (noise) but keep the cadence so the
+            # provider VAD can still detect silence/turn ends. Once a student
+            # turn is open, forward everything untouched.
+            gated, level, _is_speech = self._noise_gate.process(
+                data, force_forward=self._student_turn_open
+            )
+            self._recent_level = level
+            await grok.append_audio(gated)
         except Exception:
             logger.debug("audio forward failed lesson=%s", self.lesson_id, exc_info=True)
 
@@ -727,6 +739,7 @@ class LessonVoiceSession:
         elif etype == "input_audio_buffer.speech_started":
             await self._on_speech_started(event)
         elif etype == "input_audio_buffer.speech_stopped":
+            self._student_turn_open = False
             await _send_json(
                 self.websocket,
                 {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
@@ -838,6 +851,21 @@ class LessonVoiceSession:
             logger.warning("transcript persist failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _on_speech_started(self, event: dict[str, Any]) -> None:
+        # Grok Live only offers server VAD (no semantic-VAD mode). Confirm its
+        # detection against the gated signal level before treating it as a
+        # real interruption: a cough, fan or keyboard click must not cancel
+        # the tutor mid-explanation.
+        threshold = self._noise_gate.threshold
+        if (
+            not self._student_turn_open
+            and self._recent_level < threshold
+        ):
+            logger.info(
+                "ignored low-energy speech_started lesson=%s level=%.1f floor=%.1f",
+                self.lesson_id, self._recent_level, self._noise_gate.floor,
+            )
+            return
+        self._student_turn_open = True
         response_id = self.active_response_id
         interrupt = bool(response_id)
         await _send_json(

@@ -1292,58 +1292,10 @@ class _LiveScreenState extends State<LiveScreen>
   // releasing after a genuine hold submits. A quick tap from idle toggles
   // listening on (hands-free answer), and the next quick tap submits — so
   // both hold-to-talk and tap-to-talk work on the same button.
-  DateTime? _micPressDownAt;
-  bool _micPressStartedCapture = false;
 
   /// A genuine hold released while capture was still starting: submit as
   /// soon as listening lands instead of leaving hands-free capture running.
   bool _pendingSubmitOnListening = false;
-
-  void _onMicPressDown() {
-    _micPressDownAt = DateTime.now();
-    _micPressStartedCapture = false;
-    // The mic is available whenever the session is connected: inside an
-    // answer window it answers the question; outside it barges in.
-    if (_connecting || _submittingTurn) return;
-    if (_micPhase == _MicPhase.idle) {
-      _micPressStartedCapture = true;
-      unawaited(_activateMic());
-    }
-  }
-
-  void _onMicPressUp() {
-    final downAt = _micPressDownAt;
-    final startedByPress = _micPressStartedCapture;
-    _micPressDownAt = null;
-    _micPressStartedCapture = false;
-    if (downAt == null) return;
-    if (_micPhase == _MicPhase.starting) {
-      final held = DateTime.now().difference(downAt);
-      if (startedByPress && held >= const Duration(milliseconds: 500)) {
-        // Held, then released before capture landed: submit on landing.
-        _pendingSubmitOnListening = true;
-      }
-      // Quick tap: capture is still starting; let it land in listening
-      // (tap-to-talk toggle-on) instead of submitting an empty press.
-      return;
-    }
-    if (_micPhase != _MicPhase.listening) return;
-    final held = DateTime.now().difference(downAt);
-    if (startedByPress && held < const Duration(milliseconds: 500)) {
-      // Quick tap from idle: toggle listening on, keep capturing hands-free.
-      return;
-    }
-    // Hold-to-talk release, or tap while already listening: submit now.
-    unawaited(_finishListening(manualStop: true));
-  }
-
-  void _onMicPressCancel() {
-    // Gesture cancelled (e.g. pointer left the button): never submit a
-    // partial capture; if this press started capture, keep toggle-listening.
-    _micPressDownAt = null;
-    _micPressStartedCapture = false;
-    _pendingSubmitOnListening = false;
-  }
 
   /// Student pressed the mic: barge in immediately and open a fresh turn.
   ///
@@ -1555,16 +1507,6 @@ class _LiveScreenState extends State<LiveScreen>
     // Detected speech is a real interruption: cancel playback/generation now
     // (the manual-mode fallback path; provider VAD normally wins the race).
     await _activateMic();
-  }
-
-  Future<void> _cancelListening() async {
-    if (_micPhase != _MicPhase.listening) return;
-    // Clear the uncommitted audio, but keep the answer window unlocked so the
-    // student can retry the same teacher question.
-    _ptt.cancelTurn();
-    await _stopMic(discard: true, silent: true);
-    if (!mounted) return;
-    setState(() => _micPhase = _MicPhase.idle);
   }
 
   /// Open the microphone for the answer window granted by `mic.unlock`.
@@ -2626,23 +2568,6 @@ class _LiveScreenState extends State<LiveScreen>
             ),
           ),
 
-          if (_micGestureEnabled && !_loaderActive && _error == null)
-            Positioned(
-              right: 20,
-              bottom: MediaQuery.of(context).padding.bottom + 28,
-              child: _PushToTalkButton(
-                phase: _micPhase,
-                waveLevels: _waveLevels,
-                pulse: _pulseController,
-                height: _boardProfile.micHeightPx,
-                listeningWidth: _boardProfile.micListeningWidthPx,
-                onTapDown: _onMicPressDown,
-                onTapUp: _onMicPressUp,
-                onTapCancel: _onMicPressCancel,
-                onLongPress: _cancelListening,
-              ),
-            ),
-
           // Centered one-time microphone modal. Placed last so it draws on
           // top of the blackboard and avatar. It appears as soon as the
           // realtime socket reports session.ready.
@@ -3172,94 +3097,6 @@ class _Waveform extends StatelessWidget {
 /// capturing. Tap starts capture; tap again (or a pause) submits. Long press
 /// cancels an in-flight capture. Manual/PTT mode only - the legacy VAD engine
 /// keeps its hands-free control.
-class _PushToTalkButton extends StatelessWidget {
-  const _PushToTalkButton({
-    required this.phase,
-    required this.waveLevels,
-    required this.pulse,
-    required this.onTapDown,
-    required this.onTapUp,
-    required this.onTapCancel,
-    required this.onLongPress,
-    this.height = 64,
-    this.listeningWidth = 156,
-  });
-
-  final _MicPhase phase;
-  final List<double> waveLevels;
-  final Animation<double> pulse;
-  final VoidCallback onTapDown;
-  final VoidCallback onTapUp;
-  final VoidCallback onTapCancel;
-  final VoidCallback onLongPress;
-  final double height;
-  final double listeningWidth;
-
-  static const Color _red = Color(0xFFE5484D);
-
-  @override
-  Widget build(BuildContext context) {
-    final listening = phase == _MicPhase.listening;
-    final busy = phase == _MicPhase.starting || phase == _MicPhase.submitting;
-    return Semantics(
-      button: true,
-      label: listening ? 'Listening. Tap to send' : 'Push to talk',
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTapDown: (_) => onTapDown(),
-        onTapUp: (_) => onTapUp(),
-        onTapCancel: onTapCancel,
-        onLongPress: listening ? onLongPress : null,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          width: listening ? listeningWidth : height,
-          height: height,
-          decoration: BoxDecoration(
-            color: _red.withValues(alpha: busy ? 0.75 : 1.0),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-            boxShadow: <BoxShadow>[
-              BoxShadow(
-                color: _red.withValues(alpha: 0.35),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 180),
-              child: listening
-                  ? _Waveform(
-                      key: const ValueKey<String>('ptt-wave'),
-                      levels: waveLevels,
-                      pulse: pulse,
-                    )
-                  : busy
-                      ? const SizedBox(
-                          key: ValueKey<String>('ptt-busy'),
-                          width: 20,
-                          height: 20,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: AppColors.white,
-                          ),
-                        )
-                      : const Icon(
-                          Icons.mic,
-                          key: ValueKey<String>('ptt-mic'),
-                          color: AppColors.white,
-                          size: 28,
-                        ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _CameraOverlay extends StatelessWidget {
   const _CameraOverlay({
     required this.controller,
