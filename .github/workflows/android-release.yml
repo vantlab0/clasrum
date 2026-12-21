@@ -167,13 +167,21 @@ jobs:
           SUPABASE_URL: ${{ secrets.CLASRUM_SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.CLASRUM_SUPABASE_ANON_KEY }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          log="$GITHUB_WORKSPACE/app/build.log"
           flutter build apk --release \
             --build-name="${{ steps.version.outputs.name }}" \
             --build-number="${{ steps.version.outputs.code }}" \
             --dart-define=API_BASE_URL="$API_BASE_URL" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY"
+            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" 2>&1 | tee "$log"
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            # Job logs need admin rights; a public check annotation does not.
+            detail=$(grep -E '^FAILURE|What went wrong|^\* What went wrong|^> |Execution failed|error:|Could not|Caused by|AAPT|INSTALL_FAILED' "$log" | head -14 | tr '\n' ';' | cut -c1-1800)
+            echo "::error title=Gradle failure::${detail:-flutter build apk exited $status}"
+            exit "$status"
+          fi
 
       - name: Verify APK exists
         run: |
