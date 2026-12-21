@@ -108,7 +108,7 @@ jobs:
           echo "code=$version_code" >> "$GITHUB_OUTPUT"
           echo "APK version: $version_name ($version_code) from pubspec $base, run $RUN_NUMBER"
 
-      - name: Configure release signing
+      - name: Configure signing
         id: signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -117,38 +117,49 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          keystore="$GITHUB_WORKSPACE/app/android/app/upload-keystore.jks"
+          key_properties="$GITHUB_WORKSPACE/app/android/key.properties"
           missing=()
           for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
             if [ -z "${!name:-}" ]; then missing+=("$name"); fi
           done
-          if [ "${#missing[@]}" -gt 0 ]; then
+          if [ "${#missing[@]}" -eq 0 ]; then
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
             {
-              echo "## Android release signing is not configured"
+              echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+              echo "keyPassword=$ANDROID_KEY_PASSWORD"
+              echo "keyAlias=$ANDROID_KEY_ALIAS"
+              echo "storeFile=$keystore"
+            } > "$key_properties"
+            echo "signed=release" >> "$GITHUB_OUTPUT"
+            echo "Release signing configured."
+          else
+            # No release key on this repository. Produce an installable APK for
+            # testing with a throwaway key generated on the runner, and label
+            # the artifact loudly. It can never update the published app.
+            store_pass="$(openssl rand -hex 24)"
+            key_pass="$(openssl rand -hex 24)"
+            alias="clasrum-testsigning"
+            keytool -genkeypair -noprompt               -keystore "$keystore" -storetype JKS               -keyalg RSA -keysize 2048 -validity 2               -alias "$alias"               -storepass "$store_pass" -keypass "$key_pass"               -dname "CN=Clasrum Test Build, OU=CI, O=Clasrum, C=NG" >/dev/null
+            {
+              echo "storePassword=$store_pass"
+              echo "keyPassword=$key_pass"
+              echo "keyAlias=$alias"
+              echo "storeFile=$keystore"
+            } > "$key_properties"
+            echo "signed=test" >> "$GITHUB_OUTPUT"
+            echo "::warning title=TEST-SIGNED APK::No release keystore secrets are configured. This APK is signed with a throwaway CI key and must not be published."
+            {
+              echo "## TEST-SIGNED build (not a release)"
               echo ""
               echo "Missing repository secrets: **${missing[*]}**"
               echo ""
-              echo "Add them in Settings -> Secrets and variables -> Actions:"
-              echo "- \`ANDROID_KEYSTORE_BASE64\` (base64 release keystore)"
-              echo "- \`ANDROID_KEYSTORE_PASSWORD\`"
-              echo "- \`ANDROID_KEY_ALIAS\`"
-              echo "- \`ANDROID_KEY_PASSWORD\`"
-              echo ""
-              echo "The build stops here on purpose: a debug-signed APK is not a release."
+              echo "The APK is installable for testing but signed with an ephemeral key,"
+              echo "so it cannot update the published app. Add the real keystore secrets"
+              echo "(or run \`scripts/sync_github_secrets.sh\`) for a release build."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "::error title=Android release signing not configured::Missing secrets: ${missing[*]}"
-            exit 1
           fi
-          keystore="$GITHUB_WORKSPACE/app/android/app/upload-keystore.jks"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$keystore"
-          key_properties="$GITHUB_WORKSPACE/app/android/key.properties"
-          {
-            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
-            echo "keyPassword=$ANDROID_KEY_PASSWORD"
-            echo "keyAlias=$ANDROID_KEY_ALIAS"
-            echo "storeFile=$keystore"
-          } > "$key_properties"
           chmod 600 "$keystore" "$key_properties"
-          echo "signed=true" >> "$GITHUB_OUTPUT"
 
       - name: Build release APK
         env:
@@ -177,7 +188,7 @@ jobs:
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: clasrum-apk-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}-${{ github.sha }}
+          name: clasrum-apk-${{ steps.signing.outputs.signed == 'release' && 'release' || 'TEST-SIGNED' }}-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}-${{ github.sha }}
           path: app/build/app/outputs/flutter-apk/app-release.apk
           retention-days: 14
           if-no-files-found: error
@@ -195,6 +206,7 @@ jobs:
           APK_NAME: clasrum-apk-${{ steps.version.outputs.name }}-${{ steps.version.outputs.code }}-${{ github.sha }}
           VERSION_NAME: ${{ steps.version.outputs.name }}
           VERSION_CODE: ${{ steps.version.outputs.code }}
+          SIGNING_MODE: ${{ steps.signing.outputs.signed }}
         run: |
           {
             echo "## Android Release"
@@ -204,6 +216,7 @@ jobs:
             echo "| Status | **$JOB_STATUS** |"
             echo "| Commit | \`$GITHUB_SHA\` |"
             echo "| Version | \`$VERSION_NAME\` ($VERSION_CODE) |"
+            echo "| Signing | \`$SIGNING_MODE\` |"
             echo "| APK | \`app/build/app/outputs/flutter-apk/app-release.apk\` |"
             echo "| Artifact | \`$APK_NAME\` |"
             echo "| Run | $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID |"
