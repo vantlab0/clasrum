@@ -616,11 +616,12 @@ class LessonVoiceSession:
                 lesson = await db.get(Lesson, self.lesson_id)
                 if lesson is not None:
                     envelope = _jsonable(
-                        await get_board_snapshot(db, lesson, include_events=False)
+                        await get_board_snapshot(db, lesson, include_events=True)
                     )
                     await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope})
         elif mtype == CLIENT_BOARD_BACKFILL:
             after = int(message.get("after_sequence") or 0)
+            logger.info("board backfill requested lesson=%s after=%s", self.lesson_id, after)
             async with session_scope() as db:
                 events = await self.hub.board.get_events(db, self.lesson_id, after_sequence=after)
             await _send_json(
@@ -653,6 +654,10 @@ class LessonVoiceSession:
                     height = float(viewport.get("height", 0))
                     if width > 0 and height > 0:
                         self.layout_viewport = (width, height)
+                        logger.info(
+                            "board layout context lesson=%s viewport=%sx%s avatar=%s",
+                            self.lesson_id, width, height, self.exclusion_rect,
+                        )
                 except (TypeError, ValueError):
                     self.layout_viewport = None
         elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:

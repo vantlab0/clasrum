@@ -252,6 +252,16 @@ class _LiveScreenState extends State<LiveScreen>
       );
     };
     _lessonId = widget.client.lessonId;
+    // If the socket opened before this screen existed, session.ready (and the
+    // board snapshot it carries) may already be gone. Recover the board from
+    // the authoritative log instead of showing an empty blackboard.
+    Future<void>.delayed(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      if (_boardController.document.elements.isNotEmpty) return;
+      if (widget.client.state != ConnectionState.connected) return;
+      unawaited(widget.client.requestSnapshot());
+      unawaited(widget.client.backfill(afterSequence: 0));
+    });
     _connecting = widget.client.state == ConnectionState.connecting;
     _syncConnectionUi(widget.client.state);
 
@@ -882,6 +892,12 @@ class _LiveScreenState extends State<LiveScreen>
     if (_boardController.document.elements.isNotEmpty) {
       _markTeachingContentReceived();
     }
+    // Self-healing sync: session.ready can race the screen mount, and a
+    // broadcast frame that arrived before this screen subscribed is gone.
+    // The event log is authoritative, so ask for anything after what we have.
+    unawaited(widget.client.backfill(
+      afterSequence: _boardController.appliedSequence,
+    ));
     // The realtime socket is now connected. Show the one-time microphone
     // modal immediately. Do NOT open the recorder here: browsers keep the
     // audio context suspended until a real user gesture, so background
