@@ -62,7 +62,12 @@ is deliberately excluded: the tutor key is backend-only and must never be
 bundled into the APK.
 
 Optional app-build secrets: `CLASRUM_API_BASE_URL`, `CLASRUM_SUPABASE_URL`,
-`CLASRUM_SUPABASE_ANON_KEY`.
+`CLASRUM_SUPABASE_ANON_KEY` (secrets override the file values).
+
+Public client configuration lives in `app/ci.env` (API base URL, Supabase URL,
+and the anon/publishable key). Those values are designed to ship inside every
+client, unlike signing keys, provider API keys or service-role keys, which must
+never be committed.
 
 ### Downloading an APK
 

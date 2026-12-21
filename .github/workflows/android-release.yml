@@ -163,18 +163,34 @@ jobs:
 
       - name: Build release APK
         env:
-          API_BASE_URL: ${{ github.event.inputs.api_base_url || secrets.CLASRUM_API_BASE_URL || 'https://mingbai.vantlabltd.com' }}
-          SUPABASE_URL: ${{ secrets.CLASRUM_SUPABASE_URL }}
-          SUPABASE_ANON_KEY: ${{ secrets.CLASRUM_SUPABASE_ANON_KEY }}
+          INPUT_API_BASE_URL: ${{ github.event.inputs.api_base_url }}
+          SECRET_API_BASE_URL: ${{ secrets.CLASRUM_API_BASE_URL }}
+          SECRET_SUPABASE_URL: ${{ secrets.CLASRUM_SUPABASE_URL }}
+          SECRET_SUPABASE_ANON_KEY: ${{ secrets.CLASRUM_SUPABASE_ANON_KEY }}
         run: |
           set -uo pipefail
           log="$GITHUB_WORKSPACE/app/build.log"
+          # Public client configuration committed as app/ci.env (the Supabase
+          # anon/publishable key is designed to ship in clients). Repository
+          # secrets, when present, override it.
+          set -a
+          [ -f ci.env ] && . ./ci.env
+          set +a
+          api_base="${INPUT_API_BASE_URL:-${SECRET_API_BASE_URL:-${API_BASE_URL:-https://mingbai.vantlabltd.com}}}"
+          supabase_url="${SECRET_SUPABASE_URL:-${SUPABASE_URL:-}}"
+          supabase_key="${SECRET_SUPABASE_ANON_KEY:-${SUPABASE_ANON_KEY:-${SUPABASE_PUBLISHABLE_KEY:-}}}"
+          if [ -z "$supabase_url" ] || [ -z "$supabase_key" ]; then
+            echo "::error title=Supabase client config missing::Add app/ci.env or CLASRUM_SUPABASE_URL / CLASRUM_SUPABASE_ANON_KEY secrets"
+            exit 1
+          fi
+          echo "API base: $api_base"
+          echo "Supabase URL configured: yes"
           flutter build apk --release \
             --build-name="${{ steps.version.outputs.name }}" \
             --build-number="${{ steps.version.outputs.code }}" \
-            --dart-define=API_BASE_URL="$API_BASE_URL" \
-            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
-            --dart-define=SUPABASE_ANON_KEY="$SUPABASE_ANON_KEY" 2>&1 | tee "$log"
+            --dart-define=API_BASE_URL="$api_base" \
+            --dart-define=SUPABASE_URL="$supabase_url" \
+            --dart-define=SUPABASE_ANON_KEY="$supabase_key" 2>&1 | tee "$log"
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             # Job logs need admin rights; a public check annotation does not.
