@@ -282,7 +282,7 @@ def test_teacher_instructions_include_learning_description():
     assert "draw_on_board" in instructions
     # Delivery personality: slow, expressive and playful without changing the
     # teaching architecture.
-    assert "Take it slow" in instructions
+    assert "Speak slowly" in instructions
     assert "playful" in instructions.lower()
     assert "joke" in instructions.lower()
 
