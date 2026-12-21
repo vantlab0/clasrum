@@ -174,6 +174,10 @@ class _LiveScreenState extends State<LiveScreen>
   int? _subscriptionSecondsLeft;
   int? _prepaidSecondsLeft;
   int? _lastBillingWarnSeconds;
+  double _playbackFraction = 1.0;
+  DateTime? _lastHighlightRefresh;
+  List<BoardElement>? _highlightCandidates;
+  int _highlightCandidatesRevision = -1;
   bool _orientationRequested = false;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
@@ -235,6 +239,12 @@ class _LiveScreenState extends State<LiveScreen>
       onSkipSequences: _boardController.skipSequencesUpTo,
     );
     _audioPlayback.onPlaybackProgress = (snapshot) {
+      final enqueued = snapshot.enqueuedSamples;
+      _refreshSpeechHighlights(
+        enqueued > 0
+            ? (snapshot.playedSamples / enqueued).clamp(0.0, 1.0)
+            : 1.0,
+      );
       _boardSync.onPlaybackProgress(
         BoardPlaybackProgress(
           responseId: snapshot.responseId,
@@ -1009,6 +1019,10 @@ class _LiveScreenState extends State<LiveScreen>
   /// Recently written board elements eligible for live speech highlighting
   /// (newest writes first; the tutor talks about recent lines, not history).
   List<BoardElement> _recentWrittenElements() {
+    if (_highlightCandidatesRevision == _boardController.document.revision &&
+        _highlightCandidates != null) {
+      return _highlightCandidates!;
+    }
     final els = _boardController.document.visibleElements.where((e) {
       return e.kind == BoardEventType.writeText ||
           e.kind == BoardEventType.writeHeading ||
@@ -1020,7 +1034,32 @@ class _LiveScreenState extends State<LiveScreen>
           e.isLatex;
     }).toList()
       ..sort((a, b) => b.createdSequence.compareTo(a.createdSequence));
-    return els.take(8).toList(growable: false);
+    final result = els.take(8).toList(growable: false);
+    _highlightCandidates = result;
+    _highlightCandidatesRevision = _boardController.document.revision;
+    return result;
+  }
+
+  /// Projects spoken words onto the audio fraction that has actually played.
+  ///
+  /// Grok only sends coarse transcript deltas (no word timestamps), so this is
+  /// a playback-paced estimate: it never shows words before their audio.
+  void _refreshSpeechHighlights([double? fraction]) {
+    if (fraction != null) _playbackFraction = fraction;
+    final now = DateTime.now();
+    if (fraction != null &&
+        fraction > 0 &&
+        fraction < 1 &&
+        _lastHighlightRefresh != null &&
+        now.difference(_lastHighlightRefresh!).inMilliseconds < 90) {
+      return;
+    }
+    _lastHighlightRefresh = now;
+    final highlights = _speechHighlighter.highlightsFor(
+      fraction: _playbackFraction,
+      candidateElements: _recentWrittenElements(),
+    );
+    _boardController.setSpeechTokenHighlights(highlights);
   }
 
   /// Tutor transcript progression feeds the reveal coordinator's local
@@ -1040,13 +1079,13 @@ class _LiveScreenState extends State<LiveScreen>
       text: text,
       isFinal: isFinal,
     );
-    final highlights = _speechHighlighter.update(
+    _speechHighlighter.update(
       responseId: responseId,
       text: text,
       isFinal: isFinal,
       candidateElements: _recentWrittenElements(),
     );
-    _boardController.setSpeechTokenHighlights(highlights);
+    _refreshSpeechHighlights();
   }
 
   void _applyBoardEvent(Map<String, dynamic> payload) {

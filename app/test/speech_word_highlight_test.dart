@@ -135,4 +135,28 @@ void main() {
       expect(out.containsKey('e1'), isFalse);
     });
   });
+
+  group('playback-paced reveal', () {
+    test('words appear progressively with the played audio fraction', () {
+      final el = _element('e1', 'alpha beta gamma delta');
+      final h = SpeechWordHighlighter();
+      h.update(
+        responseId: 'r1',
+        text: 'alpha beta gamma delta',
+        isFinal: false,
+        candidateElements: <BoardElement>[el],
+      );
+      expect(h.highlightsFor(fraction: 0.0, candidateElements: <BoardElement>[el]),
+          isEmpty);
+      expect(
+        h.highlightsFor(fraction: 0.5, candidateElements: <BoardElement>[el])['e1'],
+        <int>{0, 1},
+      );
+      expect(
+        h.highlightsFor(fraction: 1.0, candidateElements: <BoardElement>[el])['e1'],
+        <int>{0, 1, 2, 3},
+      );
+      expect(h.spokenTokenCount, 4);
+    });
+  });
 }

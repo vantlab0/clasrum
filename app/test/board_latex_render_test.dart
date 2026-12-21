@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_math_fork/tex.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pwony/blackboard/blackboard.dart';
 import 'package:pwony/blackboard/model/board_text_segments.dart';
 
 /// Regression probe for live board writes (2026-12-12 session): body-style
@@ -79,5 +80,43 @@ void main() {
     );
     expect(tester.takeException(), isNull);
     expect(find.byType(Math), findsOneWidget);
+  });
+
+  testWidgets('heading with inline math renders through the math overlay',
+      (tester) async {
+    final controller = BlackboardController(animationsEnabled: false)
+      ..enqueue(BoardEvent.fromJson(<String, dynamic>{
+        'event_id': 'ev_heading_math',
+        'session_id': 'sess_math',
+        'sequence': 1,
+        'type': 'write_heading',
+        'element_id': 'h1',
+        'payload': <String, dynamic>{
+          'text': r'Pythagoras: \(a^2 + b^2 = c^2\)',
+          'level': 2,
+          'position': <String, dynamic>{'x': 0.05, 'y': 0.05},
+          'size': <String, dynamic>{'w': 0.6, 'h': 0.12},
+        },
+        'created_at': '2026-12-21T00:00:00.000Z',
+        'board_revision': 1,
+        'animate': false,
+      }));
+    await controller.waitForIdle();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SizedBox(
+            width: 800,
+            height: 600,
+            child: BlackboardView(controller: controller),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byWidgetPredicate((widget) => widget is Math), findsWidgets);
+    expect(find.textContaining(r'\('), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 }

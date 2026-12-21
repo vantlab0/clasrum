@@ -490,8 +490,10 @@ class SpeechWordHighlighter {
   String? _responseId;
   final List<String> _spoken = <String>[];
 
-  /// Feeds one transcript entry; returns elementId → matched token indexes
-  /// for [candidateElements] given everything spoken so far in this response.
+  /// Feeds one transcript entry (accumulates the response's spoken tokens).
+  ///
+  /// Returns the fully-spoken projection; live callers should prefer
+  /// [highlightsFor] with the real playback fraction.
   Map<String, Set<int>> update({
     required String? responseId,
     required String text,
@@ -510,16 +512,39 @@ class SpeechWordHighlighter {
     } else {
       _spoken.addAll(tokens);
     }
+    return highlightsFor(fraction: 1.0, candidateElements: candidateElements);
+  }
+
+  /// Projects the accumulated transcript onto [fraction] of the response's
+  /// audio that has actually played.
+  ///
+  /// Grok emits coarse transcript deltas without word timestamps, so exact
+  /// word timing is unavailable; this reveals words in step with real playback
+  /// instead of dumping the whole sentence at once. It never runs ahead of the
+  /// spoken prefix.
+  Map<String, Set<int>> highlightsFor({
+    required double fraction,
+    required Iterable<BoardElement> candidateElements,
+  }) {
     final result = <String, Set<int>>{};
     if (_spoken.isEmpty) return result;
+    final clamped = fraction.isFinite ? fraction.clamp(0.0, 1.0) : 1.0;
+    if (clamped <= 0) return result;
+    final count = clamped >= 1.0
+        ? _spoken.length
+        : (clamped * _spoken.length).floor().clamp(0, _spoken.length);
+    if (count <= 0) return result;
+    final visible = _spoken.take(count).toList(growable: false);
     for (final element in candidateElements) {
       final boardTokens = boardSpeechTokens(element);
       if (boardTokens.isEmpty) continue;
-      final matched = matchedBoardTokenIndexes(boardTokens, _spoken);
+      final matched = matchedBoardTokenIndexes(boardTokens, visible);
       if (matched.isNotEmpty) result[element.elementId] = matched;
     }
     return result;
   }
+
+  int get spokenTokenCount => _spoken.length;
 
   void reset() {
     _responseId = null;
