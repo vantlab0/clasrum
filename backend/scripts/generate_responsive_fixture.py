@@ -71,7 +71,7 @@ def build_viewport(width: int, height: int) -> dict:
 
         heading = manager.place_payload(
             {
-                "text": "Newton's Second Law",
+                "text": "Newton's Second Law of Motion in Three Dimensions",
                 "level": 2,
                 "style": "heading",
                 "color": "blue",

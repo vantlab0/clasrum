@@ -600,6 +600,8 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
         "illustration", "svg", "diagram", "graph", "visual", "drawing", "visual_lane",
     }:
         return _r(config.visual_column_width), _r(0.38)
+    explicit_width = _as_float(data.get("max_width"))
+    usable_width = explicit_width if explicit_width and explicit_width > 0 else config.column_width
     if kind in {"label", "caption"}:
         return estimate_text_size(
             text or "label", "label", font_scale=font_scale, **metrics
@@ -608,7 +610,8 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
         items = [str(item) for item in (data.get("items") or [])]
         longest = max(items, key=len, default="")
         width, _ = estimate_text_size(
-            longest or " ", "bullet", font_scale=font_scale, **metrics
+            longest or " ", "bullet", font_scale=font_scale,
+            max_width=usable_width, **metrics
         )
         spec = TEXT_STYLE_SPECS["bullet"]
         line = spec.fraction * max(0.5, font_scale) * spec.line_height
@@ -618,6 +621,7 @@ def _default_size(action: Mapping[str, Any], config: LayoutConfig = DEFAULT_CONF
         text or " ",
         style,
         font_scale=font_scale,
+        max_width=usable_width,
         heading_level=data.get("heading_level") if isinstance(data.get("heading_level"), int) else None,
         bold=bool(data.get("bold")),
         **metrics,
@@ -1081,7 +1085,13 @@ class BlackboardLayoutManager:
     ) -> Rect | None:
         """Open a region right of everything written so far."""
         config = self.config
-        x = _r(max(self.state.world_right, self.state.cursor_x) + config.region_gap)
+        anchor_x = max(self.state.world_right, self.state.cursor_x)
+        exclusion = config.exclusion_rect
+        if exclusion is not None:
+            # The avatar is an obstacle: a fresh region starts right of it
+            # instead of failing a tall block behind it.
+            anchor_x = max(anchor_x, exclusion.x2)
+        x = _r(anchor_x + config.region_gap)
         y = config.top
         probes = 0
         while y + size.h <= config.bottom + EPS and probes < 400:
