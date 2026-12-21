@@ -178,8 +178,10 @@ jobs:
           status=${PIPESTATUS[0]}
           if [ "$status" -ne 0 ]; then
             # Job logs need admin rights; a public check annotation does not.
-            detail=$(grep -E '^FAILURE|What went wrong|^\* What went wrong|^> |Execution failed|error:|Could not|Caused by|AAPT|INSTALL_FAILED' "$log" | head -14 | tr '\n' ';' | cut -c1-1800)
-            echo "::error title=Gradle failure::${detail:-flutter build apk exited $status}"
+            detail=$(grep -E '^FAILURE|What went wrong|^\* What went wrong|^> |Execution failed|error:|Could not|Caused by|AAPT|INSTALL_FAILED' "$log" | head -14 | tr '\n' ';' | sed -e 's/%/%25/g' -e 's/\r//g' | cut -c1-1500)
+            tail_detail=$(tail -8 "$log" | tr '\n' ';' | sed -e 's/%/%25/g' -e 's/\r//g' | cut -c1-700)
+            echo "::error title=Gradle failure::${detail:-no matching lines}"
+            echo "::error title=Build log tail::${tail_detail:-empty log}"
             exit "$status"
           fi
 
