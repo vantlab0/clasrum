@@ -17,7 +17,7 @@ from app.config import get_settings
 from app.contracts.mappers import plan_to_dto
 from app.core import errors
 from app.db.base import utcnow
-from app.db.models import Lesson, LessonNote
+from app.db.models import Lesson, LessonFlashcardSet, LessonNote, QuizAttempt
 from app.db.repositories import (
     create_note,
     fetch_transcript_entries,
@@ -138,3 +138,105 @@ __all__ = [
     "request_note_generation",
     "run_generation",
 ]
+
+
+# ---------------------------------------------------------------------------
+# Manual notes + study-material relationships (Phase 3)
+# ---------------------------------------------------------------------------
+
+
+async def create_manual_note(
+    db: AsyncSession,
+    *,
+    student_id: str,
+    title: str,
+    content_markdown: str | None = None,
+    subject: str | None = None,
+    lesson_id: str | None = None,
+) -> LessonNote:
+    """Create a note the student authored or one not tied to a transcript."""
+    clean_title = (title or "").strip()[:500]
+    if not clean_title:
+        raise errors.invalid_arguments("note title is required")
+    note = LessonNote(
+        lesson_id=lesson_id,
+        student_id=student_id,
+        title=clean_title,
+        subject=(subject or "").strip()[:120] or None,
+        status="ready",
+        content_markdown=content_markdown,
+        sections=[],
+        board_reference={},
+        generated_by="manual",
+    )
+    db.add(note)
+    await db.flush()
+    return note
+
+
+async def update_note(
+    db: AsyncSession,
+    note: LessonNote,
+    *,
+    title: str | None = None,
+    content_markdown: str | None = None,
+    subject: str | None = None,
+) -> LessonNote:
+    if title is not None:
+        clean = title.strip()[:500]
+        if not clean:
+            raise errors.invalid_arguments("note title cannot be empty")
+        note.title = clean
+    if content_markdown is not None:
+        note.content_markdown = content_markdown
+    if subject is not None:
+        note.subject = subject.strip()[:120] or None
+    note.updated_at = utcnow()
+    await db.flush()
+    return note
+
+
+async def delete_note(db: AsyncSession, note: LessonNote) -> None:
+    """Delete one note. Linked decks/attempts keep existing (FKs set null)."""
+    await db.delete(note)
+    await db.flush()
+
+
+async def flashcard_sets_for_note(
+    db: AsyncSession, note: LessonNote
+) -> list[LessonFlashcardSet]:
+    from sqlalchemy import or_, select
+
+    from app.db.models import LessonFlashcardSet
+
+    conditions = [LessonFlashcardSet.note_id == note.id]
+    if note.lesson_id:
+        conditions.append(LessonFlashcardSet.lesson_id == note.lesson_id)
+    return list(
+        (
+            await db.execute(
+                select(LessonFlashcardSet)
+                .where(or_(*conditions))
+                .order_by(LessonFlashcardSet.created_at.desc())
+            )
+        ).scalars().all()
+    )
+
+
+async def quiz_attempts_for_note(db: AsyncSession, note: LessonNote) -> list[QuizAttempt]:
+    from sqlalchemy import or_, select
+
+    from app.db.models import QuizAttempt
+
+    conditions = [QuizAttempt.note_id == note.id]
+    if note.lesson_id:
+        conditions.append(QuizAttempt.lesson_id == note.lesson_id)
+    return list(
+        (
+            await db.execute(
+                select(QuizAttempt)
+                .where(or_(*conditions))
+                .order_by(QuizAttempt.created_at.desc())
+            )
+        ).scalars().all()
+    )

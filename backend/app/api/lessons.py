@@ -273,6 +273,25 @@ async def get_flashcard_set(
     return set_to_detail(flashcard_set, cards)
 
 
+@router.delete(
+    "/{lesson_id}/flashcards/{flashcard_set_id}",
+    status_code=204,
+)
+async def delete_flashcard_set(
+    lesson_id: str,
+    flashcard_set_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+) -> None:
+    """Delete one generated deck (cards cascade). Notes and lessons stay."""
+    lesson = await require_lesson_owner(lesson_id, student, db)
+    flashcard_set = await repositories.get_flashcard_set(db, flashcard_set_id)
+    if flashcard_set is None or flashcard_set.lesson_id != lesson.id:
+        raise errors.not_found("Flashcard set not found")
+    await db.delete(flashcard_set)
+    await db.flush()
+
+
 @router.post(
     "/{lesson_id}/flashcards/generate",
     response_model=dtos.FlashcardSetSummary,
@@ -297,6 +316,10 @@ async def generate_flashcards(
     # Optional sheet-local context becomes teaching context for generation.
     if payload.description is not None:
         lesson.learning_description = payload.description
+    if payload.note_id:
+        note = await repositories.get_note(db, payload.note_id)
+        if note is None or note.student_id != student.id:
+            raise errors.forbidden("Note belongs to another student")
     flashcard_set = await request_flashcard_generation(db, lesson, payload)
     # Commit before yielding to the background task so it can see the row from
     # its own session (FastAPI runs background tasks before dependency teardown).

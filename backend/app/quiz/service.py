@@ -17,13 +17,14 @@ import logging
 import random
 from typing import Any, Dict, List, Optional
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.contracts import dtos
 from app.core import errors
 from app.db.base import utcnow
-from app.db.models import Lesson
+from app.db.models import Lesson, QuizAttempt
 from app.db.repositories import get_lesson
 from app.flashcards.context import FlashcardContext
 from app.quiz import generator as quiz_generator
@@ -182,10 +183,31 @@ async def generate_quiz(
     # If still too few, truncate
     questions = questions[:payload.question_count]
 
+    attempt_id: str | None = None
+    if payload.save_attempt:
+        # Persist exactly the questions the student is about to answer so the
+        # submitted result can be graded against them (and reopened later).
+        attempt = QuizAttempt(
+            student_id=lesson.student_id,
+            lesson_id=lesson.id,
+            note_id=payload.note_id,
+            topic=refined_topic[:500],
+            subject=payload.subject,
+            class_level=payload.class_level,
+            status="ready",
+            questions=[q.model_dump() for q in questions],
+            answers=[],
+            total_questions=len(questions),
+        )
+        db.add(attempt)
+        await db.flush()
+        attempt_id = attempt.id
+
     return dtos.QuizGenerationResponse(
         success=True,
         questions=questions,
         message=f"Generated {len(questions)} quiz question(s) on {refined_topic}.",
+        attempt_id=attempt_id,
     )
 
 
@@ -245,12 +267,69 @@ async def get_quiz_results(
     In a full implementation, this would persisted answers and score.
     For now, we compute from the provided selections.
     """
+    if payload.attempt_id:
+        attempt = (
+            await db.execute(
+                select(QuizAttempt).where(
+                    QuizAttempt.id == payload.attempt_id,
+                    QuizAttempt.student_id == lesson.student_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if attempt is None:
+            raise errors.not_found("Quiz attempt not found")
+        stored = list(attempt.questions or [])
+        by_index = {index: item for index, item in enumerate(stored)}
+        correct = 0
+        incorrect = 0
+        per_question: list[dict[str, Any]] = []
+        for question_index, selected in zip(
+            payload.question_indices, payload.selected_options
+        ):
+            item = by_index.get(question_index)
+            if item is None:
+                continue
+            correct_index = int(item.get("correct_index", -1))
+            is_correct = selected == correct_index
+            if is_correct:
+                correct += 1
+            else:
+                incorrect += 1
+            per_question.append(
+                {
+                    "question_index": question_index,
+                    "question": item.get("question"),
+                    "options": item.get("options") or [],
+                    "selected_option": selected,
+                    "correct_index": correct_index,
+                    "is_correct": is_correct,
+                    "explanation": item.get("explanation"),
+                }
+            )
+        total = correct + incorrect
+        percentage = round(correct / total * 100) if total > 0 else 0
+        attempt.answers = per_question
+        attempt.correct_answers = correct
+        attempt.percentage = percentage
+        attempt.time_taken_seconds = payload.time_taken_seconds
+        attempt.status = "submitted"
+        attempt.submitted_at = utcnow()
+        await db.flush()
+        return dtos.QuizResultsResponse(
+            success=True,
+            total_questions=total,
+            correct_answers=correct,
+            incorrect_answers=incorrect,
+            percentage=percentage,
+            time_taken_seconds=payload.time_taken_seconds,
+            per_question=per_question,
+        )
+
     correct = 0
     incorrect = 0
     per_question: list[dict[str, Any]] = []
 
-    # In a real app, we'd have the questions stored. For now, use a simple
-    # heuristic based on the question indices and selected options.
+    # Legacy path (no persisted attempt): kept for API compatibility.
     for i in range(min(len(payload.question_indices), len(payload.selected_options))):
         q_idx = payload.question_indices[i]
         selected = payload.selected_options[i]

@@ -63,6 +63,8 @@ async def request_flashcard_generation(
         class_level=payload.class_level,
         status="pending",
     )
+    if payload.note_id:
+        flashcard_set.note_id = payload.note_id
     lesson.updated_at = utcnow()
     await db.flush()
     return flashcard_set

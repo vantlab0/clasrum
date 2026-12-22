@@ -27,6 +27,7 @@ class TestYourselfScreen extends StatefulWidget {
     this.initialLessonId,
     this.initialSubject,
     this.initialClassLevel,
+    this.initialNoteId,
     this.autoGenerate = false,
   });
 
@@ -38,6 +39,7 @@ class TestYourselfScreen extends StatefulWidget {
   final String? initialLessonId;
   final String? initialSubject;
   final String? initialClassLevel;
+  final String? initialNoteId;
 
   /// Starts the existing quiz generation once after the first frame.
   final bool autoGenerate;
@@ -73,6 +75,7 @@ class QuizQuestion {
 class _TestYourselfScreenState extends State<TestYourselfScreen> {
   static const List<int> _questionOptions = <int>[5, 10, 15, 20];
 
+  String? _attemptId;
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
   Timer? _timer;
@@ -222,6 +225,10 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
           'subject': _subject,
           'class_level': _classLevel ?? widget.storage.defaultLearningLevel,
           if (description.isNotEmpty) 'description': description,
+          if (widget.initialNoteId != null) ...<String, dynamic>{
+            'save_attempt': true,
+            'note_id': widget.initialNoteId,
+          },
         }),
       );
 
@@ -239,6 +246,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
 
         setState(() {
           _questions = questions;
+          _attemptId = body['attempt_id'] as String?;
           _isGenerating = false;
           _timerRunning = questions.isNotEmpty;
         });
@@ -286,6 +294,35 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
       _timerRunning = false;
       _showingResults = true;
     });
+    if (_attemptId != null) unawaited(_persistAttemptResults());
+  }
+
+  /// Persists the submitted answers so Notes can reopen and review this test.
+  Future<void> _persistAttemptResults() async {
+    final attemptId = _attemptId;
+    final lessonId = _lessonId;
+    if (attemptId == null || lessonId == null) return;
+    try {
+      await http.post(
+        widget.config.apiUri('/lessons/$lessonId/quiz/results'),
+        headers: _authHeaders,
+        body: jsonEncode(<String, dynamic>{
+          'question_indices': <int>[
+            for (var i = 0; i < _questions.length; i++) i,
+          ],
+          'selected_options': <int>[
+            for (var i = 0; i < _questions.length; i++) _selectedAnswers[i] ?? -1,
+          ],
+          'time_taken_seconds': _startedAt == null
+              ? 0
+              : DateTime.now().difference(_startedAt!).inSeconds,
+          'attempt_id': attemptId,
+        }),
+      );
+    } catch (_) {
+      // The local result screen remains authoritative; persistence retries
+      // naturally if the student opens the attempt again.
+    }
   }
 
   int get _correctCount {

@@ -16,7 +16,9 @@ import '../../core/widgets/premium_bottom_sheet.dart';
 import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/realtime_client.dart';
+import '../../features/flashcards/flashcard_study_screen.dart';
 import '../../features/flashcards/flashcards_screen.dart';
+import '../../features/test_yourself/quiz_attempt_review_screen.dart';
 import '../../features/test_yourself/test_yourself_screen.dart';
 
 /// Notes screen: recent sessions + saved structured notes.
@@ -333,18 +335,71 @@ class _NotesScreenState extends State<NotesScreen> {
     );
     controller.dispose();
     if (result == null) return;
-    await widget.storage.renameNote(id, result);
+    final title = result.trim();
+    if (title.isEmpty) return;
+    await _patchNote(id, <String, dynamic>{'title': title});
+    await widget.storage.renameNote(id, title);
     if (mounted) setState(() {});
+  }
+
+  Future<void> _patchNote(String id, Map<String, dynamic> body) async {
+    try {
+      final response = await http.patch(
+        widget.config.apiUri('/notes/$id'),
+        headers: _authHeaders,
+        body: convert.jsonEncode(body),
+      );
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final updated = convert.jsonDecode(response.body) as Map<String, dynamic>;
+        setState(() {
+          _notes = _notes
+              .map((n) => n['id'] == id ? <String, dynamic>{...n, ...updated} : n)
+              .toList(growable: false);
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not update the note (HTTP ${response.statusCode}).')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyErrorMessage(error))),
+        );
+      }
+    }
   }
 
   Future<void> _deleteNote(Map<String, dynamic> note) async {
     final id = note['id'] as String? ?? '';
     if (id.isEmpty) return;
     final confirmed = await _confirmDelete(
-        'Delete note?', 'This will remove the note from this device.');
+        'Delete note?', 'This permanently deletes the note. Saved flashcards and tests stay available.');
     if (!confirmed) return;
-    await widget.storage.hideNote(id);
-    if (mounted) setState(() {});
+    try {
+      final response = await http.delete(
+        widget.config.apiUri('/notes/$id'),
+        headers: _authHeaders,
+      );
+      if (!mounted) return;
+      if (response.statusCode == 204 || response.statusCode == 200) {
+        await widget.storage.hideNote(id);
+        setState(() {
+          _notes = _notes.where((n) => n['id'] != id).toList(growable: false);
+        });
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not delete the note (HTTP ${response.statusCode}).')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyErrorMessage(error))),
+        );
+      }
+    }
   }
 
   Future<bool> _confirmDelete(String title, String message) async {
@@ -472,6 +527,99 @@ class _NotesScreenState extends State<NotesScreen> {
     }
   }
 
+  Future<void> _createNote() async {
+    final titleController = TextEditingController();
+    final contentController = TextEditingController();
+    final result = await showDialog<Map<String, String>>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.55),
+      builder: (context) => GlassModal(
+        light: true,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            const Text('New note',
+                style: TextStyle(
+                    color: AppColors.primary,
+                    fontSize: 18,
+                    fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+            TextField(
+              controller: titleController,
+              autofocus: true,
+              style: const TextStyle(color: AppColors.primary),
+              decoration: const InputDecoration(hintText: 'Note title'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: contentController,
+              minLines: 4,
+              maxLines: 8,
+              style: const TextStyle(color: AppColors.primary),
+              decoration: const InputDecoration(hintText: 'Start writing…'),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: SecondaryActionButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    label: 'Cancel',
+                    compact: true,
+                    light: true,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: PrimaryActionButton(
+                    onPressed: () => Navigator.of(context).pop(<String, String>{
+                      'title': titleController.text,
+                      'content': contentController.text,
+                    }),
+                    label: 'Create',
+                    compact: true,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+    titleController.dispose();
+    contentController.dispose();
+    if (result == null) return;
+    final title = (result['title'] ?? '').trim();
+    if (title.isEmpty) return;
+    try {
+      final response = await http.post(
+        widget.config.apiUri('/notes'),
+        headers: _authHeaders,
+        body: convert.jsonEncode(<String, dynamic>{
+          'title': title,
+          'content_markdown': result['content'] ?? '',
+        }),
+      );
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final created = convert.jsonDecode(response.body) as Map<String, dynamic>;
+        await _load();
+        if (mounted) _openNote(created['id'].toString(), title: title);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not create the note (HTTP ${response.statusCode}).')),
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(friendlyErrorMessage(error))),
+        );
+      }
+    }
+  }
+
   Future<void> _showNoteMenu(Map<String, dynamic> note) async {
     await showDialog<bool>(
           context: context,
@@ -501,6 +649,16 @@ class _NotesScreenState extends State<NotesScreen> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
+                      _MenuItem(
+                        label: 'Open note',
+                        icon: PwonyIconKind.notes,
+                        onTap: () {
+                          Navigator.of(context).pop(true);
+                          _openNote(note['id']?.toString() ?? '',
+                              title: _noteTitle(note));
+                        },
+                      ),
+                      const Divider(color: AppColors.silver, height: 8),
                       _MenuItem(
                         label: 'Generate Quiz',
                         icon: PwonyIconKind.notes,
@@ -556,6 +714,7 @@ class _NotesScreenState extends State<NotesScreen> {
         initialDescription: seededDescription,
         initialLessonId: note['lesson_id'] as String?,
         initialSubject: note['subject'] as String?,
+        initialNoteId: noteId,
       ),
     );
     // Show indication that quiz generation was triggered from note
@@ -677,6 +836,7 @@ class _NotesScreenState extends State<NotesScreen> {
           storage: widget.storage,
           noteId: noteId,
           title: title,
+          onOpenSession: widget.onContinueLesson,
         ),
       ),
     );
@@ -714,6 +874,12 @@ class _NotesScreenState extends State<NotesScreen> {
                   ),
                 ),
               ),
+              IconButton.filledTonal(
+                tooltip: 'New note',
+                onPressed: _createNote,
+                icon: const Icon(Icons.add, size: 20),
+              ),
+              const SizedBox(width: 6),
               ProfileMenuButton(
                 config: widget.config,
                 storage: widget.storage,
@@ -1025,12 +1191,14 @@ class NoteDetailScreen extends StatefulWidget {
     required this.storage,
     required this.noteId,
     this.title,
+    this.onOpenSession,
   });
 
   final AppConfig config;
   final AppStorage storage;
   final String noteId;
   final String? title;
+  final void Function(String lessonId)? onOpenSession;
 
   @override
   State<NoteDetailScreen> createState() => _NoteDetailScreenState();
@@ -1038,13 +1206,35 @@ class NoteDetailScreen extends StatefulWidget {
 
 class _NoteDetailScreenState extends State<NoteDetailScreen> {
   Map<String, dynamic>? _note;
+  List<Map<String, dynamic>> _decks = const <Map<String, dynamic>>[];
+  List<Map<String, dynamic>> _attempts = const <Map<String, dynamic>>[];
   bool _loading = true;
   String? _error;
+  bool _editing = false;
+  bool _saving = false;
+  String? _saveError;
+  late final TextEditingController _titleController = TextEditingController();
+  late final TextEditingController _contentController = TextEditingController();
+
+  Map<String, String> get _authHeaders {
+    final token = widget.storage.token;
+    return <String, String>{
+      'Content-Type': 'application/json',
+      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+    };
+  }
 
   @override
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _contentController.dispose();
+    super.dispose();
   }
 
   Future<void> _handleAuthFailure() async {
@@ -1070,23 +1260,29 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
         }
         return;
       }
-      final response = await http.get(
-        widget.config.apiUri('/notes/${widget.noteId}'),
-        headers: <String, String>{'Authorization': 'Bearer $token'},
-      );
+      final responses = await Future.wait(<Future<http.Response>>[
+        http.get(widget.config.apiUri('/notes/${widget.noteId}'), headers: _authHeaders),
+        http.get(widget.config.apiUri('/notes/${widget.noteId}/flashcards'), headers: _authHeaders),
+        http.get(widget.config.apiUri('/notes/${widget.noteId}/quiz-attempts'), headers: _authHeaders),
+      ]);
       if (!mounted) return;
-      if (response.statusCode == 200) {
+      final noteResponse = responses[0];
+      if (noteResponse.statusCode == 200) {
+        final note = convert.jsonDecode(noteResponse.body) as Map<String, dynamic>;
+        _titleController.text = note['title']?.toString() ?? '';
+        _contentController.text = note['content_markdown']?.toString() ?? '';
         setState(() {
-          _note = convert.jsonDecode(response.body) as Map<String, dynamic>;
+          _note = note;
+          _decks = _parseItems(responses[1]);
+          _attempts = _parseItems(responses[2]);
           _loading = false;
         });
-      } else if (response.statusCode == 401 || response.statusCode == 403) {
+      } else if (noteResponse.statusCode == 401 || noteResponse.statusCode == 403) {
         await _handleAuthFailure();
         if (mounted) {
           setState(() {
             _loading = false;
-            _error =
-                'Unable to load note from the server. Please try again later.';
+            _error = 'Unable to load note from the server. Please try again later.';
           });
         }
       } else {
@@ -1105,6 +1301,92 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
     }
   }
 
+  List<Map<String, dynamic>> _parseItems(http.Response response) {
+    if (response.statusCode != 200) return const <Map<String, dynamic>>[];
+    try {
+      final body = convert.jsonDecode(response.body) as Map<String, dynamic>;
+      return (body['items'] as List? ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+    } catch (_) {
+      return const <Map<String, dynamic>>[];
+    }
+  }
+
+  Future<void> _save() async {
+    final title = _titleController.text.trim();
+    if (title.isEmpty) {
+      setState(() => _saveError = 'The note title cannot be empty.');
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _saveError = null;
+    });
+    try {
+      final response = await http.patch(
+        widget.config.apiUri('/notes/${widget.noteId}'),
+        headers: _authHeaders,
+        body: convert.jsonEncode(<String, dynamic>{
+          'title': title,
+          'content_markdown': _contentController.text,
+        }),
+      );
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        setState(() {
+          _note = convert.jsonDecode(response.body) as Map<String, dynamic>;
+          _editing = false;
+          _saving = false;
+        });
+      } else {
+        setState(() {
+          _saveError = 'Could not save the note (HTTP ${response.statusCode}).';
+          _saving = false;
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _saveError = friendlyErrorMessage(error);
+          _saving = false;
+        });
+      }
+    }
+  }
+
+  void _openDeck(Map<String, dynamic> deck) {
+    final id = deck['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FlashcardStudyScreen(
+          config: widget.config,
+          storage: widget.storage,
+          flashcardSetId: id,
+          topic: deck['topic']?.toString() ?? '',
+          subject: deck['subject']?.toString(),
+        ),
+      ),
+    );
+  }
+
+  void _openAttempt(Map<String, dynamic> attempt) {
+    final id = attempt['id']?.toString() ?? '';
+    if (id.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => QuizAttemptReviewScreen(
+          config: widget.config,
+          storage: widget.storage,
+          noteId: widget.noteId,
+          attemptId: id,
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final title = _note?['title'] as String? ?? widget.title ?? 'Lesson Notes';
@@ -1112,6 +1394,35 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
       backgroundColor: AppColors.background,
       appBar: AppBar(
         title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        actions: _editing
+            ? <Widget>[
+                TextButton(
+                  onPressed: _saving
+                      ? null
+                      : () => setState(() {
+                            _editing = false;
+                            _saveError = null;
+                          }),
+                  child: const Text('Cancel'),
+                ),
+                TextButton(
+                  onPressed: _saving ? null : _save,
+                  child: _saving
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('Save'),
+                ),
+              ]
+            : <Widget>[
+                IconButton(
+                  tooltip: 'Edit note',
+                  onPressed: () => setState(() => _editing = true),
+                  icon: const Icon(Icons.edit_outlined),
+                ),
+              ],
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
@@ -1119,8 +1430,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
               ? Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: Text(_error!,
-                        style: const TextStyle(color: AppColors.muted)),
+                    child: Text(_error!, style: const TextStyle(color: AppColors.muted)),
                   ),
                 )
               : _buildContent(context),
@@ -1130,7 +1440,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   Widget _buildContent(BuildContext context) {
     final note = _note!;
     final status = note['status'] as String? ?? '';
-    if (status != 'ready' && status.isNotEmpty) {
+    if (!_editing && status != 'ready' && status.isNotEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -1141,36 +1451,198 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
         ),
       );
     }
-    final sections =
-        (note['sections'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
+    final sections = (note['sections'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
     final markdown = note['content_markdown'] as String? ?? '';
-
+    final lessonId = note['lesson_id']?.toString();
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       child: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 720),
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-            decoration: BoxDecoration(
-              color: AppColors.surface.withValues(alpha: 0.55),
-              borderRadius: BorderRadius.circular(20),
-              border:
-                  Border.all(color: AppColors.border.withValues(alpha: 0.4)),
-            ),
-            child: sections.isNotEmpty
-                ? _SectionsView(sections: sections)
-                : SelectableText(
-                    markdown.isEmpty ? 'No note content available.' : markdown,
-                    style: const TextStyle(
-                      color: AppColors.white,
-                      fontSize: 16,
-                      height: 1.7,
-                    ),
+          constraints: const BoxConstraints(maxWidth: 760),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: <Widget>[
+              _metaRow(note),
+              const SizedBox(height: 10),
+              if (_editing) _editor() else _reader(sections, markdown),
+              if (_saveError != null) ...<Widget>[
+                const SizedBox(height: 8),
+                Text(_saveError!, style: const TextStyle(color: Color(0xFFFF8A8A), fontSize: 12)),
+              ],
+              if (_decks.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 22),
+                _sectionLabel('Flashcards'),
+                for (final deck in _decks) _deckTile(deck),
+              ],
+              if (_attempts.isNotEmpty) ...<Widget>[
+                const SizedBox(height: 18),
+                _sectionLabel('Tests'),
+                for (final attempt in _attempts) _attemptTile(attempt),
+              ],
+              if (lessonId != null && widget.onOpenSession != null) ...<Widget>[
+                const SizedBox(height: 18),
+                OutlinedButton.icon(
+                  onPressed: () => widget.onOpenSession!(lessonId),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.white,
+                    side: BorderSide(color: AppColors.border.withValues(alpha: 0.7)),
+                    padding: const EdgeInsets.symmetric(vertical: 13),
                   ),
+                  icon: const Icon(Icons.play_circle_outline, size: 18),
+                  label: const Text('Open the session this note came from'),
+                ),
+              ],
+            ],
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _metaRow(Map<String, dynamic> note) {
+    final parts = <String>[
+      if ((note['subject']?.toString() ?? '').isNotEmpty) note['subject'].toString(),
+      if ((note['updated_at']?.toString() ?? '').isNotEmpty)
+        'Updated ${note['updated_at'].toString().substring(0, 10)}',
+      if ((note['status']?.toString() ?? '').isNotEmpty) note['status'].toString(),
+    ];
+    return Text(
+      parts.join(' · '),
+      style: const TextStyle(color: AppColors.muted, fontSize: 11.5),
+    );
+  }
+
+  Widget _reader(List<dynamic> sections, String markdown) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.4)),
+      ),
+      child: sections.isNotEmpty
+          ? _SectionsView(sections: sections)
+          : SelectableText(
+              markdown.isEmpty ? 'No note content available.' : markdown,
+              style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.7),
+            ),
+    );
+  }
+
+  Widget _editor() {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.55),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.4)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          TextField(
+            controller: _titleController,
+            enabled: !_saving,
+            style: const TextStyle(color: AppColors.white, fontSize: 18, fontWeight: FontWeight.w600),
+            decoration: const InputDecoration(labelText: 'Title'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _contentController,
+            enabled: !_saving,
+            minLines: 12,
+            maxLines: null,
+            keyboardType: TextInputType.multiline,
+            style: const TextStyle(color: AppColors.white, fontSize: 15, height: 1.6),
+            decoration: const InputDecoration(
+              labelText: 'Note content',
+              alignLabelWithHint: true,
+              hintText: 'Headings, paragraphs, lists and LaTeX are kept as written.',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _sectionLabel(String label) => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: Text(
+          label.toUpperCase(),
+          style: const TextStyle(
+            color: AppColors.muted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.w700,
+            letterSpacing: 1.1,
+          ),
+        ),
+      );
+
+  Widget _deckTile(Map<String, dynamic> deck) {
+    final count = (deck['flashcard_count'] as num?)?.toInt() ?? 0;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.style_outlined, size: 18, color: AppColors.muted),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(deck['topic']?.toString() ?? 'Flashcards',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppColors.white, fontSize: 13.5)),
+                Text('$count cards · ${deck['status'] ?? 'ready'}',
+                    style: const TextStyle(color: AppColors.muted, fontSize: 11)),
+              ],
+            ),
+          ),
+          TextButton(onPressed: () => _openDeck(deck), child: const Text('Open')),
+        ],
+      ),
+    );
+  }
+
+  Widget _attemptTile(Map<String, dynamic> attempt) {
+    final submitted = attempt['status']?.toString() == 'submitted';
+    final score = (attempt['percentage'] as num?)?.toInt() ?? 0;
+    final total = (attempt['total_questions'] as num?)?.toInt() ?? 0;
+    return Container(
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.fromLTRB(14, 8, 6, 8),
+      decoration: BoxDecoration(
+        color: AppColors.surface.withValues(alpha: 0.45),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.border.withValues(alpha: 0.35)),
+      ),
+      child: Row(
+        children: <Widget>[
+          const Icon(Icons.fact_check_outlined, size: 18, color: AppColors.muted),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(attempt['topic']?.toString() ?? 'Test',
+                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: AppColors.white, fontSize: 13.5)),
+                Text(
+                  submitted ? '$score% · $total questions' : 'Not submitted · $total questions',
+                  style: const TextStyle(color: AppColors.muted, fontSize: 11),
+                ),
+              ],
+            ),
+          ),
+          TextButton(onPressed: () => _openAttempt(attempt), child: const Text('Open')),
+        ],
       ),
     );
   }

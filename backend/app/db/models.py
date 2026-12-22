@@ -292,8 +292,9 @@ class LessonNote(IdMixin, TimestampMixin, Base):
     __tablename__ = "lesson_notes"
     __table_args__ = (Index("ix_note_lesson", "lesson_id"),)
 
-    lesson_id: Mapped[str] = mapped_column(
-        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    #: Nullable: notes can be authored standalone or generated from a session.
+    lesson_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=True
     )
     student_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
@@ -308,7 +309,7 @@ class LessonNote(IdMixin, TimestampMixin, Base):
     generated_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    lesson: Mapped[Lesson] = relationship(back_populates="notes")
+    lesson: Mapped[Lesson | None] = relationship(back_populates="notes")
 
 
 class LessonFlashcardSet(IdMixin, TimestampMixin, Base):
@@ -317,6 +318,10 @@ class LessonFlashcardSet(IdMixin, TimestampMixin, Base):
 
     lesson_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
+    )
+    #: Optional note this set was generated from (Notes integration).
+    note_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lesson_notes.id", ondelete="SET NULL"), nullable=True
     )
     topic: Mapped[str] = mapped_column(String(500), nullable=False)
     subject: Mapped[str | None] = mapped_column(String(120), nullable=True)
@@ -345,6 +350,45 @@ class LessonFlashcard(IdMixin, TimestampMixin, Base):
 
     flashcard_set: Mapped["LessonFlashcardSet"] = relationship(
         back_populates="flashcards"
+    )
+
+
+class QuizAttempt(IdMixin, TimestampMixin, Base):
+    """A generated quiz, its answers and the student's submitted result.
+
+    Persisted so Notes can reopen previous tests and review explanations; the
+    lesson and note are both optional references (deleting one keeps history).
+    """
+
+    __tablename__ = "quiz_attempts"
+    __table_args__ = (
+        Index("ix_quiz_attempt_student_created", "student_id", "created_at"),
+        Index("ix_quiz_attempt_lesson", "lesson_id"),
+        Index("ix_quiz_attempt_note", "note_id"),
+    )
+
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    lesson_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="SET NULL"), nullable=True
+    )
+    note_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lesson_notes.id", ondelete="SET NULL"), nullable=True
+    )
+    topic: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    class_level: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # ready | submitted
+    status: Mapped[str] = mapped_column(String(16), default="ready", nullable=False)
+    questions: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    answers: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
+    total_questions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    correct_answers: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    percentage: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    time_taken_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    submitted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
     )
 
 

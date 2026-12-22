@@ -464,6 +464,7 @@ class CreateFlashcardSetRequest(WireModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     topic: str = Field(min_length=2, max_length=500)
+    note_id: str | None = Field(default=None, max_length=36)
     subject: str | None = Field(default=None, max_length=120)
     class_level: str | None = Field(default=None, max_length=32)
     description: str | None = Field(default=None, max_length=2000)
@@ -520,6 +521,10 @@ class QuizGenerationRequest(WireModel):
     subject: str | None = Field(default=None, max_length=120)
     class_level: str | None = Field(default=None, max_length=32)
     description: str | None = Field(default=None, max_length=2000)
+    #: Persist the generated quiz so Notes can reopen it and grading can be
+    #: exact instead of the legacy index heuristic.
+    save_attempt: bool = False
+    note_id: str | None = Field(default=None, max_length=36)
 
     @field_validator("description")
     @classmethod
@@ -533,6 +538,7 @@ class QuizGenerationResponse(WireModel):
     success: bool
     questions: list[QuizQuestionDTO]
     message: str | None = None
+    attempt_id: str | None = None
 
 
 class QuizResultsRequest(WireModel):
@@ -541,6 +547,34 @@ class QuizResultsRequest(WireModel):
     question_indices: list[int]
     selected_options: list[int]
     time_taken_seconds: int
+    #: When set, grade against the persisted questions and save the result.
+    attempt_id: str | None = Field(default=None, max_length=36)
+
+
+class QuizAttemptSummary(WireModel):
+    id: str
+    topic: str
+    subject: str | None = None
+    status: str = "ready"
+    total_questions: int = 0
+    correct_answers: int = 0
+    percentage: int = 0
+    created_at: UTCDateTime
+    submitted_at: OptUTCDateTime = None
+
+
+class QuizAttemptDetail(QuizAttemptSummary):
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    answers: list[dict[str, Any]] = Field(default_factory=list)
+    time_taken_seconds: int = 0
+    class_level: str | None = None
+    lesson_id: str | None = None
+    note_id: str | None = None
+
+
+class QuizAttemptListResponse(WireModel):
+    items: list[QuizAttemptSummary] = Field(default_factory=list)
+    total: int = 0
 
 
 class QuizResultsResponse(WireModel):
@@ -714,7 +748,7 @@ class NoteSection(WireModel):
 
 class NoteSummary(WireModel):
     id: str
-    lesson_id: str
+    lesson_id: str | None = None
     title: str
     subject: str | None = None
     status: Literal["pending", "ready", "failed"]
@@ -729,6 +763,23 @@ class NoteDetail(NoteSummary):
     source_transcript_id: str | None = None
     generated_by: str | None = None
     error: str | None = None
+
+
+class CreateNoteRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    content_markdown: str | None = Field(default=None, max_length=100000)
+    subject: str | None = Field(default=None, max_length=120)
+    lesson_id: str | None = Field(default=None, max_length=36)
+
+
+class UpdateNoteRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: str | None = Field(default=None, min_length=1, max_length=500)
+    content_markdown: str | None = Field(default=None, max_length=100000)
+    subject: str | None = Field(default=None, max_length=120)
 
 
 class LessonNotesResponse(WireModel):
