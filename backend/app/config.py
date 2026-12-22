@@ -141,7 +141,6 @@ class Settings(BaseSettings):
     # --- YouTube Data API (video discovery) -------------------------------
     # Optional. Without a key the endpoint returns an honest empty result
     # instead of raising AttributeError.
-    youtube_api_key: str = ""
 
     # --- image retrieval (optional; Wikimedia Commons needs no key) -------
     unsplash_access_key: str = ""

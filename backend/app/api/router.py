@@ -5,8 +5,6 @@ from app.api import (
     ai,
     auth,
     billing,
-    conversations,
-    courses,
     images,
     lessons,
     me,
@@ -24,8 +22,6 @@ api_router.include_router(notes.router)
 api_router.include_router(billing.router)
 api_router.include_router(billing.webhook_router)
 api_router.include_router(ai.router)
-api_router.include_router(conversations.router)
-api_router.include_router(courses.router)
 api_router.include_router(uploads.router)
 api_router.include_router(subscription.router)
 api_router.include_router(webhooks.router)

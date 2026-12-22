@@ -367,10 +367,8 @@ Lessons:
 | GET | `/notes/{note_id}` | — | `NoteDetail` |
 | GET | `/healthz` | — | `{status, version, db, qwen_configured, grok_configured}` |
 
-Conversations (MiniGPT): CRUD, messages, stream, voice session create/end and
-conversation notes remain under `/conversations`. Courses, uploads, images,
-subscription and webhooks are unchanged; see the OpenAPI document at `/docs`
-for the full surface.
+Uploads, images, subscription and webhooks are unchanged; see the OpenAPI
+document at `/docs` for the full surface.
 
 DTOs:
 
@@ -498,16 +496,6 @@ level confirms speech. The red push-to-talk button is not part of the live
 board: the microphone is hands-free after the one-time browser audio gesture.
 
 Flutter never sees Grok event names: the backend normalises them to §7.1.
-
-### 7.4 MiniGPT conversation voice
-
-`GET /api/v1/ws/conversations/{conversation_id}/voice?token=<jwt>` uses the same
-Grok adapter with server VAD and the `note_capture` tool. Server frames:
-`connected`, `session.ready`, `audio.delta`, `audio.done`, `audio.truncated`,
-`transcript.entry`, `teacher.state`, `user.speech_started`,
-`session.interrupted`, `session.ended`, `error`, `pong`. Client frames:
-binary PCM16, `session.interrupt`, `session.end`, `session.pause`,
-`session.resume`, `ping`.
 
 ---
 

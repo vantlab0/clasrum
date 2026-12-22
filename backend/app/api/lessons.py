@@ -17,7 +17,6 @@ from app.lessons import service as lessons_service
 from app.notes.service import request_note_generation, run_generation
 from app.flashcards.mappers import set_to_detail, set_to_summary
 from app.flashcards.service import request_flashcard_generation, run_flashcard_generation
-from app.videos.service import search_videos, get_watch_history, record_watch
 from app.quiz.service import generate_quiz, get_quiz_results
 
 router = APIRouter(prefix="/lessons", tags=["lessons"])
@@ -317,56 +316,3 @@ async def get_quiz_results_endpoint(
 
 
 # ---------------------------------------------------------------------------
-# videos
-# ---------------------------------------------------------------------------
-
-
-@router.post(
-    "/{lesson_id}/videos/search",
-    response_model=dtos.VideoSearchResponse,
-)
-async def search_videos_endpoint(
-    lesson_id: str,
-    payload: dtos.VideoSearchRequest,
-    student: CurrentStudent,
-    db: DbSession,
-) -> dtos.VideoSearchResponse:
-    """Search for educational videos on a given topic.
-
-    The AI may refine the query for better results, but preserves the original
-    topic intent. Returns ranked videos with metadata.
-    """
-    lesson = await require_lesson_owner(lesson_id, student, db)
-    result = await search_videos(db, lesson, payload)
-    return result
-
-
-@router.get(
-    "/{lesson_id}/videos/history",
-    response_model=dtos.VideoWatchHistoryResponse,
-)
-async def get_watch_history_endpoint(
-    lesson_id: str,
-    student: CurrentStudent,
-    db: DbSession,
-) -> dtos.VideoWatchHistoryResponse:
-    """Retrieve the student's watch history for videos."""
-    lesson = await require_lesson_owner(lesson_id, student, db)
-    result = await get_watch_history(db, lesson)
-    return result
-
-
-@router.post(
-    "/{lesson_id}/videos/watched",
-    response_model=dtos.VideoWatchHistoryEntry,
-)
-async def record_watched_endpoint(
-    lesson_id: str,
-    payload: dtos.VideoWatchHistoryEntry,
-    student: CurrentStudent,
-    db: DbSession,
-) -> dtos.VideoWatchHistoryEntry:
-    """Record that a student watched a video."""
-    lesson = await require_lesson_owner(lesson_id, student, db)
-    result = await record_watch(db, lesson, payload)
-    return result

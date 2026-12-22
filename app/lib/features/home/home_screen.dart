@@ -1028,8 +1028,7 @@ class _HomeScreenState extends State<HomeScreen> {
     }
     final lessons = _lessons
         .where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? ''))
-        .where((l) => !_isMiniGptGeneralChat(
-            l)) // MiniGPT chat history lives only in MiniGPT sidebar
+        .where((l) => !_isChatOnlyLesson(l))
         .take(12)
         .toList();
     if (lessons.isEmpty) {
@@ -1101,9 +1100,8 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  /// MiniGPT general-chat history is NOT a live-tutorial session; it belongs
-  /// only in the MiniGPT sidebar (Recent chats), never homepage Recent Sessions.
-  bool _isMiniGptGeneralChat(Map<String, dynamic> lesson) {
+  /// Historical chat-only rows are not live-tutoring sessions.
+  bool _isChatOnlyLesson(Map<String, dynamic> lesson) {
     final conversationMode =
         (lesson['conversation_mode'] ?? lesson['mode'] ?? '').toString();
     final kind =

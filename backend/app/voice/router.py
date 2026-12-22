@@ -1,7 +1,6 @@
 """Voice WebSocket router.
 
 * ``GET /api/v1/ws/lessons/{lesson_id}?token=<jwt>``  -- classroom, Grok Live Voice
-* ``GET /api/v1/ws/conversations/{conversation_id}/voice?token=<jwt>`` -- MiniGPT voice
 
 Authentication and ownership are resolved server-side inside each session; the
 client never supplies a student id and never receives the xAI key.
@@ -13,11 +12,11 @@ import logging
 from fastapi import APIRouter, Query, WebSocket
 
 from app.config import get_settings
-from app.voice.conversation import (
+from app.voice.lesson import (
     CLOSE_PROVIDER_UNAVAILABLE,
-    ConversationVoiceSession,
+    LessonVoiceHub,
+    LessonVoiceSession,
 )
-from app.voice.lesson import LessonVoiceHub, LessonVoiceSession
 
 logger = logging.getLogger(__name__)
 
@@ -56,27 +55,6 @@ async def lessons_ws(
     session = LessonVoiceSession(
         websocket=websocket,
         lesson_id=lesson_id,
-        hub=hub,
-        settings=settings,
-    )
-    await session.run()
-
-
-@router.websocket("/conversations/{conversation_id}/voice")
-async def conversation_voice_ws(
-    conversation_id: str,
-    token: str | None = Query(default=None, description="JWT access token"),
-    websocket: WebSocket = None,  # type: ignore[assignment]
-) -> None:
-    settings = get_settings()
-    if not settings.grok_configured:
-        logger.error("Grok Live Voice is not configured; refusing voice socket")
-        await websocket.close(code=CLOSE_PROVIDER_UNAVAILABLE, reason="voice model is not configured")
-        return
-    hub = get_hub()
-    session = ConversationVoiceSession(
-        websocket=websocket,
-        conversation_id=conversation_id,
         hub=hub,
         settings=settings,
     )

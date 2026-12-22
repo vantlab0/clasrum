@@ -13,14 +13,10 @@ import 'core/widgets/translucent_popup.dart';
 import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
-import 'features/mingpt/mingpt_chat_screen.dart';
-import 'services/conversation_service.dart';
+import 'features/notes/notes_screen.dart';
 import 'features/profile/profile_screen.dart';
 import 'features/test_yourself/test_yourself_screen.dart';
-import 'features/videos/videos_screen.dart';
-import 'features/topics/topics_bottom_drawer.dart';
 import 'services/realtime_client.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 
 /// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
 /// Every other destination — including Notes and Profile — is presented as a
@@ -83,20 +79,11 @@ class _AppShellState extends State<AppShell> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _selectFeature(int index) {
-    final String title = switch (index) {
-      0 => 'Flashcards',
-      1 => 'Discover Videos',
-      _ => 'Test Yourself',
-    };
+  Future<void> _selectFeature(String label) {
     return _showSheet(
-      title: title,
-      builder: (_) => switch (index) {
-        0 => FlashcardsScreen(
-            config: widget.config,
-            storage: widget.storage,
-          ),
-        1 => VideosScreen(
+      title: label,
+      builder: (_) => switch (label) {
+        'Flashcards' => FlashcardsScreen(
             config: widget.config,
             storage: widget.storage,
           ),
@@ -108,16 +95,13 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// MiniGPT is a dedicated full-screen chat page, NOT an old Notes-style
-  /// bottom sheet. Opening it directly starts a NEW general_chat conversation.
-  Future<void> _openMiniGpt() {
-    return Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => MinGptChatScreen(
-          config: widget.config,
-          storage: widget.storage,
-          conversationMode: ConversationMode.generalChat,
-        ),
+  Future<void> _showNotesSheet() {
+    return _showSheet(
+      title: 'Notes',
+      builder: (_) => NotesScreen(
+        config: widget.config,
+        storage: widget.storage,
+        onContinueLesson: _openLive,
       ),
     );
   }
@@ -130,23 +114,6 @@ class _AppShellState extends State<AppShell> {
         storage: widget.storage,
       ),
     );
-  }
-
-  /// Opens the full-screen topics bottom drawer.
-  Future<void> _showTopicsSheet() {
-    return _showTopics(
-      config: widget.config,
-      storage: widget.storage,
-    );
-  }
-
-  Future<void> _showTopics({required AppConfig config, required AppStorage storage}) {
-    return showPremiumBottomSheet<void>(
-      context: context,
-      title: 'Topics',
-      fullHeight: true,
-      builder: (_) => TopicsBottomDrawer(config: config, storage: storage),
-    ).then((_) { if (mounted) setState(() {}); });
   }
 
   /// Small translucent popover anchored above the bottom-nav menu button.
@@ -162,11 +129,6 @@ class _AppShellState extends State<AppShell> {
           icon: Icons.auto_stories,
         ),
         TranslucentMenuItem(
-          label: 'Discover Videos',
-          value: 'Discover Videos',
-          icon: Icons.smart_display,
-        ),
-        TranslucentMenuItem(
           label: 'Test Yourself',
           value: 'Test Yourself',
           icon: Icons.quiz,
@@ -180,23 +142,19 @@ class _AppShellState extends State<AppShell> {
   /// The menu sheet reports its selected action as a label; map it back to the
   /// existing feature selection so screens and callbacks stay untouched.
   void _onMenuActionSelected(String action) {
-    final int? featureIndex = switch (action) {
-      'Flashcards' => 0,
-      'Discover Videos' => 1,
-      'Test Yourself' => 2,
-      _ => null,
-    };
-    if (featureIndex != null) _selectFeature(featureIndex);
+    if (action == 'Flashcards' || action == 'Test Yourself') {
+      _selectFeature(action);
+    }
   }
 
-  /// Home is the only embedded destination; Topics opens a bottom drawer.
+  /// Home is embedded; Notes and Profile open as sheets over it.
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
-        _openMiniGpt();
+        _showNotesSheet();
         return;
       case 2:
-        _showTopicsSheet();
+        _showProfileSheet();
         return;
     }
     if (_index != 0 && mounted) setState(() => _index = 0);
@@ -258,8 +216,8 @@ class MonochromeLiquidGlassNavBar extends StatefulWidget {
     this.onMenuOpened,
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
-      LiquidNavItem(label: 'MinGPT', icon: PwonyIconKind.notes),
-      LiquidNavItem(label: 'Topics', icon: PwonyIconKind.brainCircuit),
+      LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
+      LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
   });
 
@@ -441,17 +399,8 @@ class _MonochromeLiquidGlassNavBarState
     );
   }
 
-  /// Returns a nav icon widget, using SvgPicture for brainCircuit icon.
   Widget _navIcon(PwonyIconKind kind, bool isSelected) {
     final color = isSelected ? AppColors.primary : AppColors.mediumGraphite;
-    if (kind == PwonyIconKind.brainCircuit) {
-      return SvgPicture.asset(
-        'assets/icons/brain_circuit.svg',
-        width: 22,
-        height: 22,
-        colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
-      );
-    }
     return PwonyIcon(kind, size: 22, color: color);
   }
 }
@@ -469,7 +418,6 @@ class FeatureMenuSheet extends StatelessWidget {
   static const List<({String label, PwonyIconKind icon})> _actions =
       <({String label, PwonyIconKind icon})>[
     (label: 'Flashcards', icon: PwonyIconKind.flashcard),
-    (label: 'Discover Videos', icon: PwonyIconKind.play),
     (label: 'Test Yourself', icon: PwonyIconKind.startLearning),
   ];
 
