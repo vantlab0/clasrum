@@ -654,6 +654,8 @@ class BoardDocument {
         break;
       case BoardEventType.clear:
         _applyClear(builder, event);
+      case BoardEventType.studentClear:
+        _applyStudentClear(builder, event);
         break;
       case BoardEventType.moveElement:
         _applyMove(builder, event);
@@ -1344,6 +1346,17 @@ class BoardDocument {
     builder.elements[id!] = existing.copyWith(
       removedAtSequence: event.sequence,
     );
+  }
+
+  static void _applyStudentClear(_DocumentBuilder builder, BoardEvent event) {
+    // Only student-owned annotations disappear; teacher content is untouched.
+    for (final entry in builder.elements.entries.toList(growable: false)) {
+      final element = entry.value;
+      if (!element.isVisible || !element.isStudentOwned) continue;
+      builder.elements[entry.key] = element.copyWith(
+        removedAtSequence: event.sequence,
+      );
+    }
   }
 
   static void _applyClear(_DocumentBuilder builder, BoardEvent event) {

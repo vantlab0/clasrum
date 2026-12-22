@@ -99,6 +99,7 @@ CLIENT_BOARD_BACKFILL = "board.backfill"
 CLIENT_BOARD_CLEAR = "board.clear"
 CLIENT_BOARD_LAYOUT_CONTEXT = "board.layout_context"
 CLIENT_BOARD_BOUNDS_REPORT = "board.bounds_report"
+CLIENT_BOARD_STUDENT_OP = "board.student_op"
 CLIENT_PING = "ping"
 
 CLOSE_SUPERSEDED = 4001
@@ -151,6 +152,7 @@ CLIENT_MESSAGE_TYPES = frozenset(
         CLIENT_BOARD_CLEAR,
         CLIENT_BOARD_LAYOUT_CONTEXT,
         CLIENT_BOARD_BOUNDS_REPORT,
+        CLIENT_BOARD_STUDENT_OP,
         CLIENT_PING,
         "mic.diag",
     }
@@ -617,6 +619,8 @@ class LessonVoiceSession:
                     await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope})
         elif mtype == CLIENT_BOARD_BOUNDS_REPORT:
             await self._store_measured_bounds(message.get("elements"))
+        elif mtype == CLIENT_BOARD_STUDENT_OP:
+            await self._handle_student_op(message)
         elif mtype == CLIENT_BOARD_BACKFILL:
             after = int(message.get("after_sequence") or 0)
             logger.info("board backfill requested lesson=%s after=%s", self.lesson_id, after)
@@ -719,6 +723,95 @@ class LessonVoiceSession:
                     lesson.session_metadata = metadata
         except Exception:  # pragma: no cover - bounds are an optimization
             logger.warning("measured bounds persist failed lesson=%s", self.lesson_id, exc_info=True)
+
+    async def _handle_student_op(self, message: Mapping[str, Any]) -> None:
+        """Persist one validated student annotation operation.
+
+        Ownership is stamped server-side; erase/move targets are checked so a
+        student can never mutate teacher content, and deterministic event ids
+        make retries idempotent.
+        """
+        from pydantic import ValidationError
+
+        from app.board import student_ops as sop
+        from app.db.constants import BoardEventSource
+
+        try:
+            envelope = sop.StudentOpEnvelope.model_validate(message.get("operation"))
+        except ValidationError as exc:
+            await _send_error(
+                self.websocket, "invalid_arguments",
+                f"invalid student operation: {exc.errors()[0].get('msg', 'invalid')}",
+                retryable=True,
+            )
+            return
+        op = envelope.op
+        board = self.hub.board
+        try:
+            async with layout.board_layout_lock(self.lesson_id):
+                async with session_scope() as db:
+                    document = await board.reconstruct_document(db, self.lesson_id)
+                    index = {
+                        str(e.get("element_id")): e
+                        for e in document.get("elements", [])
+                        if isinstance(e, Mapping)
+                    }
+                    event_id = f"evt_student_{op.op_id}"
+
+                    async def append(event_type: str, payload: dict[str, Any], *, element_id: str | None = None, key: str = event_id) -> None:
+                        await board.append_event(
+                            db, self.lesson_id, event_type, payload,
+                            element_id=element_id,
+                            source=BoardEventSource.STUDENT,
+                            animate=False,
+                            event_id=key,
+                        )
+
+                    if isinstance(op, sop.InkOp):
+                        await append("draw_path", sop.ink_payload(op))
+                    elif isinstance(op, sop.ShapeOp):
+                        event_type, payload = sop.shape_event(op)
+                        await append(event_type, payload)
+                    elif isinstance(op, sop.TextOp):
+                        await append("write_text", sop.text_payload(op))
+                    elif isinstance(op, sop.EraseOp):
+                        for target in op.element_ids:
+                            element = index.get(target)
+                            if element is None or element.get("removed_at_sequence") is not None:
+                                continue
+                            if not sop.is_student_owned(element):
+                                await _send_error(
+                                    self.websocket, "forbidden",
+                                    "Teacher content cannot be erased.", retryable=False,
+                                )
+                                continue
+                            await append(
+                                "erase_element", {}, element_id=target,
+                                key=f"{event_id}_{target}",
+                            )
+                    elif isinstance(op, sop.MoveOp):
+                        element = index.get(op.element_id)
+                        if element is None:
+                            await _send_error(self.websocket, "not_found", "Annotation not found.")
+                        elif not sop.is_student_owned(element):
+                            await _send_error(
+                                self.websocket, "forbidden",
+                                "Teacher content cannot be moved.", retryable=False,
+                            )
+                        else:
+                            await append(
+                                "move_element",
+                                {"position": {"x": round(op.position.x, 4), "y": round(op.position.y, 4)}},
+                                element_id=op.element_id,
+                            )
+                    elif isinstance(op, sop.ClearOp):
+                        await append("student_clear", {})
+        except Exception:  # pragma: no cover - socket must survive a bad op
+            logger.exception("student board op failed lesson=%s", self.lesson_id)
+            await _send_error(
+                self.websocket, "internal_error",
+                "The annotation could not be saved.", retryable=True,
+            )
 
     async def _clear_board(self) -> None:
         try:

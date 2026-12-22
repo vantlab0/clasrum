@@ -103,6 +103,9 @@ class BoardElement {
 
   bool get isHidden => visibility == 'hidden';
 
+  /// Student-authored annotation (the backend stamps this; it is not visual).
+  bool get isStudentOwned => payload['owner'] == 'student';
+
   /// Optional animation metadata from the backend (e.g. `duration_ms`).
   final Map<String, dynamic> animation;
 

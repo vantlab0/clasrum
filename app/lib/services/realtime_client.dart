@@ -416,6 +416,14 @@ class RealtimeClient extends ChangeNotifier {
     return <String, dynamic>{'type': 'board.bounds_report', 'elements': elements};
   }
 
+  /// Sends one validated student board operation (server stamps ownership).
+  Future<void> sendStudentOp(Map<String, dynamic> operation) async {
+    await _send(<String, dynamic>{
+      'type': 'board.student_op',
+      'operation': operation,
+    });
+  }
+
   /// Request backfill of events after [afterSequence] (used on reconnect/gap).
   Future<void> backfill({required int afterSequence}) async {
     await _send({'type': 'board.backfill', 'after_sequence': afterSequence});

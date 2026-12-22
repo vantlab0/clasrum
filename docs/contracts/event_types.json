@@ -30,7 +30,8 @@
     "write_table",
     "write_equation",
     "svg_illustration",
-    "clear"
+    "clear",
+    "student_clear"
   ],
   "legacy_board_event_types": [
     "write_heading",
@@ -60,7 +61,8 @@
     "reorder_element",
     "draw_plan",
     "extend_draw_plan",
-    "svg_illustration"
+    "svg_illustration",
+    "student_clear"
   ],
   "ws_server_messages": [
     "connected",
@@ -102,7 +104,8 @@
     "mic.diag",
     "session.pause",
     "session.resume",
-    "board.bounds_report"
+    "board.bounds_report",
+    "board.student_op"
   ],
   "audio": {
     "format": "pcm16",

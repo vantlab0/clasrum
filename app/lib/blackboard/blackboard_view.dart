@@ -1192,6 +1192,7 @@ class _BoardPainter extends CustomPainter {
         case BoardEventType.erase:
         case BoardEventType.eraseElement:
         case BoardEventType.clear:
+        case BoardEventType.studentClear:
         case BoardEventType.moveElement:
         case BoardEventType.setVisibility:
         case BoardEventType.reorderElement:
@@ -1574,6 +1575,8 @@ class _BoardPainter extends CustomPainter {
     double progress,
     Color color,
   ) {
+    final opacity = (element.payload['opacity'] as num?)?.toDouble().clamp(0.0, 1.0);
+    final effectiveColor = opacity == null ? color : color.withValues(alpha: opacity);
     final payload = element.payload;
     final pts = (payload['points'] as List?)
             ?.whereType<Map<dynamic, dynamic>>()
@@ -1601,7 +1604,7 @@ class _BoardPainter extends CustomPainter {
       canvas.drawPath(path, Paint()..color = fill);
     }
     final strokePaint = Paint()
-      ..color = color
+      ..color = effectiveColor
       ..style = PaintingStyle.stroke
       ..strokeWidth = strokeWidth;
     canvas.drawPath(path, strokePaint);

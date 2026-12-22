@@ -14,6 +14,7 @@ import '../../blackboard/model/board_element.dart';
 import '../../blackboard/model/board_event.dart';
 import '../../blackboard/model/board_geometry.dart';
 import '../../blackboard/model/board_profile.dart';
+import '../../blackboard/model/board_transform.dart';
 import '../../blackboard/model/board_world.dart';
 import '../../blackboard/runtime/blackboard_controller.dart';
 import '../../blackboard/runtime/board_reveal_coordinator.dart';
@@ -29,6 +30,8 @@ import 'device_orientation.dart';
 import 'widgets/tutor_avatar_overlay.dart';
 import 'mic_capture_gate.dart';
 import 'push_to_talk.dart';
+import 'student_board_controller.dart';
+import 'student_toolbar.dart';
 
 /// Live classroom screen: immersive full-screen blackboard experience.
 class LiveScreen extends StatefulWidget {
@@ -160,6 +163,7 @@ class _LiveScreenState extends State<LiveScreen>
 
   late final BlackboardController _boardController;
   late final BoardViewportController _viewportController;
+  late final StudentBoardController _studentBoard;
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
 
@@ -226,6 +230,10 @@ class _LiveScreenState extends State<LiveScreen>
     // camera follows the tutor horizontally and never moves vertically.
     _viewportController = BoardViewportController(tickerProvider: this);
     _viewportController.addListener(_onCanvasViewportChanged);
+    _studentBoard = StudentBoardController(
+      sendOp: (operation) => widget.client.sendStudentOp(operation),
+      document: () => _boardController.document,
+    );
     _boardController.renderCache.bounds.onChanged = _handleRenderBoundsChanged;
     _boardController.onBackfillRequested = (afterSequence) {
       unawaited(widget.client.backfill(afterSequence: afterSequence));
@@ -359,6 +367,7 @@ class _LiveScreenState extends State<LiveScreen>
     _boardController.renderCache.bounds.onChanged = null;
     _boardController.removeListener(_syncCanvasViewport);
     _boardController.dispose();
+    _studentBoard.dispose();
     _viewportController.removeListener(_onCanvasViewportChanged);
     final lessonKey = _lessonId;
     if (lessonKey != null) _viewportController.saveViewport(lessonKey);
@@ -976,6 +985,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// (or the event needs no synchronization). Only now does the event enter
   /// the blackboard controller's ordered queue and chalk animation.
   void _releaseBoardEventToController(BoardEvent event) {
+    _studentBoard.onBoardEvent(event);
     _boardController.enqueue(event);
     // A highlight is an instruction to look at something: bring its targets
     // into the comfortable viewing area (no-op when already visible).
@@ -2420,6 +2430,51 @@ class _LiveScreenState extends State<LiveScreen>
     return hours > 0 ? '$hours:$mm:$ss' : '$mm:$ss';
   }
 
+  Offset _worldOf(Offset local) {
+    final size = _lastViewportSize ?? MediaQuery.sizeOf(context);
+    final transform = BoardTransform.fromSize(
+      size,
+      cameraX: _viewportController.cameraX,
+    );
+    final point = transform.toWorld(local);
+    return Offset(point.x, point.y);
+  }
+
+  Future<void> _promptStudentText(Offset at) async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xFF16181F),
+        title: const Text('Add text', style: TextStyle(color: Colors.white, fontSize: 17)),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'Write a note or formula',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(controller.text),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text != null && text.trim().isNotEmpty) {
+      _studentBoard.sendText(at, text);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // Report viewport size to the controller for mobile-first auto-pan decisions.
@@ -2469,16 +2524,54 @@ class _LiveScreenState extends State<LiveScreen>
 
           Positioned.fill(
             child: GestureDetector(
-              onPanStart: (_) =>
-                  _viewportController.onManualInteractionStart(),
-              onPanUpdate: (details) {
-                _viewportController.panByPixels(details.delta.dx);
+              onPanStart: (details) {
+                if (_studentBoard.tool == StudentTool.move) {
+                  _viewportController.onManualInteractionStart();
+                } else {
+                  _studentBoard.pointerDown(_worldOf(details.localPosition));
+                }
               },
-              onPanEnd: (_) => _viewportController.onManualInteractionEnd(),
-              onPanCancel: () => _viewportController.onManualInteractionEnd(),
-              child: BlackboardView(
-                controller: _boardController,
-                viewportController: _viewportController,
+              onPanUpdate: (details) {
+                if (_studentBoard.tool == StudentTool.move) {
+                  _viewportController.panByPixels(details.delta.dx);
+                } else {
+                  _studentBoard.pointerMove(_worldOf(details.localPosition));
+                }
+              },
+              onPanEnd: (_) {
+                if (_studentBoard.tool == StudentTool.move) {
+                  _viewportController.onManualInteractionEnd();
+                  return;
+                }
+                final at = _studentBoard.pointerUp();
+                if (at != null) unawaited(_promptStudentText(at));
+              },
+              onPanCancel: () {
+                if (_studentBoard.tool == StudentTool.move) {
+                  _viewportController.onManualInteractionEnd();
+                } else {
+                  _studentBoard.pointerUp();
+                }
+              },
+              child: Stack(
+                fit: StackFit.expand,
+                children: <Widget>[
+                  BlackboardView(
+                    controller: _boardController,
+                    viewportController: _viewportController,
+                  ),
+                  IgnorePointer(
+                    child: CustomPaint(
+                      painter: StudentPreviewPainter(
+                        controller: _studentBoard,
+                        transform: BoardTransform.fromSize(
+                          viewportSize,
+                          cameraX: _viewportController.cameraX,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -2523,9 +2616,11 @@ class _LiveScreenState extends State<LiveScreen>
 
           if (_remainingTutoringSeconds != null && !_endingSession)
             Positioned(
-              left: 12,
-              bottom: MediaQuery.of(context).padding.bottom + 12,
-              child: IgnorePointer(
+              top: MediaQuery.of(context).padding.top + 12,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: IgnorePointer(
                 child: Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
@@ -2546,6 +2641,15 @@ class _LiveScreenState extends State<LiveScreen>
                   ),
                 ),
               ),
+              ),
+            ),
+
+          if (!_loaderActive && _error == null)
+            Positioned(
+              left: _boardProfile.avatarSizePx + 12,
+              right: 12,
+              bottom: MediaQuery.of(context).padding.bottom + 10,
+              child: StudentToolbar(controller: _studentBoard),
             ),
 
           if (_error != null && !_connecting)

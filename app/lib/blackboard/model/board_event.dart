@@ -30,6 +30,7 @@ enum BoardEventType {
   eraseElement('erase_element'),
   highlight('highlight'),
   clear('clear'),
+  studentClear('student_clear'),
   moveElement('move_element'),
   setVisibility('set_visibility'),
   reorderElement('reorder_element'),
@@ -1299,6 +1300,7 @@ class BoardEvent {
       case BoardEventType.highlight:
         return HighlightPayload(raw);
       case BoardEventType.clear:
+      case BoardEventType.studentClear:
         return EmptyPayload(raw);
       case BoardEventType.moveElement:
         return MoveElementPayload(raw);
@@ -1560,6 +1562,7 @@ const List<String> kBoardEventWireTypes = <String>[
   'erase_element',
   'highlight',
   'clear',
+  'student_clear',
   'move_element',
   'set_visibility',
   'reorder_element',

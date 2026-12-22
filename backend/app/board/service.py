@@ -75,6 +75,7 @@ EVENT_ERASE = "erase"
 EVENT_ERASE_ELEMENT = "erase_element"
 EVENT_HIGHLIGHT = "highlight"
 EVENT_CLEAR = "clear"
+EVENT_STUDENT_CLEAR = "student_clear"  # clears only student-owned annotations
 EVENT_MOVE_ELEMENT = "move_element"
 EVENT_SET_VISIBILITY = "set_visibility"
 EVENT_REORDER_ELEMENT = "reorder_element"
@@ -112,6 +113,7 @@ BOARD_EVENT_TYPES: frozenset[str] = frozenset(
         EVENT_ERASE_ELEMENT,
         EVENT_HIGHLIGHT,
         EVENT_CLEAR,
+        EVENT_STUDENT_CLEAR,
         EVENT_MOVE_ELEMENT,
         EVENT_SET_VISIBILITY,
         EVENT_REORDER_ELEMENT,
@@ -678,6 +680,15 @@ def apply_event_to_document(
                     continue
                 if bounds[0] <= rx + rw and bounds[2] >= rx and bounds[1] <= ry + rh and bounds[3] >= ry:
                     element["removed_at_sequence"] = sequence
+    elif event_type == EVENT_STUDENT_CLEAR:
+        # Student workspace clear: teacher content is untouchable.
+        from app.board.student_ops import is_student_owned
+
+        for element in document["elements"]:
+            if element.get("removed_at_sequence") is not None:
+                continue
+            if is_student_owned(element):
+                element["removed_at_sequence"] = sequence
     elif event_type == EVENT_CLEAR:
         if payload.get("page_transition") is True:
             # Fresh-page transition: previous pages stay intact (never
@@ -1025,7 +1036,9 @@ class BoardService:
             return existing
 
         document = await self.reconstruction_for_validation(db, lesson_id)
-        if event_type in NEW_ELEMENT_EVENTS:
+        if event_type in NEW_ELEMENT_EVENTS and source != BoardEventSource.STUDENT:
+            # Student annotations intentionally overlay teaching content; the
+            # guard would relocate them away from what they annotate.
             payload = self._guard_new_element_payload(event_type, payload, document)
         resolved_element_id = self._resolve_element_id(
             event_type, payload, element_id=element_id, document=document,
@@ -1276,7 +1289,7 @@ class BoardService:
                 )
             return None
 
-        if event_type == EVENT_CLEAR:
+        if event_type in {EVENT_CLEAR, EVENT_STUDENT_CLEAR}:
             return None
 
         raise BoardValidationError(  # pragma: no cover - defensive

@@ -420,6 +420,8 @@ class BoardAnimationScheduler {
         return const Duration(milliseconds: 240);
       case BoardEventType.clear:
         return const Duration(milliseconds: 300);
+      case BoardEventType.studentClear:
+        return Duration.zero;
       case BoardEventType.viewportFocus:
         return Duration.zero;
       case BoardEventType.unknown:
