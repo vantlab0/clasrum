@@ -413,6 +413,13 @@ class LessonDetail(LessonSummary):
     assessment_summary: str | None = None
 
 
+class UpdateLessonRequest(WireModel):
+    """Rename a saved session (only the fields the home modal edits)."""
+
+    topic: str | None = Field(default=None, max_length=500)
+    subject: str | None = Field(default=None, max_length=120)
+
+
 class LessonListResponse(WireModel):
     items: list[LessonSummary] = Field(default_factory=list)
     total: int = 0

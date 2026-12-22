@@ -27,6 +27,7 @@ class TestYourselfScreen extends StatefulWidget {
     this.initialLessonId,
     this.initialSubject,
     this.initialClassLevel,
+    this.autoGenerate = false,
   });
 
   final AppConfig config;
@@ -37,6 +38,9 @@ class TestYourselfScreen extends StatefulWidget {
   final String? initialLessonId;
   final String? initialSubject;
   final String? initialClassLevel;
+
+  /// Starts the existing quiz generation once after the first frame.
+  final bool autoGenerate;
 
   @override
   State<TestYourselfScreen> createState() => _TestYourselfScreenState();
@@ -102,6 +106,11 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
     _topicController = TextEditingController(text: seed);
     _descriptionController =
         TextEditingController(text: widget.initialDescription ?? '');
+    if (widget.autoGenerate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _generateQuiz();
+      });
+    }
   }
 
   @override
@@ -180,6 +189,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
   }
 
   Future<void> _generateQuiz() async {
+    if (_isGenerating) return;
     final String topic = _topicController.text.trim();
     if (topic.length < 2) {
       setState(() => _error = 'Enter a topic with at least 2 characters.');

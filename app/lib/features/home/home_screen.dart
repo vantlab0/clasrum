@@ -19,7 +19,10 @@ import '../../core/widgets/pwony_icons.dart';
 import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/learning_context_service.dart';
+import '../flashcards/flashcards_screen.dart';
 import '../live/lesson_board_screen.dart';
+import '../test_yourself/test_yourself_screen.dart';
+import 'session_management_modal.dart';
 import '../../services/realtime_client.dart';
 
 /// Home screen: premium entry point to start or continue learning.
@@ -558,149 +561,175 @@ class _HomeScreenState extends State<HomeScreen> {
     widget.onStartLesson(id);
   }
 
-  Future<void> _renameLessonDialog(Map<String, dynamic> lesson) async {
+  /// Opens the centered session-management modal for one saved session.
+  Future<void> _openSessionModal(Map<String, dynamic> lesson) async {
     final id = lesson['id'] as String? ?? '';
     if (id.isEmpty) return;
-    final controller = TextEditingController(text: _lessonTitle(lesson));
-    final result = await showDialog<String>(
-      context: context,
-      barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (context) => GlassModal(
-        light: true,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Text(
-              'Rename session',
-              style: TextStyle(
-                color: AppColors.primary,
-                fontSize: 18,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: controller,
-              autofocus: true,
-              style: const TextStyle(color: AppColors.primary),
-              cursorColor: AppColors.primary,
-              decoration: const InputDecoration(
-                hintText: 'Session title',
-                hintStyle: TextStyle(color: AppColors.mediumGraphite),
-                filled: true,
-                fillColor: AppColors.softWhite,
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(14)),
-                  borderSide: BorderSide(color: AppColors.silver),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(14)),
-                  borderSide: BorderSide(color: AppColors.silver),
-                ),
-                focusedBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.all(Radius.circular(14)),
-                  borderSide: BorderSide(color: AppColors.primary, width: 1.2),
-                ),
-              ),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: SecondaryActionButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    label: 'Cancel',
-                    compact: true,
-                    light: true,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: PrimaryActionButton(
-                    onPressed: () => Navigator.of(context).pop(controller.text),
-                    label: 'Save',
-                    compact: true,
-                  ),
-                ),
-              ],
-            ),
-          ],
+    final lastOpened = _lessonDisplayTime(lesson);
+    final status = (lesson['status'] as String? ?? '').trim();
+    final subject = (lesson['subject'] as String? ?? '').trim();
+    final metadata = <String>[
+      if (subject.isNotEmpty) subject,
+      if (status.isNotEmpty) status.replaceAll('_', ' '),
+      if (lastOpened != null) 'Last opened ${relativeTime(lastOpened)}',
+    ].join(' · ');
+    await showSessionManagementModal(
+      context,
+      sessionId: id,
+      title: _lessonTitle(lesson),
+      metadata: metadata.isEmpty ? null : metadata,
+      onContinue: () async {
+        if (mounted) Navigator.of(context).pop();
+        await _openLesson(lesson);
+      },
+      onTurnIntoNote: () => _turnSessionIntoNote(lesson),
+      onGenerateTest: () async {
+        if (mounted) Navigator.of(context).pop();
+        await _openTestForSession(lesson);
+      },
+      onGenerateFlashcards: () async {
+        if (mounted) Navigator.of(context).pop();
+        await _openFlashcardsForSession(lesson);
+      },
+      onRename: (title) => _renameSessionRemote(lesson, title),
+      onDelete: () => _deleteSessionRemote(lesson),
+    );
+  }
+
+  String _sessionTopic(Map<String, dynamic> lesson) => _lessonTitle(lesson);
+
+  String? _sessionSubject(Map<String, dynamic> lesson) {
+    final value = (lesson['subject'] as String? ?? '').trim();
+    return value.isEmpty ? null : value;
+  }
+
+  String? _sessionDescription(Map<String, dynamic> lesson) {
+    for (final key in <String>['learning_description', 'description', 'summary']) {
+      final value = lesson[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return null;
+  }
+
+  Map<String, dynamic> _decodeBody(http.Response response) {
+    if (response.bodyBytes.isEmpty) return <String, dynamic>{};
+    try {
+      final decoded = convert.jsonDecode(convert.utf8.decode(response.bodyBytes));
+      return decoded is Map ? Map<String, dynamic>.from(decoded) : <String, dynamic>{};
+    } catch (_) {
+      return <String, dynamic>{};
+    }
+  }
+
+  Exception _sessionError(http.Response response) {
+    final api = ApiException.fromEnvelope(
+      statusCode: response.statusCode,
+      body: _decodeBody(response),
+    );
+    return Exception(api.friendlyMessage);
+  }
+
+  /// Notes generation reuses the existing consent-gated endpoint.
+  Future<String?> _turnSessionIntoNote(Map<String, dynamic> lesson) async {
+    final id = lesson['id'] as String? ?? '';
+    if (id.isEmpty) return null;
+    final response = await http.post(
+      widget.config.apiUri('/lessons/$id/notes/generate'),
+      headers: await _freshAuthHeaders(),
+      body: convert.jsonEncode(<String, dynamic>{'consent': true}),
+    );
+    if (response.statusCode != 200) throw _sessionError(response);
+    final data = _decodeBody(response);
+    final note = data['note'] is Map
+        ? Map<String, dynamic>.from(data['note'] as Map)
+        : <String, dynamic>{};
+    return (note['title'] ?? 'Lesson note').toString();
+  }
+
+  /// Test generation opens the existing Test Yourself experience seeded with
+  /// this session's real topic/context and auto-starts generation there.
+  Future<void> _openTestForSession(Map<String, dynamic> lesson) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TestYourselfScreen(
+          config: widget.config,
+          storage: widget.storage,
+          initialLessonId: lesson['id'] as String?,
+          initialTopic: _sessionTopic(lesson),
+          initialSubject: _sessionSubject(lesson),
+          initialDescription: _sessionDescription(lesson),
+          autoGenerate: true,
         ),
       ),
     );
-    controller.dispose();
-    if (result == null) return;
-    await widget.storage.renameLesson(id, result);
-    if (mounted) setState(() {});
   }
 
-  Future<void> _deleteLesson(Map<String, dynamic> lesson) async {
-    final id = lesson['id'] as String? ?? '';
-    if (id.isEmpty) return;
-    final confirmed = await showDialog<bool>(
-          context: context,
-          barrierColor: Colors.black.withValues(alpha: 0.55),
-          builder: (context) => GlassModal(
-            light: true,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: <Widget>[
-                const Text(
-                  'Delete session?',
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                const Text(
-                  'This will remove the session from this device.',
-                  style: TextStyle(
-                    color: AppColors.mediumGraphite,
-                    fontSize: 14,
-                    height: 1.45,
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: <Widget>[
-                    Expanded(
-                      child: SecondaryActionButton(
-                        onPressed: () => Navigator.of(context).pop(false),
-                        label: 'Cancel',
-                        compact: true,
-                        light: true,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: PrimaryActionButton(
-                        onPressed: () => Navigator.of(context).pop(true),
-                        label: 'Delete',
-                        compact: true,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-        ) ??
-        false;
-    if (!confirmed) return;
-    await widget.storage.hideLesson(id);
-    if (mounted) setState(() {});
-  }
-
-  void _shareLessonComingSoon() {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Sharing will be available soon.')),
+  /// Flashcard generation opens the existing Flashcards experience seeded
+  /// with this session and auto-starts generation there.
+  Future<void> _openFlashcardsForSession(Map<String, dynamic> lesson) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => FlashcardsScreen(
+          config: widget.config,
+          storage: widget.storage,
+          initialLessonId: lesson['id'] as String?,
+          initialNoteTitle: _sessionTopic(lesson),
+          initialSubject: _sessionSubject(lesson),
+          initialDescription: _sessionDescription(lesson),
+          autoGenerate: true,
+        ),
+      ),
     );
+  }
+
+  /// Renames the existing backend record (never creates a new session).
+  Future<String?> _renameSessionRemote(
+    Map<String, dynamic> lesson,
+    String title,
+  ) async {
+    final id = lesson['id'] as String? ?? '';
+    final trimmed = title.trim();
+    if (id.isEmpty || trimmed.isEmpty) {
+      throw Exception('Session title cannot be empty.');
+    }
+    final response = await http.patch(
+      widget.config.apiUri('/lessons/$id'),
+      headers: await _freshAuthHeaders(),
+      body: convert.jsonEncode(<String, dynamic>{'topic': trimmed}),
+    );
+    if (response.statusCode != 200) throw _sessionError(response);
+    final saved = (_decodeBody(response)['topic'] ?? trimmed).toString();
+    await widget.storage.renameLesson(id, saved);
+    if (!mounted) return saved;
+    final index = _lessons.indexWhere((item) => item['id'] == id);
+    if (index >= 0) {
+      final next = List<Map<String, dynamic>>.from(_lessons);
+      next[index] = Map<String, dynamic>.from(next[index])..['topic'] = saved;
+      setState(() => _lessons = next);
+    }
+    return saved;
+  }
+
+  /// Deletes exactly one session on the backend and removes it from the list.
+  Future<bool> _deleteSessionRemote(Map<String, dynamic> lesson) async {
+    final id = lesson['id'] as String? ?? '';
+    if (id.isEmpty) return false;
+    final response = await http.delete(
+      widget.config.apiUri('/lessons/$id'),
+      headers: await _freshAuthHeaders(),
+    );
+    if (response.statusCode != 204 && response.statusCode != 200) {
+      throw _sessionError(response);
+    }
+    await widget.storage.hideLesson(id);
+    if (mounted) {
+      setState(() {
+        _lessons = _lessons
+            .where((item) => item['id'] != id)
+            .toList(growable: false);
+      });
+    }
+    return true;
   }
 
   /// Opens the dedicated lesson setup sheet built on the shared sheet pattern.
@@ -1081,20 +1110,7 @@ class _HomeScreenState extends State<HomeScreen> {
           title: title,
           timestamp: timestamp,
           usageLabel: usageParts.isEmpty ? null : usageParts.join(' · '),
-          onTap: id.isEmpty ? null : () => _openLesson(lesson),
-          onMenuSelected: (value) {
-            switch (value) {
-              case _SessionMenuAction.rename:
-                _renameLessonDialog(lesson);
-                break;
-              case _SessionMenuAction.delete:
-                _deleteLesson(lesson);
-                break;
-              case _SessionMenuAction.share:
-                _shareLessonComingSoon();
-                break;
-            }
-          },
+          onTap: id.isEmpty ? null : () => _openSessionModal(lesson),
         );
       },
     );
@@ -1694,8 +1710,6 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   }
 }
 
-enum _SessionMenuAction { rename, delete, share }
-
 /// Full-width session card: diagonal slate-navy → steel → ice-white glass,
 /// layered frosted arcs, blue-tinted elevation and a physical press response.
 class _RecentSessionCard extends StatefulWidget {
@@ -1704,7 +1718,6 @@ class _RecentSessionCard extends StatefulWidget {
     required this.title,
     required this.timestamp,
     required this.onTap,
-    required this.onMenuSelected,
     this.usageLabel,
   });
 
@@ -1714,7 +1727,6 @@ class _RecentSessionCard extends StatefulWidget {
   /// e.g. `24m spent · 182k tokens`; null hides the stats line.
   final String? usageLabel;
   final VoidCallback? onTap;
-  final ValueChanged<_SessionMenuAction> onMenuSelected;
 
   @override
   State<_RecentSessionCard> createState() => _RecentSessionCardState();
@@ -1725,46 +1737,6 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
 
   void _setPressed(bool value) {
     if (_pressed != value && mounted) setState(() => _pressed = value);
-  }
-
-  /// Translucent popup anchored just above the three-dot button.
-  Future<void> _showSessionMenu(BuildContext context) async {
-    final box = context.findRenderObject() as RenderBox?;
-    if (box == null || !mounted) return;
-    final buttonOrigin = box.localToGlobal(Offset.zero);
-    final screen = MediaQuery.sizeOf(context);
-    const menuWidth = 156.0;
-    const menuHeight = 152.0;
-    // Right-align the menu with the button's right edge, with a small horizontal offset.
-    final left = (buttonOrigin.dx + box.size.width - menuWidth)
-        .clamp(10.0, screen.width - menuWidth - 10.0);
-    final above = buttonOrigin.dy - menuHeight - 8;
-    final top = above < 10.0 ? buttonOrigin.dy + box.size.height + 8 : above;
-
-    final action = await showGeneralDialog<_SessionMenuAction>(
-      context: context,
-      barrierDismissible: true,
-      barrierLabel: 'Dismiss session options',
-      barrierColor: AppColors.primary.withValues(alpha: 0.28),
-      transitionDuration: const Duration(milliseconds: 140),
-      pageBuilder: (dialogContext, animation, secondaryAnimation) {
-        return Stack(
-          children: <Widget>[
-            Positioned(
-              left: left,
-              top: top,
-              child: FadeTransition(
-                opacity: animation,
-                child: _SessionPopupMenu(
-                  onSelected: (value) => Navigator.of(dialogContext).pop(value),
-                ),
-              ),
-            ),
-          ],
-        );
-      },
-    );
-    if (action != null && mounted) widget.onMenuSelected(action);
   }
 
   @override
@@ -1853,34 +1825,10 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                         ),
                       ),
                     ),
-                    Positioned(
-                      top: 8,
-                      right: 8,
-                      child: Semantics(
-                        button: true,
-                        label: 'Session options',
-                        child: Material(
-                          color: AppColors.pureWhite.withValues(alpha: 0.1),
-                          shape: const CircleBorder(),
-                          clipBehavior: Clip.antiAlias,
-                          child: InkWell(
-                            onTap: () => _showSessionMenu(context),
-                            child: const Padding(
-                              padding: EdgeInsets.all(9),
-                              child: PwonyIcon(
-                                PwonyIconKind.moreOptions,
-                                size: 18,
-                                color: AppColors.pureWhite,
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
                     // Title and description stay in the dark upper-left zone.
                     Positioned(
                       left: 18,
-                      right: 58,
+                      right: 18,
                       top: 44,
                       child: Column(
                         mainAxisSize: MainAxisSize.min,
@@ -2159,65 +2107,4 @@ String? _titleFromFileName(String? name) {
   return base;
 }
 
-/// Small translucent menu shown above the card's three-dot button.
-class _SessionPopupMenu extends StatelessWidget {
-  const _SessionPopupMenu({required this.onSelected});
 
-  final ValueChanged<_SessionMenuAction> onSelected;
-
-  @override
-  Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(16),
-      child: BackdropFilter(
-        filter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-        child: Container(
-          width: 156,
-          decoration: BoxDecoration(
-            color: AppColors.pureWhite.withValues(alpha: 0.9),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: AppColors.silver.withValues(alpha: 0.8)),
-            boxShadow: AppShadows.lightGlass,
-          ),
-          padding: const EdgeInsets.symmetric(vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: <Widget>[
-              _menuItem(_SessionMenuAction.rename, 'Rename'),
-              _menuItem(_SessionMenuAction.delete, 'Delete'),
-              _menuItem(_SessionMenuAction.share, 'Share'),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _menuItem(_SessionMenuAction action, String label) {
-    return Semantics(
-      button: true,
-      label: label,
-      child: InkWell(
-        onTap: () => onSelected(action),
-        child: SizedBox(
-          width: double.infinity,
-          height: 44,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                label,
-                style: const TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w500,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}

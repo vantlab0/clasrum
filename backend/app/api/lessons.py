@@ -90,6 +90,44 @@ async def end_lesson(
     return await lessons_service.build_lesson_detail(db, lesson)
 
 
+@router.patch("/{lesson_id}", response_model=dtos.LessonDetail)
+async def update_lesson(
+    lesson_id: str,
+    payload: dtos.UpdateLessonRequest,
+    student: CurrentStudent,
+    db: DbSession,
+) -> dtos.LessonDetail:
+    """Rename an existing session in place (never creates a new one)."""
+    lesson = await require_lesson_owner(lesson_id, student, db)
+    if payload.topic is not None:
+        topic = payload.topic.strip()
+        if not topic:
+            raise errors.invalid_arguments("topic must not be empty")
+        lesson.topic = topic
+    if payload.subject is not None:
+        subject = payload.subject.strip()
+        if subject:
+            lesson.subject = subject
+    await db.flush()
+    return await lessons_service.build_lesson_detail(db, lesson)
+
+
+@router.delete("/{lesson_id}", status_code=204)
+async def delete_lesson(
+    lesson_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+) -> None:
+    """Permanently delete one owned session and its child rows.
+
+    Foreign keys cascade to the board, transcript, notes and flashcard rows;
+    provider usage records keep their cost history with a null lesson id.
+    """
+    lesson = await require_lesson_owner(lesson_id, student, db)
+    await db.delete(lesson)
+    await db.flush()
+
+
 # ---------------------------------------------------------------------------
 # board (read-only REST backfill)
 # ---------------------------------------------------------------------------

@@ -45,26 +45,20 @@ void main() {
     expect(liveScreen, contains('if (_loaderActive && _error == null)'));
   });
 
-  test('home card menu is anchored at the three-dot button', () {
-    expect(homeScreen,
-        contains('Future<void> _showSessionMenu(BuildContext context)'));
-    expect(homeScreen, contains('showGeneralDialog<_SessionMenuAction>'));
-    expect(homeScreen, contains('_SessionPopupMenu('));
-    expect(homeScreen, contains('onTap: () => _showSessionMenu(context)'));
-    final menuAt = homeScreen.indexOf('class _SessionPopupMenu');
-    expect(menuAt, greaterThan(0));
-    final menuBody = homeScreen.substring(menuAt, menuAt + 1600);
-    final renameAt = menuBody.indexOf('_SessionMenuAction.rename');
-    final deleteAt = menuBody.indexOf('_SessionMenuAction.delete');
-    final shareAt = menuBody.indexOf('_SessionMenuAction.share');
-    expect(renameAt, greaterThan(0));
-    expect(deleteAt, greaterThan(renameAt));
-    expect(shareAt, greaterThan(deleteAt));
-    // Anchored above the button, clamped to the screen, flipped below if needed.
-    expect(homeScreen, contains('buttonOrigin.dy - menuHeight - 8'));
+  test('session cards open the centered management modal, no three-dot menu', () {
+    expect(homeScreen, isNot(contains('_SessionPopupMenu')));
+    expect(homeScreen, isNot(contains('_SessionMenuAction')));
+    expect(homeScreen, isNot(contains('moreOptions')));
+    expect(homeScreen, contains('showSessionManagementModal('));
+    expect(homeScreen, contains('_openSessionModal'));
     expect(
-        homeScreen, contains('clamp(10.0, screen.width - menuWidth - 10.0)'));
-    expect(homeScreen, contains('buttonOrigin.dy + box.size.height + 8'));
+      homeScreen,
+      contains('onTap: id.isEmpty ? null : () => _openSessionModal(lesson)'),
+    );
+    // Real session operations replace local-only rename/delete.
+    expect(homeScreen, contains('/lessons/\$id'));
+    expect(homeScreen, contains('http.patch('));
+    expect(homeScreen, contains('http.delete('));
   });
 
   test('hamburger menu anchors above the bottom-nav button', () {
@@ -73,66 +67,4 @@ void main() {
     expect(appShell, contains('_toggleMenu(buttonContext)'));
     expect(appShell, isNot(contains('showTranslucentMenu<String>(')));
   });
-
-  testWidgets('anchored popup sits above its button with Delete last in red',
-      (tester) async {
-    _SessionMenuActionCapture.selected = null;
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(
-          body: Align(
-            alignment: Alignment.bottomRight,
-            child: Builder(
-              builder: (buttonContext) => ElevatedButton(
-                onPressed: () async {
-                  final value = await showTranslucentMenuAnchored<String>(
-                    context: buttonContext,
-                    items: const <TranslucentMenuItem>[
-                      TranslucentMenuItem(label: 'Rename', value: 'rename'),
-                      TranslucentMenuItem(label: 'Share', value: 'share'),
-                      TranslucentMenuItem(
-                        label: 'Delete',
-                        value: 'delete',
-                        destructive: true,
-                      ),
-                    ],
-                  );
-                  _SessionMenuActionCapture.selected = value;
-                },
-                child: const Text('dots'),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final buttonRect = tester.getRect(find.text('dots'));
-
-    await tester.tap(find.text('dots'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Delete'), findsOneWidget);
-    final renameRect = tester.getRect(find.text('Rename'));
-    final shareRect = tester.getRect(find.text('Share'));
-    final deleteRect = tester.getRect(find.text('Delete'));
-    // Menu is above the button, items in reading order with Delete last.
-    expect(deleteRect.bottom, lessThanOrEqualTo(buttonRect.top));
-    expect(renameRect.top, lessThan(shareRect.top));
-    expect(shareRect.top, lessThan(deleteRect.top));
-
-    // Delete renders in red; Rename in the normal ink colour.
-    final deleteStyle = tester.widget<Text>(find.text('Delete')).style;
-    final renameStyle = tester.widget<Text>(find.text('Rename')).style;
-    expect(deleteStyle?.color, Colors.redAccent);
-    expect(renameStyle?.color, isNot(Colors.redAccent));
-
-    await tester.tap(find.text('Delete'));
-    await tester.pumpAndSettle();
-    expect(_SessionMenuActionCapture.selected, 'delete');
-  });
-}
-
-class _SessionMenuActionCapture {
-  static String? selected;
 }

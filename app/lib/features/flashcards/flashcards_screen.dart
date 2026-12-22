@@ -24,6 +24,7 @@ class FlashcardsScreen extends StatefulWidget {
     this.initialLessonId,
     this.initialSubject,
     this.initialClassLevel,
+    this.autoGenerate = false,
   });
 
   final AppConfig config;
@@ -34,6 +35,9 @@ class FlashcardsScreen extends StatefulWidget {
   final String? initialLessonId;
   final String? initialSubject;
   final String? initialClassLevel;
+
+  /// Starts the existing flashcard generation once after the first frame.
+  final bool autoGenerate;
 
   @override
   State<FlashcardsScreen> createState() => _FlashcardsScreenState();
@@ -64,6 +68,11 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
         widget.initialClassLevel ?? widget.storage.defaultLearningLevel;
     _lessonId = widget.initialLessonId;
     _cardCount = 10;
+    if (widget.autoGenerate) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _generateFlashcards();
+      });
+    }
   }
 
   @override
@@ -130,6 +139,7 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
   }
 
   Future<void> _generateFlashcards() async {
+    if (_isGenerating) return;
     final String topic = _topicController.text.trim();
     if (topic.length < 2) {
       setState(() => _error = 'Enter a topic with at least 2 characters.');

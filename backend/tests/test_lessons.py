@@ -301,3 +301,88 @@ async def test_unknown_lesson_is_404(client, seeded_student, auth_headers):
     )
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+
+# ---------------------------------------------------------------------------
+# rename / delete from the session management modal
+# ---------------------------------------------------------------------------
+
+
+async def test_rename_updates_the_existing_lesson(
+    client, seeded_student, auth_headers, make_lesson
+):
+    lesson = await make_lesson(seeded_student, topic="Old title")
+    response = await client.patch(
+        f"/api/v1/lessons/{lesson['id']}",
+        json={"topic": "  Newton's laws  "},
+        headers=auth_headers(seeded_student),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["topic"] == "Newton's laws"
+
+    listed = await client.get("/api/v1/lessons", headers=auth_headers(seeded_student))
+    items = listed.json()["items"]
+    assert len([i for i in items if i["id"] == lesson["id"]]) == 1
+    assert next(i for i in items if i["id"] == lesson["id"])["topic"] == "Newton's laws"
+
+
+async def test_rename_validates_and_enforces_ownership(
+    client, seeded_student, other_student, auth_headers, make_lesson
+):
+    lesson = await make_lesson(seeded_student, topic="Mine")
+    empty = await client.patch(
+        f"/api/v1/lessons/{lesson['id']}",
+        json={"topic": "   "},
+        headers=auth_headers(seeded_student),
+    )
+    assert empty.status_code == 422
+    foreign = await client.patch(
+        f"/api/v1/lessons/{lesson['id']}",
+        json={"topic": "Hijacked"},
+        headers=auth_headers(other_student),
+    )
+    assert foreign.status_code == 403
+
+
+async def test_delete_removes_only_the_selected_session_and_children(
+    client, seeded_student, other_student, auth_headers, make_lesson, seed_board
+):
+    from sqlalchemy import func, select
+    from app.db.models import Lesson, LessonBoardEvent
+    from app.db.session import session_scope
+
+    keep = await make_lesson(seeded_student, topic="Keep me")
+    doomed = await make_lesson(seeded_student, topic="Delete me")
+    await seed_board(
+        doomed["id"],
+        [{"type": "write_text", "element_id": "el_1",
+          "payload": {"text": "hello", "position": {"x": 0.1, "y": 0.1}}}],
+    )
+    foreign = await client.delete(
+        f"/api/v1/lessons/{doomed['id']}", headers=auth_headers(other_student)
+    )
+    assert foreign.status_code == 403
+
+    response = await client.delete(
+        f"/api/v1/lessons/{doomed['id']}", headers=auth_headers(seeded_student)
+    )
+    assert response.status_code == 204
+    gone = await client.get(
+        f"/api/v1/lessons/{doomed['id']}", headers=auth_headers(seeded_student)
+    )
+    assert gone.status_code == 404
+    kept = await client.get(
+        f"/api/v1/lessons/{keep['id']}", headers=auth_headers(seeded_student)
+    )
+    assert kept.status_code == 200
+    async with session_scope() as db:
+        rows = (await db.execute(
+            select(func.count(LessonBoardEvent.id)).where(
+                LessonBoardEvent.lesson_id == doomed["id"]
+            )
+        )).scalar_one()
+        lesson_rows = (await db.execute(
+            select(func.count(Lesson.id)).where(Lesson.id == doomed["id"])
+        )).scalar_one()
+    assert rows == 0
+    assert lesson_rows == 0
