@@ -399,6 +399,22 @@ class BoardTools:
         except ValidationError as exc:
             return _invalid(exc)
 
+        from app.teaching_profiles import registry as teaching_registry
+
+        active_profile = teaching_registry.current_teaching_profile.get()
+        policy = active_profile.board_policy if active_profile is not None else {}
+        if any(block.kind == "equation" for block in args.blocks) and not policy.get(
+            "allow_equations", True
+        ):
+            return {
+                "ok": False,
+                "error": "methodology_restriction",
+                "message": (
+                    "This teaching methodology uses text, timelines or tables "
+                    "rather than equation blocks. Explain the idea in words."
+                ),
+                "retryable": True,
+            }
         equations = sum(1 for block in args.blocks if block.kind == "equation")
         if equations > 1:
             return {
@@ -609,6 +625,23 @@ class BoardTools:
             args = DrawOnBoardArgs.model_validate(raw)
         except ValidationError as exc:
             return _invalid(exc)
+        from app.teaching_profiles import registry as teaching_registry
+
+        active_profile = teaching_registry.current_teaching_profile.get()
+        if (
+            active_profile is not None
+            and active_profile.board_policy.get("require_diagram_labels")
+            and not args.labels
+        ):
+            return {
+                "ok": False,
+                "error": "methodology_restriction",
+                "message": (
+                    "This subject's diagrams must be labelled. Add the labels "
+                    "the illustration needs and call draw_on_board again."
+                ),
+                "retryable": True,
+            }
 
         drawing_id = "draw_" + uuid.uuid4().hex[:20]
         request = DrawingRequest(

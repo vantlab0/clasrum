@@ -1139,6 +1139,10 @@ class LessonVoiceSession:
     async def _run_tool(self, call: _ToolCall) -> None:
         if self.exclusion_rect is not None:
             layout.current_exclusion_rect.set(self.exclusion_rect)
+        from app.teaching_profiles import registry as teaching_registry
+
+        if self.teaching_profile is not None:
+            teaching_registry.current_teaching_profile.set(self.teaching_profile)
         if self.layout_viewport is not None:
             layout.current_layout_profile.set(
                 layout.LayoutProfile.from_viewport(*self.layout_viewport)

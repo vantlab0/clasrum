@@ -11,6 +11,7 @@ and any overrides. No service duplicates a system prompt.
 """
 from __future__ import annotations
 
+import contextvars
 from dataclasses import asdict, dataclass, field
 from typing import Any, Iterable
 
@@ -37,6 +38,8 @@ class TeachingProfile:
     qwen_rules: str
     grok_delivery: str
     assessment_policy: str
+    #: Structured, enforceable board rules (data-driven; never trust the model).
+    board_policy: dict[str, Any] = field(default_factory=dict)
     restrictions: tuple[str, ...] = ()
 
     def snapshot(self) -> dict[str, Any]:
@@ -388,6 +391,23 @@ OBJECTIVES: dict[str, dict[str, Any]] = {
 }
 
 
+#: Structural board rules per subject. These are constraints, not the primary
+#: teaching operation: a biology lesson may still write prose, a maths lesson
+#: may still draw a diagram.
+_SUBJECT_BOARD_POLICY: dict[str, dict[str, Any]] = {
+    "history": {"allow_equations": False},
+    "literature": {"allow_equations": False},
+    "biology": {"require_diagram_labels": True},
+    "geography": {"require_diagram_labels": True},
+    "chemistry": {"require_diagram_labels": True},
+    "physics_engineering": {"require_diagram_labels": True},
+}
+_DEFAULT_BOARD_POLICY: dict[str, Any] = {
+    "allow_equations": True,
+    "require_diagram_labels": False,
+}
+
+
 def _build_profile(subject: SubjectTemplate, method: Methodology) -> TeachingProfile:
     data: dict[str, Any] = {
         "board_strategy": subject.board_strategy,
@@ -415,9 +435,20 @@ def _build_profile(subject: SubjectTemplate, method: Methodology) -> TeachingPro
         qwen_rules=str(data["qwen_rules"]),
         grok_delivery=str(data["grok_delivery"]),
         assessment_policy=str(data["assessment_policy"]),
+        board_policy={
+            **_DEFAULT_BOARD_POLICY,
+            **_SUBJECT_BOARD_POLICY.get(subject.code, {}),
+            **dict(method.overrides.get("board_policy") or {}),
+        },
         restrictions=tuple(subject.restrictions),
     )
 
+
+#: Active profile for the board operation being executed (set by the voice layer
+#: from the lesson's immutable snapshot; never from client input).
+current_teaching_profile: contextvars.ContextVar[TeachingProfile | None] = (
+    contextvars.ContextVar("clasrum_current_teaching_profile", default=None)
+)
 
 PROFILES: dict[str, TeachingProfile] = {
     f"{subject.code}.{method.code}": _build_profile(subject, method)
@@ -492,6 +523,7 @@ def profile_for_lesson(metadata: dict[str, Any] | None) -> TeachingProfile:
                 qwen_rules=str(snapshot.get("qwen_rules") or ""),
                 grok_delivery=str(snapshot.get("grok_delivery") or ""),
                 assessment_policy=str(snapshot.get("assessment_policy") or ""),
+                board_policy=dict(snapshot.get("board_policy") or {}),
                 restrictions=tuple(snapshot.get("restrictions") or ()),
             )
         except (TypeError, ValueError):
@@ -567,6 +599,7 @@ __all__ = [
     "SUBJECTS",
     "SUBJECTS_BY_CODE",
     "TeachingProfile",
+    "current_teaching_profile",
     "catalog",
     "lesson_profile_metadata",
     "objective_for_lesson",

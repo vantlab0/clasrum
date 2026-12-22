@@ -231,3 +231,89 @@ def test_guided_objective_changes_grok_behaviour() -> None:
     assert "ask before each major step" in guided.lower()
     assert "complete, structured worked solution" in worked.lower()
     assert guided != worked
+
+
+async def _run_board_op(lesson_id: str, tool: str, payload: dict, profile):
+    import json
+
+    from app.board.service import BoardService
+    from app.board.tools import BoardTools
+    from app.db.session import session_scope
+
+    tools = BoardTools(BoardService())
+    token = registry.current_teaching_profile.set(profile)
+    try:
+        async with session_scope() as db:
+            result = await tools.execute(db, lesson_id, tool, json.dumps(payload))
+            events = await BoardService().get_events(db, lesson_id)
+        return result, events
+    finally:
+        registry.current_teaching_profile.reset(token)
+
+
+async def test_board_enforcement_blocks_restricted_equations(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    result, events = await _run_board_op(
+        lesson["id"], "write_to_board",
+        {"blocks": [{"kind": "equation", "latex": "x^2"}]},
+        registry.resolve("history", "chronological"),
+    )
+    assert result["ok"] is False
+    assert result["error"] == "methodology_restriction"
+    assert events == []
+
+
+async def test_board_enforcement_allows_equations_for_mathematics(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    result, events = await _run_board_op(
+        lesson["id"], "write_to_board",
+        {"blocks": [{"kind": "equation", "latex": "x^2"}]},
+        registry.resolve("mathematics", "step_by_step"),
+    )
+    assert result["ok"] is True, result
+    assert len(events) == 1
+
+
+async def test_board_enforcement_keeps_unrelated_valid_operations(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    result, events = await _run_board_op(
+        lesson["id"], "write_to_board",
+        {"blocks": [{"kind": "paragraph", "text": "Timeline: 1914"}]},
+        registry.resolve("history", "chronological"),
+    )
+    assert result["ok"] is True, result
+    assert len(events) == 1
+
+
+async def test_board_enforcement_requires_biology_diagram_labels(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    result, events = await _run_board_op(
+        lesson["id"], "draw_on_board",
+        {"description": "A labelled animal cell with all organelles."},
+        registry.resolve("biology", "diagram_learning"),
+    )
+    assert result["ok"] is False
+    assert result["error"] == "methodology_restriction"
+    assert "labelled" in result["message"].lower()
+    assert events == []
+
+
+async def test_legacy_profile_does_not_restrict(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    result, events = await _run_board_op(
+        lesson["id"], "write_to_board",
+        {"blocks": [{"kind": "equation", "latex": "a+b"}]},
+        registry.LEGACY_PROFILE,
+    )
+    assert result["ok"] is True, result
+    assert len(events) == 1
