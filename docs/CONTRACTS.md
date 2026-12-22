@@ -456,7 +456,8 @@ key nor the DashScope key ever reaches the client.
 | `board.request_snapshot` | `{}` |
 | `board.backfill` | `{after_sequence}` |
 | `board.clear` | `{sequence}` — explicit student clear; persisted and broadcast |
-| `board.layout_context` | `{avatar_rect: {x,y,w,h}}` world-space avatar exclusion |
+| `board.layout_context` | `{avatar_rect: {x,y,w,h}, viewport?: {width,height,profile}}` world-space avatar exclusion + responsive profile |
+| `board.bounds_report` | `{elements: [{element_id, bounds: {x,y,w,h}}]}` real painted world bounds (max 40, used to tighten placement) |
 | `ping` | `{}` |
 | `mic.diag` | `{event, …}` — diagnostics only |
 

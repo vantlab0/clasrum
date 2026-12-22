@@ -182,6 +182,8 @@ class _LiveScreenState extends State<LiveScreen>
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
   bool _viewportRestored = false;
+  DateTime? _lastBoundsReportAt;
+  final Map<String, BoardRect> _reportedBounds = <String, BoardRect>{};
 
   /// True while board-driven extent/bounds updates are being applied. Those
   /// updates notify the viewport listener too, but they are not the student
@@ -593,6 +595,32 @@ class _LiveScreenState extends State<LiveScreen>
   // opportunity (followLatestContent no-ops when already visible).
   void _handleRenderBoundsChanged() => _scheduleBoardBoundsSync(follow: true);
 
+  /// Send newly measured world bounds (debounced, bounded) so the backend can
+  /// trim the empty band under a block that rendered shorter than reserved.
+  void _reportMeasuredBounds() {
+    if (!mounted) return;
+    final now = DateTime.now();
+    final last = _lastBoundsReportAt;
+    if (last != null && now.difference(last).inMilliseconds < 900) return;
+    final changed = <String, BoardRect>{};
+    for (final entry in _boardController.renderCache.bounds.entries) {
+      if (entry.key.isEmpty || entry.value.isEmpty) continue;
+      if (_reportedBounds[entry.key] == entry.value) continue;
+      changed[entry.key] = entry.value;
+      if (changed.length >= 40) break;
+    }
+    if (changed.isEmpty) return;
+    _lastBoundsReportAt = now;
+    _reportedBounds.addAll(changed);
+    if (_reportedBounds.length > 400) {
+      final keep = _reportedBounds.entries.toList(growable: false).sublist(200);
+      _reportedBounds
+        ..clear()
+        ..addEntries(keep);
+    }
+    unawaited(widget.client.reportBoardBounds(changed));
+  }
+
   void _scheduleBoardBoundsSync({bool follow = false}) {
     _boundsSyncFollow = _boundsSyncFollow || follow;
     if (_boundsSyncScheduled) return;
@@ -613,6 +641,7 @@ class _LiveScreenState extends State<LiveScreen>
           _viewportController.restoreViewport(lessonKey);
         }
       }
+      _reportMeasuredBounds();
       if (shouldFollow &&
           _viewportController.followLatest &&
           !_viewportController.isManuallyInteracting) {

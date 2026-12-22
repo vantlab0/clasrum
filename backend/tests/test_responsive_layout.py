@@ -101,3 +101,39 @@ def test_illustration_sits_beside_its_explanation_on_wide_boards() -> None:
     text = placed[1]
     visual = placed[4]
     assert visual["position"]["x"] >= text["position"]["x"] + text["size"]["w"] - 0.01
+
+
+def test_measured_bounds_tighten_the_next_block() -> None:
+    document = {
+        "elements": [
+            {
+                "element_id": "e1",
+                "type": "write_text",
+                "position": {"x": 0.035, "y": 0.045},
+                "size": {"w": 0.62, "h": 0.30},
+                "payload": {
+                    "text": "already written",
+                    "coordinate_space": "world",
+                    "layout_cursor": {"x": 0.035, "y": 0.345},
+                },
+                "world_space": True,
+                "created_sequence": 1,
+                "removed_at_sequence": None,
+            }
+        ]
+    }
+    token = layout.current_measured_bounds.set(
+        {"e1": layout.Rect(0.035, 0.045, 0.62, 0.08)}
+    )
+    try:
+        state = layout.build_layout_state(document)
+        manager = BlackboardLayoutManager(document)
+        result = manager.place_element(
+            "text", width=0.5, height=0.08, payload={"text": "next line"}
+        )
+    finally:
+        layout.current_measured_bounds.reset(token)
+    assert state.entries[0].rect.h == pytest.approx(0.08)
+    assert result.ok and result.rect is not None
+    # Continues under the painted ink (0.125) not the 0.345 reservation.
+    assert result.rect.y <= 0.045 + 0.08 + manager.config.element_gap + 0.02

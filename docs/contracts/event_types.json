@@ -101,7 +101,8 @@
     "ping",
     "mic.diag",
     "session.pause",
-    "session.resume"
+    "session.resume",
+    "board.bounds_report"
   ],
   "audio": {
     "format": "pcm16",

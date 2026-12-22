@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:pwony/blackboard/model/board_geometry.dart';
 import 'package:pwony/services/realtime_client.dart';
 
 void main() {
@@ -198,6 +199,32 @@ void main() {
       expect(message.type, RealtimeMessageType.micLock);
       expect(message.micReason, 'answer_submitted');
       expect(message.micRequiresAnswer, isFalse);
+    });
+  });
+
+  group('measured board bounds', () {
+    test('payload carries world rects and is absent when empty', () {
+      final payload = RealtimeClient.boardBoundsPayload(<String, BoardRect>{
+        'e1': const BoardRect(0.1, 0.2, 0.3, 0.4),
+        'e2': const BoardRect(1.5, 0.1, 0.2, 0.1),
+      });
+      expect(payload, isNotNull);
+      expect(payload!['type'], 'board.bounds_report');
+      final elements = payload['elements'] as List;
+      expect(elements, hasLength(2));
+      expect(elements.first, <String, dynamic>{
+        'element_id': 'e1',
+        'bounds': <String, dynamic>{'x': 0.1, 'y': 0.2, 'w': 0.3, 'h': 0.4},
+      });
+      expect(RealtimeClient.boardBoundsPayload(<String, BoardRect>{}), isNull);
+    });
+
+    test('payload is bounded to 40 entries', () {
+      final many = <String, BoardRect>{
+        for (var i = 0; i < 100; i++) 'e$i': BoardRect(i.toDouble(), 0, 0.1, 0.1),
+      };
+      final payload = RealtimeClient.boardBoundsPayload(many)!;
+      expect((payload['elements'] as List), hasLength(40));
     });
   });
 }

@@ -195,6 +195,13 @@ current_layout_profile: contextvars.ContextVar[LayoutProfile | None] = (
     contextvars.ContextVar("clasrum_board_layout_profile", default=None)
 )
 
+#: Real painted bounds reported by the Flutter client (element id -> Rect).
+#: Estimates reserve space; measurements keep the next block from leaving a
+#: huge empty band under a wrapped line that rendered shorter than reserved.
+current_measured_bounds: contextvars.ContextVar[dict[str, "Rect"] | None] = (
+    contextvars.ContextVar("clasrum_board_measured_bounds", default=None)
+)
+
 
 # ---------------------------------------------------------------------------
 # Configuration
@@ -688,6 +695,8 @@ def build_layout_state(
     """World layout state from a persisted document (legacy-projected)."""
     projected = project_document(document)
     state = LayoutState(config=config)
+    measured = current_measured_bounds.get() or {}
+    newest_measured: tuple[int, Rect] | None = None
     for element in projected.get("elements", []) or []:
         if not isinstance(element, Mapping):
             continue
@@ -696,9 +705,21 @@ def build_layout_state(
         rect = rect_from_element(element, config)
         if rect is None:
             continue
+        element_id = str(element.get("element_id") or "") or None
+        if element_id and element_id in measured:
+            raw = measured[element_id]
+            fitted_h = min(max(raw.h, config.min_height), config.safe_height)
+            fitted_y = min(max(config.top, raw.y), max(config.top, config.bottom - fitted_h))
+            rect = Rect(max(0.0, raw.x), _r(fitted_y), _r(max(raw.w, config.min_width)), _r(fitted_h))
+            try:
+                sequence = int(element.get("created_sequence") or 0)
+            except (TypeError, ValueError):
+                sequence = 0
+            if newest_measured is None or sequence >= newest_measured[0]:
+                newest_measured = (sequence, rect)
         state.add(
             rect,
-            element_id=str(element.get("element_id") or "") or None,
+            element_id=element_id,
             group_id=str(element.get("group_id")) if element.get("group_id") else None,
             parent_id=str(element.get("parent_id")) if element.get("parent_id") else None,
             kind=str(element.get("type") or "element"),
@@ -706,7 +727,15 @@ def build_layout_state(
     for rect in extra_occupied or ():
         state.add(rect, kind="reservation")
     cursor = _latest_layout_cursor(projected)
-    if cursor is not None:
+    if newest_measured is not None:
+        # A measured block is shorter than its reservation: continue right
+        # under the ink instead of under the empty reserved band.
+        measured_rect = newest_measured[1]
+        state.set_cursor(
+            measured_rect.x,
+            measured_rect.y2 + config.element_gap,
+        )
+    elif cursor is not None:
         state.set_cursor(cursor[0], cursor[1])
     elif state.entries:
         # Deterministic fallback: continue below the newest content.
@@ -1010,10 +1039,14 @@ class BlackboardLayoutManager:
     def _element_rect(self, element_id: Any) -> Rect | None:
         if not element_id:
             return None
+        measured = current_measured_bounds.get() or {}
         for element in self.document.get("elements", []) or []:
             if not isinstance(element, Mapping):
                 continue
             if element.get("element_id") == element_id and element.get("removed_at_sequence") is None:
+                if str(element_id) in measured:
+                    raw = measured[str(element_id)]
+                    return Rect(raw.x, raw.y, raw.w, min(raw.h, self.config.safe_height))
                 return rect_from_element(element, self.config)
         return None
 
@@ -1251,6 +1284,7 @@ __all__ = [
     "build_layout_state",
     "current_exclusion_rect",
     "current_layout_profile",
+    "current_measured_bounds",
     "estimate_equation_size",
     "estimate_table_size",
     "estimate_text_size",

@@ -403,3 +403,16 @@ async def test_final_tutor_transcript_tracks_question_without_crashing() -> None
         }
     )
     assert session._last_tutor_text_was_question is False
+
+
+async def test_measured_bounds_are_clamped_and_stored(make_lesson, seeded_student) -> None:
+    lesson = await make_lesson(seeded_student)
+    session, _ws, _grok = _session(lesson["id"])
+    await session._store_measured_bounds(
+        [
+            {"element_id": "e1", "bounds": {"x": -1, "y": 0.9, "w": 0.5, "h": 1.5}},
+            {"element_id": "bad", "bounds": {"x": "no"}},
+        ]
+    )
+    assert session.measured_bounds["e1"] == (0.0, 0.9, 0.5, 1.0)
+    assert "bad" not in session.measured_bounds

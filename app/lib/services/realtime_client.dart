@@ -389,6 +389,33 @@ class RealtimeClient extends ChangeNotifier {
     });
   }
 
+  /// Report real painted world bounds so the backend can place the next
+  /// block against the ink instead of its conservative reservation.
+  Future<void> reportBoardBounds(Map<String, BoardRect> bounds) async {
+    final payload = boardBoundsPayload(bounds);
+    if (payload == null) return;
+    await _send(payload);
+  }
+
+  @visibleForTesting
+  static Map<String, dynamic>? boardBoundsPayload(
+    Map<String, BoardRect> bounds, {
+    int limit = 40,
+  }) {
+    final elements = <Map<String, dynamic>>[];
+    for (final entry in bounds.entries) {
+      if (entry.key.isEmpty) continue;
+      if (entry.value.isEmpty) continue;
+      elements.add(<String, dynamic>{
+        'element_id': entry.key,
+        'bounds': entry.value.toJson(),
+      });
+      if (elements.length >= limit) break;
+    }
+    if (elements.isEmpty) return null;
+    return <String, dynamic>{'type': 'board.bounds_report', 'elements': elements};
+  }
+
   /// Request backfill of events after [afterSequence] (used on reconnect/gap).
   Future<void> backfill({required int afterSequence}) async {
     await _send({'type': 'board.backfill', 'after_sequence': afterSequence});

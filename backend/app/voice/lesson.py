@@ -23,6 +23,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -97,6 +98,7 @@ CLIENT_BOARD_REQUEST_SNAPSHOT = "board.request_snapshot"
 CLIENT_BOARD_BACKFILL = "board.backfill"
 CLIENT_BOARD_CLEAR = "board.clear"
 CLIENT_BOARD_LAYOUT_CONTEXT = "board.layout_context"
+CLIENT_BOARD_BOUNDS_REPORT = "board.bounds_report"
 CLIENT_PING = "ping"
 
 CLOSE_SUPERSEDED = 4001
@@ -148,6 +150,7 @@ CLIENT_MESSAGE_TYPES = frozenset(
         CLIENT_BOARD_BACKFILL,
         CLIENT_BOARD_CLEAR,
         CLIENT_BOARD_LAYOUT_CONTEXT,
+        CLIENT_BOARD_BOUNDS_REPORT,
         CLIENT_PING,
         "mic.diag",
     }
@@ -264,6 +267,8 @@ class LessonVoiceSession:
     tutor_transcript_buffer: dict[str, str] = field(default_factory=dict)
     exclusion_rect: tuple[float, float, float, float] | None = None
     layout_viewport: tuple[float, float] | None = None
+    #: Real painted bounds reported by the client (element id -> world rect).
+    measured_bounds: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     #: Adaptive mic noise gate; speech confirmation for barge-in.
     _noise_gate: AdaptiveNoiseGate = field(default_factory=AdaptiveNoiseGate)
     _recent_level: float = 0.0
@@ -400,6 +405,21 @@ class LessonVoiceSession:
                 if str(metadata.get("teaching_mode") or "") == "solution_only"
                 else "detailed"
             )
+            metadata = lesson.session_metadata if isinstance(lesson.session_metadata, dict) else {}
+            raw_bounds = metadata.get("board_bounds")
+            if isinstance(raw_bounds, dict):
+                for key, value in list(raw_bounds.items())[-200:]:
+                    if not isinstance(value, Mapping):
+                        continue
+                    try:
+                        self.measured_bounds[str(key)] = (
+                            float(value.get("x", 0)),
+                            float(value.get("y", 0)),
+                            float(value.get("w", 0)),
+                            float(value.get("h", 0)),
+                        )
+                    except (TypeError, ValueError):
+                        continue
             self.lesson_detail = detail
         return {
             "detail": self.lesson_detail,
@@ -595,6 +615,8 @@ class LessonVoiceSession:
                         await get_board_snapshot(db, lesson, include_events=True)
                     )
                     await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope})
+        elif mtype == CLIENT_BOARD_BOUNDS_REPORT:
+            await self._store_measured_bounds(message.get("elements"))
         elif mtype == CLIENT_BOARD_BACKFILL:
             after = int(message.get("after_sequence") or 0)
             logger.info("board backfill requested lesson=%s after=%s", self.lesson_id, after)
@@ -648,6 +670,55 @@ class LessonVoiceSession:
             logger.debug("mic.diag lesson=%s %s", self.lesson_id, raw[:400])
         else:
             logger.debug("ignoring client message type=%s lesson=%s", mtype, self.lesson_id)
+
+    async def _store_measured_bounds(self, elements: Any) -> None:
+        """Persist the client's real painted bounds (bounded, best effort)."""
+        if not isinstance(elements, list):
+            return
+        changed = False
+        for item in elements[:40]:
+            if not isinstance(item, Mapping):
+                continue
+            element_id = str(item.get("element_id") or "")
+            box = item.get("bounds")
+            if not element_id or not isinstance(box, Mapping):
+                continue
+            try:
+                rect = (
+                    float(box.get("x", 0)),
+                    float(box.get("y", 0)),
+                    float(box.get("w", 0)),
+                    float(box.get("h", 0)),
+                )
+            except (TypeError, ValueError):
+                continue
+            if not all(math.isfinite(value) for value in rect):
+                continue
+            if rect[2] <= 0 or rect[3] <= 0:
+                continue
+            self.measured_bounds[element_id] = (
+                max(0.0, rect[0]),
+                min(max(0.0, rect[1]), 1.0),
+                rect[2],
+                min(rect[3], 1.0),
+            )
+            changed = True
+        if not changed:
+            return
+        while len(self.measured_bounds) > 200:
+            self.measured_bounds.pop(next(iter(self.measured_bounds)))
+        try:
+            async with session_scope() as db:
+                lesson = await db.get(Lesson, self.lesson_id)
+                if lesson is not None:
+                    metadata = dict(lesson.session_metadata or {})
+                    metadata["board_bounds"] = {
+                        key: {"x": value[0], "y": value[1], "w": value[2], "h": value[3]}
+                        for key, value in self.measured_bounds.items()
+                    }
+                    lesson.session_metadata = metadata
+        except Exception:  # pragma: no cover - bounds are an optimization
+            logger.warning("measured bounds persist failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _clear_board(self) -> None:
         try:
@@ -961,6 +1032,13 @@ class LessonVoiceSession:
         if self.layout_viewport is not None:
             layout.current_layout_profile.set(
                 layout.LayoutProfile.from_viewport(*self.layout_viewport)
+            )
+        if self.measured_bounds:
+            layout.current_measured_bounds.set(
+                {
+                    key: layout.Rect(value[0], value[1], value[2], value[3])
+                    for key, value in self.measured_bounds.items()
+                }
             )
         output = self.tool_results.get(call.call_id)
         if output is None and call.name == DRAW_TOOL_NAME and call.call_id not in self.detached_draws:
