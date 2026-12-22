@@ -163,6 +163,22 @@ async def create_lesson(
     session_metadata: dict[str, Any] = {
         "teaching_mode": request.teaching_mode or "detailed",
     }
+    # Resolve the Teaching Methodology Engine once, at creation, and persist
+    # the immutable snapshot. Resuming a lesson restores this exact snapshot.
+    from app.teaching_profiles import registry as teaching_profiles
+
+    session_metadata.update(
+        teaching_profiles.lesson_profile_metadata(
+            request.subject_category,
+            request.teaching_methodology,
+            request.lesson_objective,
+            request.objective_mode,
+        )
+    )
+    if request.student_question and request.student_question.strip():
+        session_metadata["teaching_profile"]["student_question"] = (
+            request.student_question.strip()[:4000]
+        )
     if images_as_text:
         session_metadata["image_described"] = True
     elif request.images:

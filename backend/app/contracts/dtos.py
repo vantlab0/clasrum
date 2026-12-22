@@ -249,6 +249,13 @@ class CreateLessonRequest(WireModel):
     # or "solution_only" (greeting, question on the board first, then straight
     # to the solution with no intuition/warm-up teaching).
     teaching_mode: Literal["solution_only", "detailed"] = "detailed"
+    # Teaching Methodology Engine selections (validated against the registry;
+    # unknown ids fall back safely there).
+    subject_category: str | None = Field(default=None, max_length=64)
+    teaching_methodology: str | None = Field(default=None, max_length=64)
+    lesson_objective: str | None = Field(default=None, max_length=32)
+    objective_mode: str | None = Field(default=None, max_length=32)
+    student_question: str | None = Field(default=None, max_length=4000)
 
     @field_validator("images", mode="before")
     @classmethod

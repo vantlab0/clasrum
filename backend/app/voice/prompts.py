@@ -28,6 +28,10 @@ def build_tutor_instructions(
     pending_question: Mapping[str, Any] | None = None,
     board_cursor: list[str] | None = None,
     teaching_mode: str = "detailed",
+    teaching_profile: Any = None,
+    lesson_objective: str = "learn_topic",
+    objective_mode: str | None = None,
+    student_question: str = "",
 ) -> str:
     """Build the Grok session instructions for one classroom lesson."""
     name = _line(student_display_name, 40)
@@ -105,6 +109,48 @@ def build_tutor_instructions(
             "speech. Put only the essential solution lines on the board.",
             "",
         ])
+    if teaching_profile is not None:
+        pattern = " -> ".join(str(step) for step in teaching_profile.teaching_pattern)
+        objective_line = f"- Objective: {lesson_objective}"
+        if objective_mode:
+            objective_line += f" ({objective_mode})"
+        parts.extend([
+            "TEACHING METHODOLOGY (fixed for this lesson, never switch):",
+            f"- Subject: {teaching_profile.subject_category}",
+            f"- Methodology: {teaching_profile.name} "
+            f"({teaching_profile.id} v{teaching_profile.version})",
+            objective_line,
+            f"- Teaching pattern: {pattern}",
+            f"- Board strategy: {teaching_profile.board_strategy}",
+            f"- Diagrams: {teaching_profile.diagram_policy}",
+            f"- Calculations: {teaching_profile.calculation_policy}",
+            f"- Interaction: {teaching_profile.interaction_policy}",
+            f"- Voice delivery: {teaching_profile.grok_delivery}",
+            f"- Assessment: {teaching_profile.assessment_policy}",
+        ])
+        if teaching_profile.restrictions:
+            parts.append(
+                "- Restrictions: " + "; ".join(teaching_profile.restrictions)
+            )
+        if lesson_objective == "solve_question":
+            mode_rules = {
+                "understand": "Clarify what the question asks and the given information; do not solve it yet.",
+                "guided": "Guide the student: ask before each major step and let them attempt it.",
+                "worked": "Give a complete, structured worked solution with every important step explained.",
+                "exam": "Show the exam-style structure, working and answer presentation that earns marks.",
+                "check": "Ask for the student's attempt, check it, keep correct working and correct the rest.",
+            }
+            rule = mode_rules.get(objective_mode or "")
+            if rule:
+                parts.append(f"- Objective behaviour: {rule}")
+        elif lesson_objective == "exam_prep":
+            parts.append(
+                "- Objective behaviour: prioritise examinable concepts, exam-style questions, "
+                "common mistakes and understanding checks."
+            )
+        if student_question:
+            parts.append(f"- Student's question: {_line(student_question, 1200)}")
+        parts.append("")
     parts.extend([
         f"LESSON TOPIC: {_line(topic, 300)}",
     ])

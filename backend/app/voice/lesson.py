@@ -280,6 +280,10 @@ class LessonVoiceSession:
     transcript_cursor: int = 0
     learning_description: str | None = None
     teaching_mode: str = "detailed"
+    teaching_profile: Any = None
+    lesson_objective: str = "learn_topic"
+    objective_mode: str | None = None
+    student_question: str = ""
     lesson_detail: dict[str, Any] = field(default_factory=dict)
 
     # tutoring-time billing + provider usage
@@ -407,6 +411,15 @@ class LessonVoiceSession:
                 if str(metadata.get("teaching_mode") or "") == "solution_only"
                 else "detailed"
             )
+            from app.teaching_profiles import registry as teaching_profiles
+
+            self.teaching_profile = teaching_profiles.profile_for_lesson(metadata)
+            self.lesson_objective, self.objective_mode = (
+                teaching_profiles.objective_for_lesson(metadata)
+            )
+            stored_profile = metadata.get("teaching_profile")
+            if isinstance(stored_profile, Mapping):
+                self.student_question = str(stored_profile.get("student_question") or "")
             metadata = lesson.session_metadata if isinstance(lesson.session_metadata, dict) else {}
             raw_bounds = metadata.get("board_bounds")
             if isinstance(raw_bounds, dict):
@@ -480,6 +493,10 @@ class LessonVoiceSession:
             pending_question=detail.get("pending_question"),
             board_cursor=board_cursor,
             teaching_mode=self.teaching_mode,
+            teaching_profile=self.teaching_profile,
+            lesson_objective=self.lesson_objective,
+            objective_mode=self.objective_mode,
+            student_question=self.student_question,
         )
         config = GrokSessionConfig(
             instructions=instructions,

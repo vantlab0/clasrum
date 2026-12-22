@@ -107,3 +107,127 @@ def test_catalog_exposes_subjects_methodologies_and_objectives() -> None:
     assert {m["code"] for m in solve["modes"]} == {
         "understand", "guided", "worked", "exam", "check"
     }
+
+
+async def test_catalog_endpoint_exposes_only_display_metadata(
+    client, seeded_student, auth_headers
+) -> None:
+    import json
+
+    response = await client.get(
+        "/api/v1/teaching-profiles", headers=auth_headers(seeded_student)
+    )
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["version"] == registry.REGISTRY_VERSION
+    assert len(data["subjects"]) == 10
+    assert {o["code"] for o in data["objectives"]} == {
+        "learn_topic", "solve_question", "exam_prep"
+    }
+    raw = json.dumps(data)
+    for private in ("board_strategy", "grok_delivery", "assessment_policy", "qwen_rules"):
+        assert private not in raw
+
+
+async def test_lesson_creation_persists_and_restores_the_snapshot(
+    client, seeded_student, auth_headers
+) -> None:
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    created = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Newton's forces",
+            "learning_level": "high_school",
+            "duration_minutes": 20,
+            "subject_category": "physics_engineering",
+            "teaching_methodology": "visual",
+            "lesson_objective": "solve_question",
+            "objective_mode": "guided",
+            "student_question": "Why does the normal force point up?",
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert created.status_code == 200, created.text
+    lesson_id = created.json()["id"]
+    async with session_scope() as db:
+        lesson = await db.get(Lesson, lesson_id)
+        metadata = dict(lesson.session_metadata or {})
+    stored = metadata["teaching_profile"]
+    assert stored["id"] == "physics_engineering.visual"
+    assert stored["version"] == registry.REGISTRY_VERSION
+    assert stored["objective"] == "solve_question"
+    assert stored["objective_mode"] == "guided"
+    assert stored["student_question"].startswith("Why does")
+    restored = registry.profile_for_lesson(metadata)
+    assert restored.id == "physics_engineering.visual"
+    assert restored.board_strategy == registry.resolve(
+        "physics_engineering", "visual"
+    ).board_strategy
+    assert registry.objective_for_lesson(metadata) == ("solve_question", "guided")
+
+
+async def test_invalid_profile_ids_fall_back_without_crashing_creation(
+    client, seeded_student, auth_headers
+) -> None:
+    from app.db.models import Lesson
+    from app.db.session import session_scope
+
+    created = await client.post(
+        "/api/v1/lessons",
+        json={
+            "topic": "Anything",
+            "learning_level": "high_school",
+            "duration_minutes": 15,
+            "subject_category": "not_a_subject",
+            "teaching_methodology": "not_a_method",
+            "lesson_objective": "not_an_objective",
+            "objective_mode": "not_a_mode",
+        },
+        headers=auth_headers(seeded_student),
+    )
+    assert created.status_code == 200, created.text
+    async with session_scope() as db:
+        lesson = await db.get(Lesson, created.json()["id"])
+        stored = (lesson.session_metadata or {})["teaching_profile"]
+    assert stored["id"] in registry.PROFILES
+    assert stored["objective"] == "learn_topic"
+    assert stored["objective_mode"] is None
+
+
+def test_grok_instructions_are_methodology_specific() -> None:
+    from app.voice.prompts import build_tutor_instructions
+
+    steps = build_tutor_instructions(
+        topic="Differentiate x squared",
+        teaching_profile=registry.resolve("mathematics", "step_by_step"),
+        lesson_objective="learn_topic",
+    )
+    applied = build_tutor_instructions(
+        topic="Differentiate x squared",
+        teaching_profile=registry.resolve("mathematics", "real_world"),
+        lesson_objective="learn_topic",
+    )
+    assert "TEACHING METHODOLOGY" in steps
+    assert "Step-by-step calculations" in steps
+    assert "Real-world / applied mathematics" in applied
+    assert steps != applied
+    assert "never switch" in steps.lower()
+
+
+def test_guided_objective_changes_grok_behaviour() -> None:
+    from app.voice.prompts import build_tutor_instructions
+
+    profile = registry.resolve("mathematics", "problem_solving")
+    guided = build_tutor_instructions(
+        topic="A hard integral", teaching_profile=profile,
+        lesson_objective="solve_question", objective_mode="guided",
+    )
+    worked = build_tutor_instructions(
+        topic="A hard integral", teaching_profile=profile,
+        lesson_objective="solve_question", objective_mode="worked",
+    )
+    assert "ask before each major step" in guided.lower()
+    assert "complete, structured worked solution" in worked.lower()
+    assert guided != worked

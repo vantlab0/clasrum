@@ -10,6 +10,7 @@ from app.api import (
     me,
     notes,
     subscription,
+    teaching_profiles,
     uploads,
     webhooks,
 )
@@ -19,6 +20,7 @@ api_router.include_router(auth.router)
 api_router.include_router(me.router)
 api_router.include_router(lessons.router)
 api_router.include_router(notes.router)
+api_router.include_router(teaching_profiles.router)
 api_router.include_router(billing.router)
 api_router.include_router(billing.webhook_router)
 api_router.include_router(ai.router)
