@@ -424,25 +424,42 @@ class BoardTools:
                 document,
                 extra_occupied=layout.active_reservations(lesson_id),
             )
-            heading_count = sum(
-                1
+            existing_headings = {
+                str((element.get("payload") or {}).get("text") or "")
+                .strip()
+                .lower()
+                .rstrip(".!:")
                 for element in document.get("elements", [])
                 if element.get("removed_at_sequence") is None
                 and element.get("type") == EVENT_WRITE_HEADING
-            )
+            }
+            heading_count = len(existing_headings)
             planned: list[tuple[dict[str, Any], layout.Rect]] = []
             # Plan every block before committing anything: a bad table cannot
             # leave half a write behind.
             for block in args.blocks:
                 event_type, payload = self._block_payload(block, args.group_id)
                 if event_type == EVENT_WRITE_HEADING:
-                    if heading_count >= MAX_HEADINGS_PER_SESSION:
+                    key = (
+                        str(payload.get("text") or "")
+                        .strip()
+                        .lower()
+                        .rstrip(".!:")
+                    )
+                    if key and key in existing_headings:
+                        # The same title twice is the most visible board defect;
+                        # keep the words once as emphasized body text.
+                        event_type = EVENT_WRITE_TEXT
+                        payload = {**payload, "style": "body", "bold": True}
+                    elif heading_count >= MAX_HEADINGS_PER_SESSION:
                         # Keep the content, lose the heading: the board stays
                         # readable instead of becoming a stack of titles.
                         event_type = EVENT_WRITE_TEXT
                         payload = {**payload, "style": "body", "bold": True}
                     else:
                         heading_count += 1
+                        if key:
+                            existing_headings.add(key)
                 try:
                     placed = manager.place_payload(payload, kind=event_type)
                 except layout.LayoutNoSpaceError:

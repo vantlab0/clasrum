@@ -306,3 +306,22 @@ async def test_board_accepts_one_short_formula_per_call(
     assert first["ok"] and second["ok"]
     assert len(first["events"]) == 1
     assert len(second["events"]) == 1
+
+
+async def test_duplicate_heading_is_written_once(make_lesson, seeded_student) -> None:
+    lesson = await make_lesson(seeded_student)
+    tools = BoardTools(BoardService())
+    async with session_scope() as db:
+        first = await tools.execute(
+            db, lesson["id"], WRITE_TOOL_NAME,
+            json.dumps({"blocks": [{"kind": "heading", "text": "Newton's Second Law"}]}),
+        )
+        second = await tools.execute(
+            db, lesson["id"], WRITE_TOOL_NAME,
+            json.dumps({"blocks": [{"kind": "heading", "text": "newton's second law"}]}),
+        )
+        events = await BoardService().get_events(db, lesson["id"])
+    assert first["ok"] and second["ok"]
+    types = [event.type for event in events]
+    assert types.count("write_heading") == 1
+    assert types.count("write_text") == 1
