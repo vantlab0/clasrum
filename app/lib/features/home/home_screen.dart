@@ -187,6 +187,11 @@ class _HomeScreenState extends State<HomeScreen> {
     String? topic,
     String? description,
     String teachingMode = 'detailed',
+    String? subjectCategory,
+    String? teachingMethodology,
+    String? lessonObjective,
+    String? objectiveMode,
+    String? studentQuestion,
   }) async {
     _teachingMode = teachingMode == 'solution_only' ? 'solution_only' : 'detailed';
     final resolvedTopic = (topic ?? _topicController.text).trim();
@@ -228,6 +233,12 @@ class _HomeScreenState extends State<HomeScreen> {
           'topic': resolvedTopic,
           'learning_level': _level,
           'teaching_mode': _teachingMode,
+          if (subjectCategory != null) 'subject_category': subjectCategory,
+          if (teachingMethodology != null) 'teaching_methodology': teachingMethodology,
+          if (lessonObjective != null) 'lesson_objective': lessonObjective,
+          if (objectiveMode != null) 'objective_mode': objectiveMode,
+          if (studentQuestion != null && studentQuestion.trim().isNotEmpty)
+            'student_question': studentQuestion.trim(),
           // No duration_minutes: the server estimates lesson length with
           // the text model from topic/level/description.
           if (resolvedDescription.isNotEmpty)
@@ -741,6 +752,8 @@ class _HomeScreenState extends State<HomeScreen> {
       context: context,
       title: 'Lesson setup',
       builder: (_) => _LessonConfigSheet(
+        config: widget.config,
+        storage: widget.storage,
         initialTeachingMode: _teachingMode,
         initialTopic: _topicController.text,
         initialDescription: _descriptionController.text,
@@ -774,11 +787,21 @@ class _HomeScreenState extends State<HomeScreen> {
           required topic,
           required description,
           required teachingMode,
+          subjectCategory,
+          teachingMethodology,
+          lessonObjective,
+          objectiveMode,
+          studentQuestion,
         }) =>
             _createLesson(
           topic: topic,
           description: description,
           teachingMode: teachingMode,
+          subjectCategory: subjectCategory,
+          teachingMethodology: teachingMethodology,
+          lessonObjective: lessonObjective,
+          objectiveMode: objectiveMode,
+          studentQuestion: studentQuestion,
         ),
       ),
     );
@@ -1265,6 +1288,8 @@ class _LessonConfigSheet extends StatefulWidget {
     required this.onGenerateDescription,
     required this.onAwaitImageDescription,
     required this.onStart,
+    required this.config,
+    required this.storage,
   });
 
   final String initialTeachingMode;
@@ -1282,10 +1307,17 @@ class _LessonConfigSheet extends StatefulWidget {
   /// Waits for any in-flight image description and returns its text, so
   /// Start can hold (spinner) until the textarea is filled, then proceed.
   final Future<String?> Function() onAwaitImageDescription;
+  final AppConfig config;
+  final AppStorage storage;
   final Future<String?> Function({
     required String topic,
     required String description,
     required String teachingMode,
+    String? subjectCategory,
+    String? teachingMethodology,
+    String? lessonObjective,
+    String? objectiveMode,
+    String? studentQuestion,
   }) onStart;
 
   @override
@@ -1299,6 +1331,10 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
   bool _generating = false;
   bool _starting = false;
   late String _teachingMode;
+  String? _subjectCategory;
+  String? _teachingMethodology;
+  String? _lessonObjective;
+  String? _objectiveMode;
   String? _error;
 
   @override
@@ -1367,6 +1403,13 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
         topic: _topicController.text,
         description: _descriptionController.text,
         teachingMode: _teachingMode,
+        subjectCategory: _subjectCategory,
+        teachingMethodology: _teachingMethodology,
+        lessonObjective: _lessonObjective,
+        objectiveMode: _objectiveMode,
+        studentQuestion: _lessonObjective == 'solve_question'
+            ? _topicController.text
+            : null,
       );
       if (!mounted || error == null) return;
       // The parent mirrors this error too; keep the sheet open so it is visible.
@@ -1528,6 +1571,20 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
             ),
           ],
           const SizedBox(height: 22),
+          _label('SUBJECT & METHODOLOGY'),
+          _TeachingProfilePicker(
+            config: widget.config,
+            storage: widget.storage,
+            onChanged: (subject, methodology, objective, mode) {
+              setState(() {
+                _subjectCategory = subject;
+                _teachingMethodology = methodology;
+                _lessonObjective = objective;
+                _objectiveMode = mode;
+              });
+            },
+          ),
+          const SizedBox(height: 18),
           _label('TEACHING MODE'),
           const SizedBox(height: 10),
           Row(
@@ -2108,3 +2165,250 @@ String? _titleFromFileName(String? name) {
 }
 
 
+
+
+/// Compact, backend-driven subject / methodology / objective selector.
+class _TeachingProfilePicker extends StatefulWidget {
+  const _TeachingProfilePicker({
+    required this.config,
+    required this.storage,
+    required this.onChanged,
+  });
+
+  final AppConfig config;
+  final AppStorage storage;
+  final void Function(String? subject, String? methodology, String? objective, String? mode) onChanged;
+
+  @override
+  State<_TeachingProfilePicker> createState() => _TeachingProfilePickerState();
+}
+
+class _TeachingProfilePickerState extends State<_TeachingProfilePicker> {
+  bool _loading = true;
+  String? _error;
+  Map<String, dynamic>? _catalog;
+  String? _subject;
+  String? _methodology;
+  String _objective = 'learn_topic';
+  String? _mode;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      final token = widget.storage.token;
+      final response = await http.get(
+        widget.config.apiUri('/teaching-profiles'),
+        headers: <String, String>{
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        },
+      );
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final catalog = convert.jsonDecode(convert.utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        setState(() {
+          _catalog = catalog;
+          _loading = false;
+          _selectSubject((catalog['subjects'] as List?)?.firstOrNull?['code']?.toString());
+        });
+      } else {
+        setState(() {
+          _loading = false;
+          _error = 'Could not load teaching options (HTTP ${response.statusCode}).';
+        });
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _loading = false;
+          _error = friendlyErrorMessage(error);
+        });
+      }
+    }
+  }
+
+  List<Map<String, dynamic>> get _subjects =>
+      ((_catalog?['subjects'] as List?) ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  Map<String, dynamic>? get _subjectEntry {
+    for (final subject in _subjects) {
+      if (subject['code'] == _subject) return subject;
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> get _methodologies =>
+      ((_subjectEntry?['methodologies'] as List?) ?? const <dynamic>[])
+          .whereType<Map>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  Map<String, dynamic>? get _objectiveEntry {
+    for (final item in ((_catalog?['objectives'] as List?) ?? const <dynamic>[])) {
+      if (item is Map && item['code'] == _objective) return Map<String, dynamic>.from(item);
+    }
+    return null;
+  }
+
+  void _selectSubject(String? code) {
+    _subject = code;
+    final available = _methodologies.map((m) => m['code']).toSet();
+    if (!available.contains(_methodology)) {
+      _methodology = _methodologies.isEmpty ? null : _methodologies.first['code']?.toString();
+    }
+    _notify();
+  }
+
+  void _notify() {
+    widget.onChanged(_subject, _methodology, _objective,
+        _objective == 'solve_question' ? _mode : null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          children: <Widget>[
+            SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 10),
+            Text('Loading teaching options…',
+                style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5)),
+          ],
+        ),
+      );
+    }
+    if (_error != null) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(_error!,
+                  style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5)),
+            ),
+            TextButton(onPressed: _load, child: const Text('Retry')),
+          ],
+        ),
+      );
+    }
+    final modes = (_objectiveEntry?['modes'] as List?) ?? const <dynamic>[];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _dropdown(
+          value: _subject,
+          hint: 'Subject',
+          items: _subjects
+              .map((subject) => DropdownMenuItem<String>(
+                    value: subject['code']?.toString(),
+                    child: Text(subject['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                  ))
+              .toList(growable: false),
+          onChanged: (value) => setState(() => _selectSubject(value)),
+        ),
+        const SizedBox(height: 8),
+        _dropdown(
+          value: _methodology,
+          hint: 'Teaching methodology',
+          items: _methodologies
+              .map((method) => DropdownMenuItem<String>(
+                    value: method['code']?.toString(),
+                    child: Text(method['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                  ))
+              .toList(growable: false),
+          onChanged: (value) => setState(() {
+            _methodology = value;
+            _notify();
+          }),
+        ),
+        if (_methodologies.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 4, left: 4),
+            child: Text(
+              _methodologies.firstWhere((m) => m['code'] == _methodology,
+                  orElse: () => _methodologies.first)['description']?.toString() ?? '',
+              style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 11),
+            ),
+          ),
+        const SizedBox(height: 8),
+        _dropdown(
+          value: _objective,
+          hint: 'Lesson objective',
+          items: ((_catalog?['objectives'] as List?) ?? const <dynamic>[])
+              .whereType<Map>()
+              .map((item) => DropdownMenuItem<String>(
+                    value: item['code']?.toString(),
+                    child: Text(item['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                  ))
+              .toList(growable: false),
+          onChanged: (value) => setState(() {
+            _objective = value ?? 'learn_topic';
+            _mode = modes.isEmpty ? null : ((modes.first as Map)['code']?.toString());
+            _notify();
+          }),
+        ),
+        if (_objective == 'solve_question' && modes.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 8),
+          _dropdown(
+            value: _mode ?? ((modes.first as Map)['code']?.toString()),
+            hint: 'How should we solve it?',
+            items: modes
+                .whereType<Map>()
+                .map((item) => DropdownMenuItem<String>(
+                      value: item['code']?.toString(),
+                      child: Text(item['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
+                    ))
+                .toList(growable: false),
+            onChanged: (value) => setState(() {
+              _mode = value;
+              _notify();
+            }),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _dropdown({
+    required String? value,
+    required String hint,
+    required List<DropdownMenuItem<String>> items,
+    required ValueChanged<String?> onChanged,
+  }) {
+    return DropdownButtonFormField<String>(
+      initialValue: value,
+      isDense: true,
+      isExpanded: true,
+      hint: Text(hint, style: const TextStyle(fontSize: 13)),
+      style: const TextStyle(color: AppColors.primary, fontSize: 13),
+      decoration: InputDecoration(
+        filled: true,
+        fillColor: AppColors.softWhite,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: AppColors.silver),
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: AppColors.silver),
+        ),
+      ),
+      items: items,
+      onChanged: onChanged,
+    );
+  }
+}
