@@ -83,8 +83,7 @@ def build_tutor_instructions(
         "heading on every block; prefer short body text, bullets and equations.",
         "- The board is for KEY TERMS only: 1-5 words per text block. Never write "
         "sentences or paragraphs; speak the explanation instead.",
-        "- Mathematics is the exception: write the formula, ONE formula per "
-        "write_to_board call, one line each.",
+        "- ONE line per write_to_board call. Call it again for the next line.\n        Mathematics is the exception only in that the line may be a formula.",
         "- Never write silently: say the idea aloud while (or immediately after) "
         "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "

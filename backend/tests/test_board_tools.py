@@ -53,26 +53,27 @@ def test_exactly_two_tool_schemas() -> None:
 async def test_write_persists_structured_blocks(make_lesson, seeded_student) -> None:
     lesson = await make_lesson(seeded_student)
     tools = BoardTools(BoardService())
-    arguments = json.dumps(
+    blocks = [
+        {"kind": "heading", "text": "Newton's Second Law"},
         {
-            "blocks": [
-                {"kind": "heading", "text": "Newton's Second Law"},
-                {
-                    "kind": "paragraph",
-                    "text": "The net force on an object equals mass times acceleration.",
-                },
-                {"kind": "equation", "latex": "F = m a"},
-                {
-                    "kind": "bullet_list",
-                    "items": ["Force is a vector", "Mass resists acceleration"],
-                },
-            ]
-        }
-    )
+            "kind": "paragraph",
+            "text": "Force equals mass times acceleration",
+        },
+        {"kind": "equation", "latex": "F = m a"},
+        {
+            "kind": "bullet_list",
+            "items": ["Force is a vector", "Mass resists acceleration"],
+        },
+    ]
     async with session_scope() as db:
-        result = await tools.execute(db, lesson["id"], WRITE_TOOL_NAME, arguments)
-    assert result["ok"], result
-    assert len(result["events"]) == 4
+        results = [
+            await tools.execute(
+                db, lesson["id"], WRITE_TOOL_NAME, json.dumps({"blocks": [block]})
+            )
+            for block in blocks
+        ]
+    assert all(result["ok"] for result in results), results
+    assert sum(len(result["events"]) for result in results) == 4
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson["id"])
     assert len(events) == 4
@@ -87,16 +88,14 @@ async def test_write_persists_structured_blocks(make_lesson, seeded_student) -> 
 async def test_write_advances_world_when_column_is_full(make_lesson, seeded_student) -> None:
     lesson = await make_lesson(seeded_student)
     tools = BoardTools(BoardService())
-    blocks = [
-        {"kind": "paragraph", "text": " ".join(["long explanation"] * 6), "font_scale": 1.0}
-    ] * 4
+    block = {"kind": "paragraph", "text": " ".join(["long explanation"] * 6)}
     async with session_scope() as db:
-        for round_index in range(3):
+        for round_index in range(12):
             result = await tools.execute(
                 db,
                 lesson["id"],
                 WRITE_TOOL_NAME,
-                json.dumps({"blocks": blocks, "group_id": f"round-$round_index"}),
+                json.dumps({"blocks": [block], "group_id": f"round-$round_index"}),
             )
             assert result["ok"], result
     async with session_scope() as db:
@@ -227,14 +226,15 @@ async def test_write_then_draw_do_not_overlap(make_lesson, seeded_student) -> No
 async def test_heading_cap_downgrades_extra_headings(make_lesson, seeded_student) -> None:
     lesson = await make_lesson(seeded_student)
     tools = BoardTools(BoardService())
-    blocks = [
-        {"kind": "heading", "text": f"Heading number {i}"} for i in range(4)
-    ]
     async with session_scope() as db:
-        result = await tools.execute(
-            db, lesson["id"], WRITE_TOOL_NAME, json.dumps({"blocks": blocks})
-        )
-    assert result["ok"], result
+        for index in range(4):
+            result = await tools.execute(
+                db,
+                lesson["id"],
+                WRITE_TOOL_NAME,
+                json.dumps({"blocks": [{"kind": "heading", "text": f"Heading number {index}"}]}),
+            )
+            assert result["ok"], result
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson["id"])
     types = [event.type for event in events]
@@ -284,7 +284,7 @@ async def test_board_rejects_paragraphs_and_extra_formulas(
     assert rejected["ok"] is False
     assert "too long" in rejected["message"]
     assert two_equations["ok"] is False
-    assert "ONE formula" in two_equations["message"]
+    assert two_equations["error"] == "invalid_arguments"
     assert too_many["ok"] is False
     assert events == []
 

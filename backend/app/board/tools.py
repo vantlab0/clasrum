@@ -56,7 +56,7 @@ MAX_TEXT = 5000
 MAX_LABEL = 200
 MAX_LATEX = 2000
 MAX_ITEMS = 24
-MAX_BLOCKS = 4
+MAX_BLOCKS = 1
 #: The board is a summary, not a transcript: one short key term/line per block.
 MAX_BOARD_TEXT_CHARS = 140
 MAX_BOARD_HEADING_CHARS = 60
@@ -253,11 +253,10 @@ def tool_schemas() -> list[dict[str, Any]]:
             WriteToBoardArgs,
             name=WRITE_TOOL_NAME,
             description=(
-                "Write the MINIMAL key content on the classroom board: 1-5 words per text "
-                "block, no sentences, no paragraphs (the explanation is spoken). Send "
-                "1-4 short blocks. Mathematics is the exception: send ONE formula "
-                "per call as an equation block. The server measures and places every "
-                "block; never send coordinates."
+                "Write ONE line on the classroom board per call: a key term (1-5 words) "
+                "or ONE formula. No sentences, no paragraphs (the explanation is "
+                "spoken). Call the tool again for each additional line. The server "
+                "measures and places the line; never send coordinates."
             ),
         ),
         _schema(
