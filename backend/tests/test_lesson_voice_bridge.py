@@ -46,6 +46,7 @@ class FakeGrok:
         self.events: list[dict[str, Any]] = list(events or [])
         self.audio: list[bytes] = []
         self.tool_outputs: list[tuple[str, str]] = []
+        self.texts: list[str] = []
         self.continuations = 0
         self.cancels = 0
         self.reconnects = 0
@@ -63,6 +64,9 @@ class FakeGrok:
 
     async def append_audio(self, data: bytes) -> None:
         self.audio.append(data)
+
+    async def send_text(self, text: str, *, role: str = "user") -> None:
+        self.texts.append(text)
 
     async def send_tool_output(
         self, call_id: str, output: str, *, request_continuation: bool = True
@@ -346,3 +350,34 @@ async def test_draw_is_acknowledged_before_generation_finishes() -> None:
     slow.release.set()
     await _drain(session)
     assert slow.calls == ["draw_on_board"]
+
+
+# ---------------------------------------------------------------------------
+# Continuation watchdog: the tutor must never write in silence forever
+# ---------------------------------------------------------------------------
+
+
+async def test_continuation_watchdog_nudges_silent_tutor(monkeypatch) -> None:
+    import app.voice.lesson as voice_lesson
+
+    monkeypatch.setattr(voice_lesson, "CONTINUATION_WATCHDOG_SECONDS", 0.01)
+    session, _ws, grok = _session()
+    session.active_response_id = None
+    session._student_turn_open = False
+    session._last_tutor_text_was_question = False
+    await session._continuation_watchdog("resp_1")
+    assert grok.continuations == 1
+    assert grok.texts and "Do not write silently" in grok.texts[0]
+
+
+async def test_continuation_watchdog_keeps_quiet_after_a_question(monkeypatch) -> None:
+    import app.voice.lesson as voice_lesson
+
+    monkeypatch.setattr(voice_lesson, "CONTINUATION_WATCHDOG_SECONDS", 0.01)
+    session, _ws, grok = _session()
+    session.active_response_id = None
+    session._student_turn_open = False
+    session._last_tutor_text_was_question = True
+    await session._continuation_watchdog("resp_2")
+    assert grok.continuations == 0
+    assert grok.texts == []

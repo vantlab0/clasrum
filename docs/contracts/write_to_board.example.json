@@ -13,18 +13,39 @@
       "bold": false,
       "highlight": false
     },
-    { "kind": "equation", "latex": "F = m a" },
     {
-      "kind": "bullet_list",
-      "items": ["Force is a vector", "Mass resists acceleration"]
+      "kind": "equation",
+      "latex": "F = m a"
     },
     {
       "kind": "table",
       "caption": "Units",
-      "columns": [{ "label": "Quantity" }, { "label": "Unit" }],
+      "columns": [
+        {
+          "label": "Quantity"
+        },
+        {
+          "label": "Unit"
+        }
+      ],
       "rows": [
-        [{ "text": "Force", "header": true }, { "text": "N" }],
-        [{ "text": "Mass" }, { "text": "kg" }]
+        [
+          {
+            "text": "Force",
+            "header": true
+          },
+          {
+            "text": "N"
+          }
+        ],
+        [
+          {
+            "text": "Mass"
+          },
+          {
+            "text": "kg"
+          }
+        ]
       ]
     }
   ],

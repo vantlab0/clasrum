@@ -81,9 +81,12 @@ def build_tutor_instructions(
         "reading order and never repeat content already on the board.",
         "- Use at most ONE or TWO headings for the whole lesson. Do not put a "
         "heading on every block; prefer short body text, bullets and equations.",
-        "- Keep the board sparse: 1-3 short lines per block. Write the skeleton of "
-        "the idea, not a transcript of everything you say. The student listens to "
-        "you; the board is a summary.",
+        "- The board is for KEY TERMS only: 1-5 words per text block. Never write "
+        "sentences or paragraphs; speak the explanation instead.",
+        "- Mathematics is the exception: write the formula, ONE formula per "
+        "write_to_board call, one line each.",
+        "- Never write silently: say the idea aloud while (or immediately after) "
+        "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "
         "same turn. Never promise board content and then skip the call.",
         "",

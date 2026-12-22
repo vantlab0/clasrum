@@ -56,7 +56,12 @@ MAX_TEXT = 5000
 MAX_LABEL = 200
 MAX_LATEX = 2000
 MAX_ITEMS = 24
-MAX_BLOCKS = 12
+MAX_BLOCKS = 4
+#: The board is a summary, not a transcript: one short key term/line per block.
+MAX_BOARD_TEXT_CHARS = 140
+MAX_BOARD_HEADING_CHARS = 60
+MAX_BOARD_BULLET_ITEM_CHARS = 60
+MAX_BOARD_BULLETS = 4
 #: Hard board cap: a lesson gets at most this many headings; later heading
 #: blocks are written as emphasized body text instead.
 MAX_HEADINGS_PER_SESSION = 2
@@ -120,7 +125,7 @@ class WriteBlock(ToolModel):
     ] = "paragraph"
     text: str | None = Field(default=None, max_length=MAX_TEXT)
     term: str | None = Field(default=None, max_length=MAX_LABEL)
-    items: list[str] | None = Field(default=None, max_length=MAX_ITEMS)
+    items: list[str] | None = Field(default=None, max_length=MAX_BOARD_BULLETS)
     latex: str | None = Field(default=None, max_length=MAX_LATEX)
     columns: list[TableColumn] | None = Field(default=None, max_length=MAX_TABLE_COLUMNS)
     rows: list[list[TableCell]] | None = Field(default=None, max_length=MAX_TABLE_ROWS)
@@ -149,8 +154,11 @@ class WriteBlock(ToolModel):
         if not cleaned:
             raise ValueError("items must contain at least one non-empty entry")
         for item in cleaned:
-            if len(item) > 600:
-                raise ValueError("each list item is limited to 600 characters")
+            if len(item) > MAX_BOARD_BULLET_ITEM_CHARS:
+                raise ValueError(
+                    f"each board list item is limited to {MAX_BOARD_BULLET_ITEM_CHARS} "
+                    "characters (key terms only; explain aloud)"
+                )
         return cleaned
 
     @model_validator(mode="after")
@@ -245,11 +253,11 @@ def tool_schemas() -> list[dict[str, Any]]:
             WriteToBoardArgs,
             name=WRITE_TOOL_NAME,
             description=(
-                "Write teaching content on the classroom board. Send 1-12 structured "
-                "blocks in reading order (heading, paragraph, definition, bullet or "
-                "numbered list, equation/LaTeX, table). The server measures and places "
-                "every block; never send coordinates. Write the real content you are "
-                "teaching, not meta narration."
+                "Write the MINIMAL key content on the classroom board: 1-5 words per text "
+                "block, no sentences, no paragraphs (the explanation is spoken). Send "
+                "1-4 short blocks. Mathematics is the exception: send ONE formula "
+                "per call as an equation block. The server measures and places every "
+                "block; never send coordinates."
             ),
         ),
         _schema(
@@ -391,6 +399,25 @@ class BoardTools:
             args = WriteToBoardArgs.model_validate(raw)
         except ValidationError as exc:
             return _invalid(exc)
+
+        equations = sum(1 for block in args.blocks if block.kind == "equation")
+        if equations > 1:
+            return {
+                "ok": False,
+                "error": "invalid_arguments",
+                "message": (
+                    "Send ONE formula per write_to_board call (one line per call). "
+                    "Split multiple formulas into separate calls."
+                ),
+                "retryable": True,
+            }
+        for block in args.blocks:
+            if block.kind in {"heading", "subheading"} and len(block.text or "") > MAX_BOARD_HEADING_CHARS:
+                return _too_long("heading", MAX_BOARD_HEADING_CHARS)
+            if block.kind in {"paragraph", "definition"} and len(block.text or "") > MAX_BOARD_TEXT_CHARS:
+                return _too_long("text", MAX_BOARD_TEXT_CHARS)
+            if block.kind == "definition" and len(block.term or "") > MAX_BOARD_HEADING_CHARS:
+                return _too_long("term", MAX_BOARD_HEADING_CHARS)
 
         async with layout.board_layout_lock(lesson_id):
             document = await self.board.reconstruct_document(db, lesson_id)
@@ -727,6 +754,18 @@ def _viewbox_aspect(view_box: str) -> float:
     except (IndexError, ValueError):
         pass
     return 1.6
+
+
+def _too_long(kind: str, limit: int) -> dict[str, Any]:
+    return {
+        "ok": False,
+        "error": "invalid_arguments",
+        "message": (
+            f"Board {kind} is too long (max {limit} chars). Keep the board to key "
+            "terms or one formula line and say the explanation aloud."
+        ),
+        "retryable": True,
+    }
 
 
 def _invalid(exc: ValidationError) -> dict[str, Any]:

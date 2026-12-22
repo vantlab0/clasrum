@@ -89,12 +89,16 @@ async def test_write_advances_world_when_column_is_full(make_lesson, seeded_stud
     tools = BoardTools(BoardService())
     blocks = [
         {"kind": "paragraph", "text": " ".join(["long explanation"] * 6), "font_scale": 1.0}
-    ] * 8
+    ] * 4
     async with session_scope() as db:
-        result = await tools.execute(
-            db, lesson["id"], WRITE_TOOL_NAME, json.dumps({"blocks": blocks})
-        )
-    assert result["ok"], result
+        for round_index in range(3):
+            result = await tools.execute(
+                db,
+                lesson["id"],
+                WRITE_TOOL_NAME,
+                json.dumps({"blocks": blocks, "group_id": f"round-$round_index"}),
+            )
+            assert result["ok"], result
     async with session_scope() as db:
         events = await BoardService().get_events(db, lesson["id"])
     xs = [record.payload["position"]["x"] for record in events]
@@ -236,3 +240,69 @@ async def test_heading_cap_downgrades_extra_headings(make_lesson, seeded_student
     types = [event.type for event in events]
     assert types.count("write_heading") == 2
     assert types.count("write_text") == 2
+
+
+async def test_board_rejects_paragraphs_and_extra_formulas(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    tools = BoardTools(BoardService())
+    long_paragraph = json.dumps(
+        {
+            "blocks": [
+                {
+                    "kind": "paragraph",
+                    "text": "This is a full paragraph that belongs in speech, not on the board. " * 3,
+                }
+            ]
+        }
+    )
+    async with session_scope() as db:
+        rejected = await tools.execute(db, lesson["id"], WRITE_TOOL_NAME, long_paragraph)
+        two_equations = await tools.execute(
+            db,
+            lesson["id"],
+            WRITE_TOOL_NAME,
+            json.dumps(
+                {
+                    "blocks": [
+                        {"kind": "equation", "latex": "a^2 + b^2 = c^2"},
+                        {"kind": "equation", "latex": "E = mc^2"},
+                    ]
+                }
+            ),
+        )
+        too_many = await tools.execute(
+            db,
+            lesson["id"],
+            WRITE_TOOL_NAME,
+            json.dumps(
+                {"blocks": [{"kind": "paragraph", "text": f"term {i}"} for i in range(5)]}
+            ),
+        )
+        events = await BoardService().get_events(db, lesson["id"])
+    assert rejected["ok"] is False
+    assert "too long" in rejected["message"]
+    assert two_equations["ok"] is False
+    assert "ONE formula" in two_equations["message"]
+    assert too_many["ok"] is False
+    assert events == []
+
+
+async def test_board_accepts_one_short_formula_per_call(
+    make_lesson, seeded_student
+) -> None:
+    lesson = await make_lesson(seeded_student)
+    tools = BoardTools(BoardService())
+    async with session_scope() as db:
+        first = await tools.execute(
+            db, lesson["id"], WRITE_TOOL_NAME,
+            json.dumps({"blocks": [{"kind": "equation", "latex": r"\frac{1}{2} + \frac{1}{3}"}]}),
+        )
+        second = await tools.execute(
+            db, lesson["id"], WRITE_TOOL_NAME,
+            json.dumps({"blocks": [{"kind": "equation", "latex": r"= \frac{5}{6}"}]}),
+        )
+    assert first["ok"] and second["ok"]
+    assert len(first["events"]) == 1
+    assert len(second["events"]) == 1

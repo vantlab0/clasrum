@@ -154,6 +154,8 @@ CLIENT_MESSAGE_TYPES = frozenset(
 )
 
 MAX_TOOL_RESULT_CHARS = 4000
+#: How long a tool continuation may stay silent before one nudge.
+CONTINUATION_WATCHDOG_SECONDS = 8.0
 
 
 def _jsonable(value: Any) -> Any:
@@ -252,6 +254,8 @@ class LessonVoiceSession:
     calls_by_item: dict[str, str] = field(default_factory=dict)
     response_calls: dict[str, set[str]] = field(default_factory=dict)
     continuation_sent: set[str] = field(default_factory=set)
+    continuation_watchdogs: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    _last_tutor_text_was_question: bool = False
     tool_results: dict[str, str] = field(default_factory=dict)
     completed_calls: set[str] = field(default_factory=set)
     tool_tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -722,6 +726,9 @@ class LessonVoiceSession:
                 {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
             )
         elif etype == "response.created":
+            for task in list(self.continuation_watchdogs.values()):
+                task.cancel()
+            self.continuation_watchdogs.clear()
             response = event.get("response")
             response_id = str((response or {}).get("id") or event.get("response_id") or "")
             if response_id:
@@ -781,6 +788,8 @@ class LessonVoiceSession:
                 )
         if not text:
             return
+        if final:
+            self._last_tutor_text_was_question = text.trimRight().endsWith("?")
         entry = {
             "id": uuid.uuid4().hex,
             "session_id": self.lesson_id,
@@ -815,6 +824,7 @@ class LessonVoiceSession:
         }
         await _send_json(self.websocket, {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
         if final:
+            self._last_tutor_text_was_question = False
             await self._persist_transcript("student", text)
 
     async def _persist_transcript(self, speaker: str, text: str) -> None:
@@ -1052,11 +1062,60 @@ class LessonVoiceSession:
             return
         self.continuation_sent.add(response_id)
         grok = self.grok
-        if grok is not None and grok.is_connected:
+        if grok is None or not grok.is_connected:
+            return
+        for attempt in range(3):
             try:
                 await grok.request_response()
-            except Exception:  # pragma: no cover
-                logger.warning("continuation request failed lesson=%s", self.lesson_id, exc_info=True)
+                self._schedule_continuation_watchdog(response_id)
+                return
+            except Exception:  # pragma: no cover - reconnect/retry path
+                if attempt == 2:
+                    logger.warning(
+                        "continuation request failed lesson=%s", self.lesson_id,
+                        exc_info=True,
+                    )
+                    return
+                await asyncio.sleep(0.3 * (attempt + 1))
+
+    def _schedule_continuation_watchdog(self, response_id: str) -> None:
+        if response_id in self.continuation_watchdogs:
+            return
+        task = asyncio.create_task(
+            self._continuation_watchdog(response_id),
+            name=f"continue-watchdog-{response_id}",
+        )
+        self.continuation_watchdogs[response_id] = task
+        task.add_done_callback(
+            lambda _task, rid=response_id: self.continuation_watchdogs.pop(rid, None)
+        )
+
+    async def _continuation_watchdog(self, response_id: str) -> None:
+        """If a tool continuation produced neither speech nor a new response,
+        nudge the tutor once instead of leaving the student in silence."""
+        try:
+            await asyncio.sleep(CONTINUATION_WATCHDOG_SECONDS)
+            if self.closed.is_set() or self.lesson_finished:
+                return
+            if self.active_response_id is not None:
+                return
+            if self._student_turn_open:
+                return
+            if self._last_tutor_text_was_question:
+                return
+            grok = self.grok
+            if grok is None or not grok.is_connected:
+                return
+            logger.info("continuation watchdog nudging lesson=%s", self.lesson_id)
+            await grok.send_text(
+                "Continue teaching aloud from what is on the board. "
+                "Do not write silently."
+            )
+            await grok.request_response()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - watchdog must never crash
+            logger.debug("continuation watchdog failed", exc_info=True)
 
     async def _on_response_done(self, event: dict[str, Any]) -> None:
         response = event.get("response")
@@ -1446,6 +1505,9 @@ class LessonVoiceSession:
         if self.grok_task is not None:
             self.grok_task.cancel()
             self.grok_task = None
+        for task in list(self.continuation_watchdogs.values()):
+            task.cancel()
+        self.continuation_watchdogs.clear()
         for task in list(self.tool_tasks):
             # Committed board content is never rolled back; the tasks simply
             # finish on their own. We do not cancel them here.
