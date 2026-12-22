@@ -381,3 +381,25 @@ async def test_continuation_watchdog_keeps_quiet_after_a_question(monkeypatch) -
     await session._continuation_watchdog("resp_2")
     assert grok.continuations == 0
     assert grok.texts == []
+
+
+async def test_final_tutor_transcript_tracks_question_without_crashing() -> None:
+    session, ws, _grok = _session()
+    await session._handle_grok_event(
+        {
+            "type": "response.output_audio_transcript.done",
+            "response_id": "resp_q",
+            "transcript": "What is two plus two, my friend?",
+        }
+    )
+    assert session._last_tutor_text_was_question is True
+    assert "transcript.entry" in ws.types()
+
+    await session._handle_grok_event(
+        {
+            "type": "response.output_audio_transcript.done",
+            "response_id": "resp_s",
+            "transcript": "Now watch the board.",
+        }
+    )
+    assert session._last_tutor_text_was_question is False

@@ -789,7 +789,7 @@ class LessonVoiceSession:
         if not text:
             return
         if final:
-            self._last_tutor_text_was_question = text.trimRight().endsWith("?")
+            self._last_tutor_text_was_question = text.rstrip().endswith("?")
         entry = {
             "id": uuid.uuid4().hex,
             "session_id": self.lesson_id,
