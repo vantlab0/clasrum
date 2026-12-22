@@ -317,3 +317,14 @@ async def test_legacy_profile_does_not_restrict(
     )
     assert result["ok"] is True, result
     assert len(events) == 1
+
+
+def test_teaching_board_is_append_only_so_derivations_are_preserved() -> None:
+    """Grok cannot replace an unfinished derivation: no mutation tools exist."""
+    from app.board.tools import tool_schemas
+
+    names = {schema["name"] for schema in tool_schemas()}
+    assert names == {"write_to_board", "draw_on_board"}
+    forbidden_fragments = ("update", "erase", "move", "clear", "delete")
+    for name in names:
+        assert not any(fragment in name for fragment in forbidden_fragments), name
