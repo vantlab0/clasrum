@@ -69,6 +69,25 @@ class MicCaptureGate {
     return peak < echoIgnorePeak;
   }
 
+  /// Peak floor for a local barge-in while the tutor is audible.
+  ///
+  /// The speaker's own output always reaches the microphone. On a loud phone
+  /// that bleed clears the generic barge-in threshold and the tutor
+  /// interrupts itself: the response is then marked stale and its remaining
+  /// audio is dropped while board writes continue (the "silent but still
+  /// writing" pattern). Require the mic to be clearly louder than the output
+  /// currently being fed instead of trusting a fixed threshold.
+  double bargeInPeakThreshold({
+    required double tutorLevel,
+    required bool serverVad,
+  }) {
+    final base = serverVad ? 0.4 : 0.18;
+    final level =
+        tutorLevel.isFinite ? tutorLevel.clamp(0.0, 1.0) : 0.0;
+    final echoFloor = level * (serverVad ? 0.9 : 0.65);
+    return echoFloor > base ? echoFloor : base;
+  }
+
   /// Whether a raw mic frame may be transmitted right now.
   bool shouldForwardFrame(DateTime now) {
     if (!micUnlocked) return false;

@@ -151,3 +151,78 @@ def test_layout_state_cursor_is_durable_from_payload() -> None:
     state = build_layout_state(document)
     assert state.cursor_x == pytest.approx(0.035)
     assert state.cursor_y == pytest.approx(0.2)
+
+
+def test_measured_bounds_keep_next_block_under_the_real_ink() -> None:
+    """The client's painted bounds, not the conservative estimate, decide
+    whether a column is full. An over-reserved heading used to push the next
+    paragraph far below it (or into a new region)."""
+    from app.board.layout import current_measured_bounds
+
+    document = {
+        "elements": [
+            {
+                "element_id": "el_heading",
+                "type": "write_heading",
+                "position": {"x": 0.035, "y": 0.045},
+                "size": {"w": 0.62, "h": 0.40},
+                "payload": {"text": "A heading", "style": "heading"},
+                "created_sequence": 1,
+                "removed_at_sequence": None,
+            },
+            {
+                "element_id": "el_lower",
+                "type": "write_text",
+                "position": {"x": 0.035, "y": 0.60},
+                "size": {"w": 0.62, "h": 0.20},
+                "payload": {"text": "lower block", "style": "body"},
+                "created_sequence": 2,
+                "removed_at_sequence": None,
+            },
+        ]
+    }
+    token = current_measured_bounds.set(
+        {"el_heading": Rect(0.05, 0.05, 0.30, 0.06)}
+    )
+    try:
+        manager = BlackboardLayoutManager(document)
+        result = manager.place_element(
+            "text",
+            width=0.5,
+            height=0.2,
+            payload={"text": "next paragraph", "style": "body"},
+        )
+    finally:
+        current_measured_bounds.reset(token)
+
+    assert result.ok and result.rect is not None
+    assert result.rect.y < 0.3, "placed under the measured heading ink, not the reservation"
+
+
+def test_heading_moves_to_next_region_instead_of_being_stranded() -> None:
+    manager = BlackboardLayoutManager({"elements": []})
+    filler = manager.place_element(
+        "text",
+        width=0.62,
+        height=0.75,
+        payload={"text": "filler " * 40, "style": "body"},
+    )
+    assert filler.ok and filler.rect is not None
+
+    heading = manager.place_element(
+        "write_heading",
+        height=0.12,
+        payload={"text": "Section title", "style": "heading"},
+    )
+    assert heading.ok and heading.rect is not None
+    assert heading.rect.x > filler.rect.x, "heading must not sit at the bottom of the old column"
+
+    body = manager.place_element(
+        "text",
+        width=0.5,
+        height=0.10,
+        payload={"text": "Content introduced by the heading", "style": "body"},
+    )
+    assert body.ok and body.rect is not None
+    assert body.rect.x == heading.rect.x, "body follows its heading in the same region"
+    assert body.rect.y > heading.rect.y

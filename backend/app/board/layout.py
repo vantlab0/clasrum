@@ -71,6 +71,10 @@ REGION_RIGHT_MARGIN = 0.04
 #: Smallest content box the engine will reserve.
 MIN_WIDTH = MIN_WORLD_WIDTH
 MIN_HEIGHT = MIN_WORLD_HEIGHT
+#: A heading must leave at least this much room below it in its column for the
+#: content it introduces; otherwise it moves to the next region instead of
+#: being stranded at the bottom with its body text on the right.
+MIN_HEADING_FOLLOW_HEIGHT = 0.16
 #: A single teaching block never needs more than this width; wider content is
 #: scaled into the board instead of shrinking the text.
 MAX_WIDTH = 3.2
@@ -707,6 +711,10 @@ def build_layout_state(
             continue
         element_id = str(element.get("element_id") or "") or None
         if element_id and element_id in measured:
+            # The client's painted bounds are authoritative: reserving the
+            # estimated box for every element made columns look full long
+            # before the ink reached the bottom, so a nearly empty region was
+            # left behind when the next block opened a new one.
             raw = measured[element_id]
             fitted_h = min(max(raw.h, config.min_height), config.safe_height)
             fitted_y = min(max(config.top, raw.y), max(config.top, config.bottom - fitted_h))
@@ -866,6 +874,13 @@ class BlackboardLayoutManager:
 
             # 2. Natural reading flow from the durable cursor.
             rect = self._flow(size, section_break=section_break, group_id=group_id, parent_id=parent_id)
+            if rect is not None and _is_heading_placement(kind, data):
+                # Keep a heading with the content it introduces: a heading at
+                # the very bottom of a column would be stranded there while
+                # its paragraph opens the next region.
+                if (rect.y2 + self.config.element_gap + MIN_HEADING_FOLLOW_HEIGHT
+                        > self.config.bottom + EPS):
+                    rect = None
             if rect is None:
                 # 3. Open a fresh region to the right of everything written.
                 rect = self._new_region(size, group_id=group_id, parent_id=parent_id)
@@ -1181,6 +1196,16 @@ def _as_float(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return result if math.isfinite(result) else None
+
+
+def _is_heading_placement(kind: str, payload: Mapping[str, Any] | None) -> bool:
+    data = payload or {}
+    if str(kind or "").lower() in {"write_heading", "write_subheading", "heading", "subheading"}:
+        return True
+    style = str(data.get("style") or "").lower()
+    return style in {"heading", "subheading"} or (
+        style.startswith("h") and style[1:].isdigit()
+    )
 
 
 def _is_text_placement(kind: str, payload: Mapping[str, Any] | None) -> bool:

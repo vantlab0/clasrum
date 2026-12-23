@@ -1561,8 +1561,14 @@ class _LiveScreenState extends State<LiveScreen>
   /// the flushed response are dropped by the playback stale-mark. This is
   /// deliberately NOT _autoBargeIn: no stop/startStream, no barge_in
   /// audio.start, so no student audio is discarded in a restart gap.
-  Future<void> _flushPlaybackForLocalSpeech() async {
-    _diag('local_barge_flush');
+  Future<void> _flushPlaybackForLocalSpeech({
+    double? peak,
+    double? tutorLevel,
+  }) async {
+    _diag('local_barge_flush', {
+      if (peak != null) 'peak': peak,
+      if (tutorLevel != null) 'tutor': tutorLevel,
+    });
     debugPrint(
       '[LiveScreen] local loud speech while tutor playing: flushing '
       'playback immediately (mic untouched)',
@@ -1927,8 +1933,13 @@ class _LiveScreenState extends State<LiveScreen>
         // provider already gates real speech at -0.3 sensitivity, so the
         // local trigger only needs to catch clear near-mic vocalizations
         // the provider semantics ignore. Small room noise / speaker bleed
-        // (peak01 ~0.2-0.35) must never stop the tutor by itself.
-        final bargePeakThreshold = _serverVadEnabled ? 0.4 : 0.18;
+        // (peak01 ~0.2-0.35) must never stop the tutor by itself. The floor
+        // also follows the tutor's current output level: on a loud phone the
+        // tutor's own voice reaches the mic and used to interrupt itself.
+        final bargePeakThreshold = _micGate.bargeInPeakThreshold(
+          tutorLevel: _tutorAudioLevel,
+          serverVad: _serverVadEnabled,
+        );
         final bargeWindowsNeeded = _serverVadEnabled ? 3 : 2;
         if (_autoMicEnabled &&
             tutorActiveForBarge &&
@@ -1942,7 +1953,10 @@ class _LiveScreenState extends State<LiveScreen>
             _autoBargeSpeechWindows = 0;
             _lastAutoBargeInAt = now;
             unawaited(_serverVadEnabled
-                ? _flushPlaybackForLocalSpeech()
+                ? _flushPlaybackForLocalSpeech(
+                    peak: peak01,
+                    tutorLevel: _tutorAudioLevel,
+                  )
                 : _autoBargeIn());
           }
         } else {

@@ -109,3 +109,24 @@ void main() {
     expect(g.shouldForwardFrame(later), isTrue);
   });
 }
+
+void bargeInThresholdTests() {
+  test('barge-in peak floor follows the tutor output level', () {
+    final g = MicCaptureGate();
+    expect(g.bargeInPeakThreshold(tutorLevel: 0, serverVad: true), 0.4);
+    expect(
+      g.bargeInPeakThreshold(tutorLevel: 0.8, serverVad: true),
+      closeTo(0.72, 1e-9),
+    );
+    expect(
+      g.bargeInPeakThreshold(tutorLevel: 0.8, serverVad: false),
+      closeTo(0.52, 1e-9),
+    );
+    expect(g.bargeInPeakThreshold(tutorLevel: 0.2, serverVad: false), 0.18);
+    expect(
+      g.bargeInPeakThreshold(tutorLevel: double.nan, serverVad: true),
+      0.4,
+    );
+  });
+  bargeInThresholdTests();
+}

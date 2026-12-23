@@ -117,6 +117,26 @@ restarted with the fixed code.
    enabling semantics; the mobile run therefore emulates the viewport and
    touch only.
 
+## Round 2 - Android device feedback
+
+Reported from a real Android session:
+
+1. **Tutor audio goes silent after a board write, then resumes 30-60 s
+   later while the board keeps writing.** Most likely trigger: the phone
+   speaker's own output reaches the mic, clears the fixed local barge-in
+   threshold and flushes tutor playback. The response is then marked stale,
+   so its remaining audio deltas are dropped while already-released board
+   events keep animating. Mitigation: the local barge-in peak floor now
+   follows the tutor's current output level (`MicCaptureGate
+   .bargeInPeakThreshold`), and the flush diagnostic records peak + tutor
+   level. A device `logcat` of a recurrence is still needed to confirm.
+2. **Sparse regions: a column containing only a title before content opens
+   to the right.** The layout reserved conservatively estimated heights even
+   when the client had measured the real painted bounds, and a heading could
+   be stranded at the bottom of a column. The engine now uses measured bounds
+   for every element and moves a heading to the next region when less than
+   `MIN_HEADING_FOLLOW_HEIGHT` remains below it.
+
 ## Code changes
 
 ```
