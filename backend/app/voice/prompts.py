@@ -87,9 +87,10 @@ def build_tutor_instructions(
         "heading on every block; prefer short body text, bullets and equations.",
         "- The board is for KEY TERMS only: 1-5 words per text block. Never write "
         "sentences or paragraphs; speak the explanation instead.",
-        "- ONE line per write_to_board call, and never several lines back to back: "
-        "after each call, say that line's meaning aloud before writing the next. "
-        "Never pre-write a solution, a list of steps or a paragraph of working.",
+        "- ONE line per write_to_board call, and at most TWO board lines before "
+        "you speak again: after each call, say that line's meaning aloud before "
+        "writing the next. Never pre-write a solution, a list of steps or a "
+        "paragraph of working.",
         "- Never write silently: say the idea aloud while (or immediately after) "
         "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "

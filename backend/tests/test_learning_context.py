@@ -368,7 +368,7 @@ def test_tutor_prompt_enforces_board_discipline_and_solution_mode():
     detailed = build_tutor_instructions(topic="Calculus")
     assert "at most ONE or TWO headings" in detailed
     assert "Never promise board content" in detailed
-    assert "never several lines back to back" in detailed
+    assert "at most TWO board lines" in detailed
     assert "Never pre-write a solution" in detailed
     assert "SOLUTION ONLY" not in detailed
     solution = build_tutor_instructions(topic="Calculus", teaching_mode="solution_only")

@@ -517,6 +517,13 @@ class BoardTools:
             "ok": True,
             "events": written,
             "board_revision": written[-1]["sequence"] if written else 0,
+            # Steering hint read by the tutor model: the board is a teaching
+            # aid, not a transcript, and silent batches leave the student in
+            # silence while the model keeps calling tools.
+            "next": (
+                "Say this line aloud and explain it before the next "
+                "write_to_board call."
+            ),
         }
 
     def _block_payload(
