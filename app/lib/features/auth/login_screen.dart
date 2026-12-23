@@ -17,6 +17,10 @@ import 'verify_email_screen.dart';
 /// Minimum touch target height required by the reference form.
 const double _fieldHeight = 52;
 
+/// Google sign-in is disabled until a Google Play/Cloud project exists.
+/// Flip to true to restore the "Continue with Google" button.
+const bool _googleSignInEnabled = false;
+
 /// Deep-link target used by the Supabase OAuth browser round-trip on mobile.
 const String _oauthRedirect = 'com.pwony.app://login-callback';
 
@@ -324,13 +328,15 @@ class _LoginScreenState extends State<LoginScreen>
                                         ? null
                                         : _submit,
                                   ),
-                                  const SizedBox(height: 12),
-                                  _GoogleButton(
-                                    loading: _googleLoading,
-                                    onPressed: _loading || _googleLoading
-                                        ? null
-                                        : _continueWithGoogle,
-                                  ),
+                                  if (_googleSignInEnabled) ...<Widget>[
+                                    const SizedBox(height: 12),
+                                    _GoogleButton(
+                                      loading: _googleLoading,
+                                      onPressed: _loading || _googleLoading
+                                          ? null
+                                          : _continueWithGoogle,
+                                    ),
+                                  ],
                                   const SizedBox(height: 16),
                                   const Text(
                                     "By continuing, you agree to Clasrum's Terms of "

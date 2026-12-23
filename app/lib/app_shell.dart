@@ -244,6 +244,9 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
                   button: true,
                   selected: selected,
                   label: item.label,
+                  // The visible label is presentation: without excluding it
+                  // the accessible name becomes "Profile Profile".
+                  excludeSemantics: true,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
                     onTap: () => onTabChanged(index),

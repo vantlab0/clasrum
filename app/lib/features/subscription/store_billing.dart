@@ -6,6 +6,38 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 ///
 /// The backend verifies every purchase token; this client only drives the Play
 /// purchase UI and forwards the resulting token. Tests replace it with a fake.
+/// Google Play billing is disabled: there is no Play account to collect
+/// payments with, so every purchase goes through the Bachs web checkout.
+/// Flip to true when Play billing is configured again.
+const bool kGooglePlayBillingEnabled = false;
+
+/// No-op store used while Google Play billing is disabled.
+class DisabledStoreBilling implements StoreBilling {
+  @override
+  Future<bool> isAvailable() async => false;
+
+  @override
+  Future<List<ProductDetails>> loadProducts(Set<String> ids) async =>
+      const <ProductDetails>[];
+
+  @override
+  Stream<List<PurchaseDetails>> get purchaseStream =>
+      const Stream<List<PurchaseDetails>>.empty();
+
+  @override
+  Future<bool> buy(ProductDetails details, {required bool consumable}) async =>
+      false;
+
+  @override
+  Future<void> complete(PurchaseDetails purchase) async {}
+
+  @override
+  Future<void> restorePurchases() async {}
+
+  @override
+  void dispose() {}
+}
+
 abstract class StoreBilling {
   Future<bool> isAvailable();
 

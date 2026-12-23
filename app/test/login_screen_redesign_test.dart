@@ -40,7 +40,8 @@ void main() {
       expect(find.text('Learn smarter.\nUnderstand everything.'), findsOneWidget);
       expect(find.byType(TextFormField), findsNWidgets(2));
       expect(find.text('Continue'), findsOneWidget);
-      expect(find.text('Continue with Google'), findsOneWidget);
+      // Google sign-in is intentionally disabled for now.
+      expect(find.text('Continue with Google'), findsNothing);
       expect(find.textContaining('By continuing'), findsOneWidget);
       expect(find.text('Create account'), findsOneWidget);
       expect(find.text('Forgot password?'), findsOneWidget);

@@ -8,6 +8,7 @@ import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/config.dart';
+import '../../core/theme.dart';
 import '../../core/storage.dart';
 import '../../core/widgets/pwony_icons.dart';
 import 'store_billing.dart';
@@ -148,7 +149,10 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
       storage: widget.storage,
       httpClient: widget.httpClient,
     );
-    _store = widget.storeBilling ?? GooglePlayBilling();
+    _store = widget.storeBilling ??
+        (kGooglePlayBillingEnabled
+            ? GooglePlayBilling()
+            : DisabledStoreBilling());
     _purchaseSub = _store.purchaseStream.listen(_onStorePurchases);
     _load();
   }
@@ -256,6 +260,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     try {
       final intent = await _service.createCheckout(
         product.code,
+        // Bachs is the only payment provider: it redirects to its hosted
+        // card checkout page. Google Play billing is not used.
+        provider: 'bachs',
         currency: _overview?.currency,
         region: _overview?.region,
       );
@@ -782,7 +789,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
             ),
             child: Text(
               membership.provider == 'bachs' ? 'Cancel' : 'Manage',
-              style: const TextStyle(fontSize: 11, color: Color(0xFF007AFF)),
+              style: const TextStyle(fontSize: 11, color: AppColors.primary),
             ),
           ),
         ],
@@ -875,7 +882,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 loading: _busy,
                 onPressed: cta == null || _busy ? null : () => _purchase(cta),
               ),
-              if (_isAndroid)
+              if (_isAndroid && kGooglePlayBillingEnabled)
                 TextButton(
                   onPressed: _busy ? null : _restorePurchases,
                   style: TextButton.styleFrom(
@@ -1043,13 +1050,13 @@ class _Badge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: const Color(0x1A007AFF),
+        color: AppColors.primary.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
         style: const TextStyle(
-          color: Color(0xFF007AFF),
+          color: AppColors.primary,
           fontSize: 10.5,
           fontWeight: FontWeight.w600,
         ),
@@ -1157,12 +1164,12 @@ class _CycleCard extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         decoration: BoxDecoration(
           color: selected
-              ? const Color(0x0D007AFF)
+              ? AppColors.primary.withValues(alpha: 0.05)
               : Colors.white.withValues(alpha: 0.6),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected
-                ? const Color(0xFF007AFF)
+                ? AppColors.primary
                 : Colors.black.withValues(alpha: 0.10),
             width: selected ? 2 : 1,
           ),
@@ -1195,7 +1202,7 @@ class _CycleCard extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: selected ? const Color(0xFF007AFF) : const Color(0xFF8E8E93),
+                color: selected ? AppColors.primary : const Color(0xFF8E8E93),
                 fontSize: 10,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                 height: 1.25,
