@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 from typing import Annotated, Any, Literal, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, field_validator
 
 MAX_POINTS = 400
 MAX_ERASE_TARGETS = 20
@@ -80,10 +80,14 @@ StudentOp = Annotated[
 ]
 
 
-class StudentOpEnvelope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class StudentOpEnvelope(RootModel[StudentOp]):
+    """One student operation exactly as sent on the wire.
 
-    op: StudentOp
+    The operation is a discriminated union keyed on its own ``op`` field, so
+    the envelope must validate the operation object itself. Wrapping it in a
+    model with an ``op`` field would make pydantic read the discriminator as
+    the field value and expect ``{"op": {"op": ...}}``.
+    """
 
 
 def _clean_color(value: str | None, fallback: str) -> str:

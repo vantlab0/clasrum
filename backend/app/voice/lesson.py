@@ -762,7 +762,7 @@ class LessonVoiceSession:
                 retryable=True,
             )
             return
-        op = envelope.op
+        op = envelope.root
         board = self.hub.board
         try:
             async with layout.board_layout_lock(self.lesson_id):
