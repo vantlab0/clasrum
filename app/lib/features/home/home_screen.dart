@@ -2303,6 +2303,9 @@ class _ChoicePill extends StatelessWidget {
       button: true,
       selected: selected,
       label: label,
+      // The visible Text is presentation: without excluding it the
+      // accessible name becomes "Mathematics Mathematics".
+      excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
@@ -2356,6 +2359,7 @@ class _ChoiceCard extends StatelessWidget {
       button: true,
       selected: selected,
       label: title,
+      excludeSemantics: true,
       child: Material(
         color: Colors.transparent,
         child: InkWell(

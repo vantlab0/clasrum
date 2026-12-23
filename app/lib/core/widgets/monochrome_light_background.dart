@@ -143,7 +143,14 @@ class _MonochromeLightPainter extends CustomPainter {
       final Color tint = Color.fromRGBO(180, 35, 50, layer.alpha * 0.6);
       final RadialGradient glow = RadialGradient(
         stops: const <double>[0.0, 0.55, 1.0],
-        colors: <Color>[tint, tint.withValues(alpha: 0.35), Colors.transparent],
+        // The falloff stop must stay proportional to the layer's own alpha:
+        // an absolute 0.35 painted five huge crimson discs and turned the
+        // warm-white stage into a red wash.
+        colors: <Color>[
+          tint,
+          tint.withValues(alpha: tint.a * 0.35),
+          Colors.transparent,
+        ],
       );
       canvas.drawCircle(
         center,
