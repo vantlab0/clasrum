@@ -1648,64 +1648,167 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   }
 }
 
-class _SectionsView extends StatelessWidget {
+/// Reader for a note's sections.
+///
+/// Two or more sections become horizontally swipeable pages with a
+/// fade/scale transition; each page scrolls vertically on its own. A single
+/// section keeps the plain vertical rendering.
+class _SectionsView extends StatefulWidget {
   const _SectionsView({required this.sections});
+
   final List<dynamic> sections;
 
   @override
-  Widget build(BuildContext context) {
-    final children = <Widget>[];
-    for (final raw in sections) {
-      if (raw is! Map) continue;
-      final section = Map<String, dynamic>.from(raw);
-      final heading = section['heading'] as String?;
-      final body = section['body'] as String? ?? '';
-      final latex = section['latex'] as String?;
-      if (heading != null && heading.trim().isNotEmpty) {
-        if (children.isNotEmpty) children.add(const SizedBox(height: 20));
-        children.add(Text(
-          heading,
-          style: const TextStyle(
-            color: AppColors.white,
-            fontSize: 20,
-            fontWeight: FontWeight.w700,
-            height: 1.3,
-          ),
-        ));
-        children.add(const SizedBox(height: 8));
-      }
-      if (body.trim().isNotEmpty) {
-        children.add(_BodyText(body));
-      }
-      if (latex != null && latex.trim().isNotEmpty) {
-        children.add(const SizedBox(height: 10));
-        children.add(Container(
-          width: double.infinity,
-          padding: const EdgeInsets.all(12),
-          decoration: BoxDecoration(
-            color: AppColors.background.withValues(alpha: 0.5),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: AppColors.border.withValues(alpha: 0.35)),
-          ),
-          child: SelectableText(
-            latex,
+  State<_SectionsView> createState() => _SectionsViewState();
+}
+
+class _SectionsViewState extends State<_SectionsView> {
+  final PageController _controller = PageController(viewportFraction: 0.94);
+  int _index = 0;
+
+  List<Map<String, dynamic>> get _sections => widget.sections
+      .whereType<Map<Object?, Object?>>()
+      .map((raw) => Map<String, dynamic>.from(raw))
+      .toList(growable: false);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Widget _sectionBody(Map<String, dynamic> section) {
+    final heading = section['heading'] as String?;
+    final body = section['body'] as String? ?? '';
+    final latex = section['latex'] as String?;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        if (heading != null && heading.trim().isNotEmpty) ...<Widget>[
+          Text(
+            heading,
             style: const TextStyle(
               color: AppColors.white,
-              fontSize: 15,
-              height: 1.6,
-              fontFamily: 'monospace',
+              fontSize: 20,
+              fontWeight: FontWeight.w700,
+              height: 1.3,
             ),
           ),
-        ));
-      }
-    }
-    if (children.isEmpty) {
+          const SizedBox(height: 10),
+        ],
+        if (body.trim().isNotEmpty) _BodyText(body),
+        if (latex != null && latex.trim().isNotEmpty) ...<Widget>[
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: AppColors.background.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: AppColors.border.withValues(alpha: 0.35)),
+            ),
+            child: SelectableText(
+              latex,
+              style: const TextStyle(
+                color: AppColors.white,
+                fontSize: 15,
+                height: 1.6,
+                fontFamily: 'monospace',
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sections = _sections;
+    if (sections.isEmpty) {
       return const Text('No note content available.',
           style: TextStyle(color: AppColors.muted));
     }
+    if (sections.length == 1) return _sectionBody(sections.first);
+
+    final pageHeight =
+        (MediaQuery.sizeOf(context).height * 0.55).clamp(260.0, 520.0);
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: children,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        SizedBox(
+          height: pageHeight,
+          child: PageView.builder(
+            controller: _controller,
+            itemCount: sections.length,
+            onPageChanged: (index) => setState(() => _index = index),
+            itemBuilder: (context, index) {
+              final page = Container(
+                margin: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                decoration: BoxDecoration(
+                  color: AppColors.surface.withValues(alpha: 0.55),
+                  borderRadius: BorderRadius.circular(18),
+                  border:
+                      Border.all(color: AppColors.border.withValues(alpha: 0.4)),
+                ),
+                child: SingleChildScrollView(
+                  child: _sectionBody(sections[index]),
+                ),
+              );
+              // Fade and shrink the page as it leaves the centre: a smooth
+              // cross-fade instead of a hard horizontal slide.
+              return AnimatedBuilder(
+                animation: _controller,
+                builder: (context, child) {
+                  var page = _index.toDouble();
+                  if (_controller.hasClients &&
+                      _controller.position.haveDimensions) {
+                    page = _controller.page ?? page;
+                  }
+                  final distance = (page - index).abs().clamp(0.0, 1.0);
+                  final opacity = (1 - distance * 0.85).clamp(0.12, 1.0);
+                  final scale = 1 - distance * 0.035;
+                  return Opacity(
+                    opacity: opacity,
+                    child: Transform.scale(scale: scale, child: child),
+                  );
+                },
+                child: page,
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: <Widget>[
+            for (var i = 0; i < sections.length; i++)
+              AnimatedContainer(
+                duration: const Duration(milliseconds: 220),
+                curve: Curves.easeOutCubic,
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                width: i == _index ? 18 : 6,
+                height: 6,
+                decoration: BoxDecoration(
+                  color: i == _index ? AppColors.primary : AppColors.border,
+                  borderRadius: BorderRadius.circular(99),
+                ),
+              ),
+            const SizedBox(width: 12),
+            Text(
+              '${_index + 1} / ${sections.length}',
+              style: const TextStyle(color: AppColors.muted, fontSize: 11),
+            ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Swipe to move between pages',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: AppColors.muted, fontSize: 10.5),
+        ),
+      ],
     );
   }
 }

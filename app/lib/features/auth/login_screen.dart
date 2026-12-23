@@ -187,8 +187,6 @@ class _LoginScreenState extends State<LoginScreen>
 
   @override
   Widget build(BuildContext context) {
-    final mq = MediaQuery.of(context);
-    final bottomInset = mq.viewInsets.bottom;
     return Scaffold(
       backgroundColor: Colors.black,
       resizeToAvoidBottomInset: true,
@@ -207,11 +205,7 @@ class _LoginScreenState extends State<LoginScreen>
                     : 31.0;
             final horizontal = width < 380 ? 18.0 : 24.0;
 
-            return AnimatedPadding(
-              duration: const Duration(milliseconds: 240),
-              curve: Curves.easeOutCubic,
-              padding: EdgeInsets.only(bottom: bottomInset),
-              child: SingleChildScrollView(
+            return SingleChildScrollView(
                 keyboardDismissBehavior:
                     ScrollViewKeyboardDismissBehavior.onDrag,
                 child: ConstrainedBox(
@@ -379,8 +373,8 @@ class _LoginScreenState extends State<LoginScreen>
                     ),
                   ),
                 ),
-              ),
-            );
+              );
+
           },
         ),
       ),
