@@ -40,7 +40,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(HomeScreen), findsOneWidget);
-    expect(find.text('What do you want to learn today?'), findsOneWidget);
+    expect(find.text('Ready to learn something new?'), findsOneWidget);
 
     // Removed features are absent from navigation.
     expect(find.text('MinGPT'), findsNothing);
@@ -62,10 +62,7 @@ void main() {
     await _dismissSheet(tester);
 
     // The orb menu lists only the surviving feature sheets.
-    await tester.tap(find.byWidgetPredicate(
-      (widget) =>
-          widget is Semantics && widget.properties.label == 'Open features',
-    ));
+    await tester.tap(find.text('Activity').first);
     await tester.pumpAndSettle();
     for (final label in <String>['Flashcards', 'Test Yourself']) {
       expect(find.text(label), findsOneWidget, reason: label);
@@ -78,10 +75,7 @@ void main() {
     expect(find.text('Generate Flashcards'), findsOneWidget);
     await _dismissSheet(tester);
 
-    await tester.tap(find.byWidgetPredicate(
-      (widget) =>
-          widget is Semantics && widget.properties.label == 'Open features',
-    ));
+    await tester.tap(find.text('Activity').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Test Yourself'));
     await tester.pumpAndSettle();
@@ -107,7 +101,7 @@ void main() {
     expect(find.byType(ProfileScreen), findsOneWidget);
   });
 
-  test('AppColors.primary is CLASRUM #2B3E5C', () {
-    expect(AppColors.primary.toARGB32(), 0xFF2B3E5C);
+  test('AppColors.primary is the CLASRUM crimson', () {
+    expect(AppColors.primary.toARGB32(), 0xFFB42332);
   });
 }

@@ -37,7 +37,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(tester.takeException(), isNull);
-    expect(find.text('What do you want to learn today?'), findsOneWidget);
+    expect(find.text('Ready to learn something new?'), findsOneWidget);
     expect(find.text('Recent sessions'), findsOneWidget);
     // The inline bar no longer carries level or duration controls.
     expect(find.text('Beginner'), findsNothing);

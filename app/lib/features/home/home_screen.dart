@@ -828,15 +828,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   padding: EdgeInsets.fromLTRB(20, 16, 20, bottomPad),
                   children: <Widget>[
                     _buildHeader(),
-                    const SizedBox(height: 26),
+                    const SizedBox(height: 22),
                     const Text(
-                      'What do you want to learn today?',
+                      'Ready to learn something new?',
                       style: TextStyle(
-                        color: AppColors.primary,
-                        fontSize: 25,
+                        color: AppColors.ink,
+                        fontSize: 26,
                         fontWeight: FontWeight.w600,
-                        height: 1.24,
-                        letterSpacing: -0.5,
+                        height: 1.2,
+                        letterSpacing: -0.6,
                       ),
                     ),
                     const SizedBox(height: 14),
@@ -856,7 +856,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     const Text(
                       'Recent sessions',
                       style: TextStyle(
-                        color: AppColors.primary,
+                        color: AppColors.ink,
                         fontSize: 16,
                         fontWeight: FontWeight.w600,
                         letterSpacing: -0.2,
@@ -876,8 +876,15 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Widget _buildHeader() {
     final name = _displayName?.trim();
-    final greeting =
-        (name != null && name.isNotEmpty) ? 'Hello, $name' : 'Hello';
+    final hour = DateTime.now().hour;
+    final part = hour < 12
+        ? 'morning'
+        : hour < 17
+            ? 'afternoon'
+            : 'evening';
+    final greeting = (name != null && name.isNotEmpty)
+        ? 'Good $part, $name.'
+        : 'Good $part.';
     return Row(
       children: <Widget>[
         Expanded(
@@ -886,11 +893,11 @@ class _HomeScreenState extends State<HomeScreen> {
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              color: AppColors.primary,
-              fontSize: 21,
-              fontWeight: FontWeight.w600,
+              color: AppColors.mediumGraphite,
+              fontSize: 14,
+              fontWeight: FontWeight.w500,
               height: 1.25,
-              letterSpacing: -0.4,
+              letterSpacing: -0.1,
             ),
           ),
         ),
@@ -898,7 +905,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ProfileMenuButton(
           config: widget.config,
           storage: widget.storage,
-          size: 40,
+          size: 38,
           light: true,
         ),
       ],
@@ -908,10 +915,10 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildTopicCard() {
     return GlassContainer(
       light: true,
-      radius: AppRadius.card,
-      blurSigma: 20,
-      backgroundOpacity: 0.76,
-      borderOpacity: 0.92,
+      radius: 24,
+      blurSigma: 24,
+      backgroundOpacity: 0.68,
+      borderOpacity: 0.9,
       padding: const EdgeInsets.fromLTRB(20, 16, 16, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -937,7 +944,7 @@ class _HomeScreenState extends State<HomeScreen> {
               maxLines: 4,
               maxLength: 500,
               style: const TextStyle(
-                color: AppColors.primary,
+                color: AppColors.ink,
                 fontSize: 15.5,
                 height: 1.45,
                 fontWeight: FontWeight.w500,
@@ -1101,42 +1108,40 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
       );
     }
-    return GridView.builder(
-      shrinkWrap: true,
-      physics: const NeverScrollableScrollPhysics(),
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        // Single full-width column with comfortable vertical breathing room.
-        crossAxisCount: 1,
-        mainAxisSpacing: 14,
-        crossAxisSpacing: 0,
-        mainAxisExtent: 150, // 10px taller cards
-      ),
-      itemCount: lessons.length,
-      itemBuilder: (context, index) {
-        final lesson = lessons[index];
-        final id = lesson['id'] as String? ?? '';
-        final title = _lessonTitle(lesson);
-        final displayTime = _lessonDisplayTime(lesson);
-        final timestamp = displayTime != null ? relativeTime(displayTime) : '—';
-        final imageUrl = _unsplashPreviewUrl(id: id, topic: title);
-        final spentSeconds =
-            (lesson['time_spent_seconds'] as num?)?.toInt() ?? 0;
-        final lessonTokens = (lesson['total_tokens'] as num?)?.toInt() ??
-            (((lesson['input_tokens'] as num?)?.toInt() ?? 0) +
-                ((lesson['output_tokens'] as num?)?.toInt() ?? 0));
-        final usageParts = <String>[
-          if (spentSeconds > 0) '${spentLabel(spentSeconds)} spent',
-          if (lessonTokens > 0) '${compactTokens(lessonTokens)} tokens',
-        ];
-        return _RecentSessionCard(
-          imageUrl: imageUrl,
-          title: title,
-          timestamp: timestamp,
-          usageLabel: usageParts.isEmpty ? null : usageParts.join(' · '),
-          onTap: id.isEmpty ? null : () => _openSessionModal(lesson),
-        );
-      },
+    return Column(
+      children: <Widget>[
+        for (final lesson in lessons) ...<Widget>[
+          _RecentSessionCard(
+            title: _lessonTitle(lesson),
+            timestamp: _lessonTimestamp(lesson),
+            usageLabel: _lessonUsageLabel(lesson),
+            progress: (lesson['progress'] as num?)?.toDouble() ?? 0,
+            onTap: (lesson['id'] as String? ?? '').isEmpty
+                ? null
+                : () => _openSessionModal(lesson),
+          ),
+          const SizedBox(height: 10),
+        ],
+      ],
     );
+  }
+
+  String _lessonTimestamp(Map<String, dynamic> lesson) {
+    final displayTime = _lessonDisplayTime(lesson);
+    return displayTime != null ? relativeTime(displayTime) : '—';
+  }
+
+  String? _lessonUsageLabel(Map<String, dynamic> lesson) {
+    final spentSeconds =
+        (lesson['time_spent_seconds'] as num?)?.toInt() ?? 0;
+    final lessonTokens = (lesson['total_tokens'] as num?)?.toInt() ??
+        (((lesson['input_tokens'] as num?)?.toInt() ?? 0) +
+            ((lesson['output_tokens'] as num?)?.toInt() ?? 0));
+    final usageParts = <String>[
+      if (spentSeconds > 0) '${spentLabel(spentSeconds)} spent',
+      if (lessonTokens > 0) '${compactTokens(lessonTokens)} tokens',
+    ];
+    return usageParts.isEmpty ? null : usageParts.join(' · ');
   }
 
   /// Historical chat-only rows are not live-tutoring sessions.
@@ -1151,17 +1156,6 @@ class _HomeScreenState extends State<HomeScreen> {
     return kind == 'conversation' ||
         kind == 'minigpt' ||
         kind == 'general_chat';
-  }
-
-  String _unsplashPreviewUrl({required String id, required String topic}) {
-    final cleanTitle =
-        topic.trim().isEmpty ? 'education learning' : topic.trim();
-    final prompt = Uri.encodeComponent(
-      '$cleanTitle, educational topic illustration, high quality',
-    );
-    final seed = (id.isNotEmpty ? id : cleanTitle).hashCode.abs() % 1000000;
-    // Title-based preview image for session cards (stable per session via seed).
-    return 'https://image.pollinations.ai/prompt/$prompt?width=800&height=600&nologo=true&seed=$seed&model=turbo';
   }
 
   DateTime? _parseDate(dynamic value) {
@@ -1702,7 +1696,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
         Text(
           title,
           style: const TextStyle(
-            color: AppColors.primary,
+            color: AppColors.ink,
             fontSize: 18,
             fontWeight: FontWeight.w700,
             letterSpacing: -0.3,
@@ -1738,7 +1732,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
           maxLines: 3,
           maxLength: 500,
           style: const TextStyle(
-            color: AppColors.primary,
+            color: AppColors.ink,
             fontSize: 15,
             height: 1.4,
             fontWeight: FontWeight.w500,
@@ -2016,7 +2010,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               maxLines: 6,
               maxLength: 2000,
               style: const TextStyle(
-                color: AppColors.primary,
+                color: AppColors.ink,
                 fontSize: 13.5,
                 height: 1.45,
               ),
@@ -2128,7 +2122,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               const Text(
                 'Ready to start',
                 style: TextStyle(
-                  color: AppColors.primary,
+                  color: AppColors.ink,
                   fontSize: 12.5,
                   fontWeight: FontWeight.w700,
                 ),
@@ -2168,7 +2162,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: const TextStyle(
-              color: AppColors.primary,
+              color: AppColors.ink,
               fontSize: 13,
               fontWeight: FontWeight.w600,
             ),
@@ -2390,7 +2384,7 @@ class _ChoiceCard extends StatelessWidget {
                       Text(
                         title,
                         style: const TextStyle(
-                          color: AppColors.primary,
+                          color: AppColors.ink,
                           fontSize: 13.5,
                           fontWeight: FontWeight.w600,
                         ),
@@ -2438,22 +2432,26 @@ class _ChoiceCard extends StatelessWidget {
   }
 }
 
-/// Full-width session card: diagonal slate-navy → steel → ice-white glass,
-/// layered frosted arcs, blue-tinted elevation and a physical press response.
+/// Compact horizontal session row: one glass surface, a soft crimson icon
+/// chip, the lesson title, last-activity metadata and a navigation chevron.
+/// No decorative per-session artwork - the content is the star.
 class _RecentSessionCard extends StatefulWidget {
   const _RecentSessionCard({
-    required this.imageUrl,
     required this.title,
     required this.timestamp,
     required this.onTap,
     this.usageLabel,
+    this.progress = 0,
   });
 
-  final String imageUrl;
   final String title;
   final String timestamp;
+
   /// e.g. `24m spent · 182k tokens`; null hides the stats line.
   final String? usageLabel;
+
+  /// 0..1 lesson progress; a thin crimson bar appears only when > 0.
+  final double progress;
   final VoidCallback? onTap;
 
   @override
@@ -2472,137 +2470,99 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
     final description = widget.timestamp == '—'
         ? 'Not opened yet'
         : 'Last opened ${widget.timestamp}';
+    final meta = <String>[
+      description,
+      if (widget.usageLabel != null) widget.usageLabel!,
+    ].join('  ·  ');
     return AnimatedScale(
-      scale: _pressed ? 0.98 : 1.0,
-      duration: const Duration(milliseconds: 180),
+      scale: _pressed ? 0.985 : 1.0,
+      duration: const Duration(milliseconds: 160),
       curve: Curves.easeOutCubic,
       child: Listener(
         onPointerDown: (PointerDownEvent _) => _setPressed(true),
         onPointerUp: (PointerUpEvent _) => _setPressed(false),
         onPointerCancel: (PointerCancelEvent _) => _setPressed(false),
-        child: Container(
-          decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(20),
-            boxShadow: AppShadows.sessionCard,
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: Material(
-              color: AppColors.cardGradientStart,
-              child: InkWell(
-                onTap: widget.onTap,
-                splashColor: AppColors.pureWhite.withValues(alpha: 0.16),
-                highlightColor: AppColors.pureWhite.withValues(alpha: 0.06),
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: <Widget>[
-                    // Exact diagonal surface gradient.
-                    const Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          gradient: LinearGradient(
-                            begin: Alignment.topLeft,
-                            end: Alignment.bottomRight,
-                            stops: <double>[0.0, 0.55, 1.0],
-                            colors: <Color>[
-                              AppColors.cardGradientStart,
-                              AppColors.cardGradientMid,
-                              AppColors.cardGradientEnd,
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                    // Session imagery is kept as a faint underlay so the
-                    // specified gradient stays the dominant surface material.
-                    Positioned.fill(
-                      child: Opacity(
-                        opacity: 0.12,
-                        child: Image.network(
-                          widget.imageUrl,
-                          fit: BoxFit.cover,
-                          color: AppColors.lightGraphite,
-                          colorBlendMode: BlendMode.saturation,
-                          errorBuilder: (_, __, ___) => const SizedBox.shrink(),
-                          loadingBuilder: (context, child, progress) {
-                            if (progress == null) return child;
-                            return const SizedBox.shrink();
-                          },
-                        ),
-                      ),
-                    ),
-                    // Low-opacity curved glass arcs for layered depth.
-                    const Positioned.fill(
-                      child: CustomPaint(painter: _CardArcsPainter()),
-                    ),
-                    // Razor-thin highlight catching the top and left bevel.
-                    const Positioned.fill(
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.all(Radius.circular(20)),
-                          border: Border(
-                            top: BorderSide(
-                              color: AppColors.cardEdgeHighlight,
-                              width: 1,
-                            ),
-                            left: BorderSide(
-                              color: AppColors.cardEdgeHighlight,
-                              width: 1,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    // Title and description stay in the dark upper-left zone.
-                    Positioned(
-                      left: 18,
-                      right: 18,
-                      top: 44,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: <Widget>[
-                          Text(
-                            widget.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: AppColors.pureWhite,
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              height: 1.2,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            description,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color:
-                                  Color(0xD1FFFFFF), // rgba(255,255,255,0.82)
-                              fontSize: 12.5,
-                              height: 1.3,
-                            ),
-                          ),
-                          if (widget.usageLabel != null) ...[
-                            const SizedBox(height: 3),
-                            Text(
-                              widget.usageLabel!,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                color: Color(0xB3FFFFFF),
-                                fontSize: 11.5,
-                                height: 1.3,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                  ],
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            borderRadius: BorderRadius.circular(18),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppColors.pureWhite.withValues(alpha: 0.66),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: AppColors.pureWhite.withValues(alpha: 0.9),
                 ),
+                boxShadow: AppShadows.sessionCard,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Center(
+                      child: PwonyIcon(
+                        PwonyIconKind.startLearning,
+                        size: 19,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          meta,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.mediumGraphite,
+                            fontSize: 11.5,
+                            height: 1.3,
+                          ),
+                        ),
+                        if (widget.progress > 0) ...<Widget>[
+                          const SizedBox(height: 7),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(99),
+                            child: LinearProgressIndicator(
+                              value: widget.progress.clamp(0.0, 1.0),
+                              minHeight: 3,
+                              backgroundColor: AppColors.silver,
+                              color: AppColors.primary,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  const PwonyIcon(
+                    PwonyIconKind.chevronRight,
+                    size: 16,
+                    color: AppColors.lightGraphite,
+                  ),
+                ],
               ),
             ),
           ),
@@ -2610,85 +2570,6 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
       ),
     );
   }
-}
-
-/// Curved, low-opacity glass arcs laid over the card gradient.
-class _CardArcsPainter extends CustomPainter {
-  const _CardArcsPainter();
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint wide = Paint()
-      ..color = const Color(0x08FFFFFF)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.height * 0.3;
-    final Paint hairline = Paint()
-      ..color = const Color(0x14FFFFFF) // rgba(255, 255, 255, 0.08)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..isAntiAlias = true;
-
-    canvas.save();
-    canvas.clipRect(Offset.zero & size);
-
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * -0.08, size.height * 1.05)
-        ..cubicTo(
-          size.width * 0.24,
-          size.height * 0.26,
-          size.width * 0.63,
-          size.height * 1.12,
-          size.width * 1.06,
-          size.height * 0.16,
-        ),
-      wide,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * -0.08, size.height * 1.05)
-        ..cubicTo(
-          size.width * 0.24,
-          size.height * 0.26,
-          size.width * 0.63,
-          size.height * 1.12,
-          size.width * 1.06,
-          size.height * 0.16,
-        ),
-      hairline,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * -0.05, size.height * 1.18)
-        ..cubicTo(
-          size.width * 0.34,
-          size.height * 0.62,
-          size.width * 0.72,
-          size.height * 1.2,
-          size.width * 1.05,
-          size.height * 0.46,
-        ),
-      hairline,
-    );
-    canvas.drawPath(
-      Path()
-        ..moveTo(size.width * 0.06, size.height * -0.1)
-        ..cubicTo(
-          size.width * 0.42,
-          size.height * 0.5,
-          size.width * 0.7,
-          size.height * -0.16,
-          size.width * 1.04,
-          size.height * 0.62,
-        ),
-      hairline,
-    );
-
-    canvas.restore();
-  }
-
-  @override
-  bool shouldRepaint(covariant _CardArcsPainter oldDelegate) => false;
 }
 
 /// One translucent source row in the home image-source sheet.

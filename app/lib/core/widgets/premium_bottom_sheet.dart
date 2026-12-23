@@ -119,7 +119,7 @@ class PremiumSheetHeader extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(
-                color: AppColors.primary,
+                color: AppColors.ink,
                 fontSize: 20,
                 fontWeight: FontWeight.w600,
                 letterSpacing: -0.3,
@@ -135,9 +135,9 @@ class PremiumSheetHeader extends StatelessWidget {
               icon: const PwonyIcon(
                 PwonyIconKind.close,
                 size: 18,
-                color: AppColors.primary,
+                color: AppColors.ink,
               ),
-              color: AppColors.primary,
+              color: AppColors.ink,
               splashRadius: 22,
             ),
           ),

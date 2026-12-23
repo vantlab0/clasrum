@@ -2,6 +2,8 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
+import '../theme.dart';
+
 /// App-wide translucent popup modal menu: small rounded corners, frosted
 /// white/translucent surface, soft animation. Use instead of `PopupMenuButton` /
 /// `DropdownButton` popups.
@@ -87,7 +89,7 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(color: Colors.white.withValues(alpha: 0.85), width: 1),
                   boxShadow: <BoxShadow>[
-                    BoxShadow(color: const Color(0xFF2B3E5C).withValues(alpha: 0.16), blurRadius: 24, offset: const Offset(0, 8)),
+                    BoxShadow(color: AppColors.primary.withValues(alpha: 0.16), blurRadius: 24, offset: const Offset(0, 8)),
                   ],
                 ),
                 child: Column(
@@ -97,9 +99,9 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
                     if (title != null) ...[
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 14, 16, 10),
-                        child: Text(title!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFF2B3E5C), fontSize: 14, fontWeight: FontWeight.w600)),
+                        child: Text(title!, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: AppColors.primary, fontSize: 14, fontWeight: FontWeight.w600)),
                       ),
-                      const Divider(height: 1, color: Color(0x142B3E5C)),
+                      Divider(height: 1, color: AppColors.primary.withValues(alpha: 0.08)),
                     ] else
                       const SizedBox(height: 8),
                     for (var i = 0; i < items.length; i++) _row(context, items[i], i),
@@ -120,7 +122,7 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
   }
 
   Widget _row(BuildContext context, TranslucentMenuItem item, int i) {
-    final color = item.destructive ? Colors.redAccent : const Color(0xFF2B3E5C);
+    final color = item.destructive ? Colors.redAccent : AppColors.primary;
     return Material(
       color: Colors.transparent,
       child: InkWell(
@@ -132,9 +134,9 @@ class _TranslucentMenuDialog<T> extends StatelessWidget {
               if (item.icon != null) ...[Icon(item.icon, size: 19, color: color), const SizedBox(width: 12)],
               Expanded(child: Text(item.label, style: TextStyle(color: color, fontSize: 15, fontWeight: FontWeight.w500))),
               if (showChevron)
-                const Icon(Icons.chevron_right, size: 18, color: Color(0xFF2B3E5C))
+                const Icon(Icons.chevron_right, size: 18, color: AppColors.primary)
               else if (item.selected)
-                const Icon(Icons.check, size: 18, color: Color(0xFF2B3E5C)),
+                const Icon(Icons.check, size: 18, color: AppColors.primary),
             ],
           ),
         ),

@@ -1,5 +1,3 @@
-import 'dart:math' as math;
-
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
@@ -9,7 +7,6 @@ import 'core/storage.dart';
 import 'core/theme.dart';
 import 'core/widgets/premium_bottom_sheet.dart';
 import 'core/widgets/pwony_icons.dart';
-import 'core/widgets/translucent_popup.dart';
 import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
@@ -116,44 +113,35 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// Small translucent popover anchored above the bottom-nav menu button.
-  Future<void> _showFeatureMenu(BuildContext buttonContext) async {
-    final action = await showTranslucentMenuAnchored<String>(
-      context: buttonContext,
-      maxWidth: 220,
-      showChevron: true,
-      items: const <TranslucentMenuItem>[
-        TranslucentMenuItem(
-          label: 'Flashcards',
-          value: 'Flashcards',
-          icon: Icons.auto_stories,
-        ),
-        TranslucentMenuItem(
-          label: 'Test Yourself',
-          value: 'Test Yourself',
-          icon: Icons.quiz,
-        ),
-      ],
+  /// Activity gathers the learning tools that are not primary destinations
+  /// (flashcards, self-testing) behind the fourth dock item.
+  Future<void> _showActivitySheet() {
+    return _showSheet(
+      title: 'Activity',
+      builder: (_) => FeatureMenuSheet(
+        onActionSelected: _onMenuActionSelected,
+      ),
     );
-    if (action != null) _onMenuActionSelected(action);
-    if (mounted) setState(() {});
   }
 
-  /// The menu sheet reports its selected action as a label; map it back to the
-  /// existing feature selection so screens and callbacks stay untouched.
+  /// The activity sheet reports its selected action as a label; map it back to
+  /// the existing feature selection so screens and callbacks stay untouched.
   void _onMenuActionSelected(String action) {
     if (action == 'Flashcards' || action == 'Test Yourself') {
       _selectFeature(action);
     }
   }
 
-  /// Home is embedded; Notes and Profile open as sheets over it.
+  /// Home is embedded; Notes, Activity and Profile open as sheets over it.
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
         _showNotesSheet();
         return;
       case 2:
+        _showActivitySheet();
+        return;
+      case 3:
         _showProfileSheet();
         return;
     }
@@ -186,7 +174,6 @@ class _AppShellState extends State<AppShell> {
                 child: MonochromeLiquidGlassNavBar(
                   selectedIndex: _index,
                   onTabChanged: _onTabChanged,
-                  onMenuOpened: _showFeatureMenu,
                 ),
               ),
             ),
@@ -206,53 +193,30 @@ class LiquidNavItem {
   final PwonyIconKind icon;
 }
 
-/// Pale frosted monochrome glass dock paired with an organic glossy orb that
-/// opens the feature sheet.
-class MonochromeLiquidGlassNavBar extends StatefulWidget {
+/// One floating translucent dock with four destinations.
+///
+/// The active destination gets a soft crimson tint and a crimson icon; there
+/// is no separate hamburger orb. Secondary learning tools live behind the
+/// Activity destination.
+class MonochromeLiquidGlassNavBar extends StatelessWidget {
   const MonochromeLiquidGlassNavBar({
     super.key,
     required this.selectedIndex,
     required this.onTabChanged,
-    this.onMenuOpened,
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
       LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
+      LiquidNavItem(label: 'Activity', icon: PwonyIconKind.flashcard),
       LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
   });
 
   final int selectedIndex;
   final ValueChanged<int> onTabChanged;
-
-  /// Opens the anchored feature popover. Receives the menu button's context
-  /// so the popup can sit above it, right-aligned with the button.
-  final ValueChanged<BuildContext>? onMenuOpened;
   final List<LiquidNavItem> items;
 
   @override
-  State<MonochromeLiquidGlassNavBar> createState() =>
-      _MonochromeLiquidGlassNavBarState();
-}
-
-class _MonochromeLiquidGlassNavBarState
-    extends State<MonochromeLiquidGlassNavBar> {
-  void _toggleMenu(BuildContext buttonContext) =>
-      widget.onMenuOpened?.call(buttonContext);
-
-  @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: <Widget>[
-        _buildFrostedDock(),
-        const SizedBox(width: 16),
-        _buildMenuOrb(),
-      ],
-    );
-  }
-
-  Widget _buildFrostedDock() {
     return Container(
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(AppRadius.capsule),
@@ -261,70 +225,63 @@ class _MonochromeLiquidGlassNavBarState
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppRadius.capsule),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
-            padding: const EdgeInsets.all(7),
+            padding: const EdgeInsets.all(6),
             decoration: BoxDecoration(
-              color: AppColors.pureWhite.withValues(alpha: 0.84),
+              color: AppColors.pureWhite.withValues(alpha: 0.72),
               borderRadius: BorderRadius.circular(AppRadius.capsule),
               border: Border.all(
-                color: AppColors.pureWhite.withValues(alpha: 0.78),
+                color: AppColors.pureWhite.withValues(alpha: 0.9),
               ),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
-              children: List<Widget>.generate(widget.items.length, (index) {
-                final LiquidNavItem item = widget.items[index];
-                final bool isSelected = index == widget.selectedIndex;
-
+              children: List<Widget>.generate(items.length, (index) {
+                final LiquidNavItem item = items[index];
+                final bool selected = index == selectedIndex;
                 return Semantics(
                   button: true,
-                  selected: isSelected,
+                  selected: selected,
                   label: item.label,
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: () => widget.onTabChanged(index),
+                    onTap: () => onTabChanged(index),
                     child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 320),
+                      duration: const Duration(milliseconds: 220),
                       curve: Curves.easeOutCubic,
-                      height: 56,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isSelected ? 18 : 14,
+                      margin: const EdgeInsets.symmetric(horizontal: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 13,
+                        vertical: 10,
                       ),
                       decoration: BoxDecoration(
-                        color: isSelected
-                            ? AppColors.pureWhite.withValues(alpha: 0.96)
+                        color: selected
+                            ? AppColors.primary.withValues(alpha: 0.10)
                             : Colors.transparent,
-                        borderRadius:
-                            BorderRadius.circular(AppRadius.capsule),
-                        boxShadow:
-                            isSelected ? AppShadows.activeTab : null,
+                        borderRadius: BorderRadius.circular(AppRadius.capsule),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          AnimatedScale(
-                            scale: isSelected ? 1.0 : 0.96,
-                            duration: const Duration(milliseconds: 320),
-                            curve: Curves.easeOutCubic,
-                            child: _navIcon(item.icon, isSelected),
+                          PwonyIcon(
+                            item.icon,
+                            size: 19,
+                            color: selected
+                                ? AppColors.primary
+                                : AppColors.mediumGraphite,
                           ),
-                          Padding(
-                            padding: EdgeInsets.only(left: isSelected ? 8 : 6),
-                            child: AnimatedDefaultTextStyle(
-                              duration: const Duration(milliseconds: 320),
-                              curve: Curves.easeOutCubic,
-                              style: TextStyle(
-                                color: isSelected
-                                    ? AppColors.primary
-                                    : AppColors.mediumGraphite,
-                                fontSize: isSelected ? 15 : 14,
-                                fontWeight: isSelected
-                                    ? FontWeight.w600
-                                : FontWeight.w500,
-                                letterSpacing: -0.1,
-                              ),
-                              child: Text(item.label),
+                          const SizedBox(width: 6),
+                          Text(
+                            item.label,
+                            style: TextStyle(
+                              color: selected
+                                  ? AppColors.primary
+                                  : AppColors.mediumGraphite,
+                              fontSize: 12.5,
+                              fontWeight:
+                                  selected ? FontWeight.w700 : FontWeight.w500,
+                              letterSpacing: -0.1,
                             ),
                           ),
                         ],
@@ -338,70 +295,6 @@ class _MonochromeLiquidGlassNavBarState
         ),
       ),
     );
-  }
-
-  Widget _buildMenuOrb() {
-    return SizedBox(
-      width: 78,
-      height: 78,
-      child: Stack(
-        alignment: Alignment.center,
-        children: <Widget>[
-          const CustomPaint(
-            size: Size(78, 78),
-            painter: _OrganicLiquidPainter(
-              progress: 0.35,
-              color: Color(0x382B3E5C), // AppColors.primary at 22% opacity
-            ),
-          ),
-          Builder(
-            builder: (buttonContext) => GestureDetector(
-              onTap: () => _toggleMenu(buttonContext),
-              child: Semantics(
-                button: true,
-              label: 'Open features',
-              child: Container(
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  boxShadow: AppShadows.floatingDock,
-                ),
-                child: ClipOval(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 350),
-                      curve: Curves.easeOutBack,
-                      width: 68,
-                      height: 68,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: AppColors.primary.withValues(alpha: 0.94),
-                        border: Border.all(
-                          color: AppColors.pureWhite.withValues(alpha: 0.28),
-                        ),
-                      ),
-                      child: const Center(
-                        child: PwonyIcon(
-                          PwonyIconKind.menu,
-                          size: 26,
-                          color: AppColors.pureWhite,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-        ),
-        ],
-      ),
-    );
-  }
-
-  Widget _navIcon(PwonyIconKind kind, bool isSelected) {
-    final color = isSelected ? AppColors.primary : AppColors.mediumGraphite;
-    return PwonyIcon(kind, size: 22, color: color);
   }
 }
 
@@ -505,51 +398,4 @@ class _FeatureMenuTile extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Paints a smooth organic blob around the orb using sinusoidal waves.
-class _OrganicLiquidPainter extends CustomPainter {
-  const _OrganicLiquidPainter({
-    required this.progress,
-    required this.color,
-  });
-
-  final double progress;
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final Paint paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.fill;
-
-    final Offset center = Offset(size.width / 2, size.height / 2);
-    final double baseRadius = size.width * 0.46;
-    final Path path = Path();
-
-    const int points = 64;
-    for (int i = 0; i <= points; i++) {
-      final double angle = (i / points) * 2 * math.pi;
-      final double wave1 =
-          math.sin(angle * 3 + progress * 2 * math.pi) * 2.2;
-      final double wave2 =
-          math.cos(angle * 2 - progress * 2 * math.pi) * 1.8;
-      final double radius = baseRadius + wave1 + wave2;
-
-      final double x = center.dx + radius * math.cos(angle);
-      final double y = center.dy + radius * math.sin(angle);
-
-      if (i == 0) {
-        path.moveTo(x, y);
-      } else {
-        path.lineTo(x, y);
-      }
-    }
-    path.close();
-    canvas.drawPath(path, paint);
-  }
-
-  @override
-  bool shouldRepaint(covariant _OrganicLiquidPainter oldDelegate) =>
-      oldDelegate.progress != progress || oldDelegate.color != color;
 }

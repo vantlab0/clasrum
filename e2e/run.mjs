@@ -104,18 +104,6 @@ async function typeIntoField(page, selector, text) {
   await page.waitForTimeout(400);
 }
 
-async function selectDropdown(page, currentLabel, wantedLabel) {
-  await page.getByText(currentLabel, { exact: true }).first().click();
-  await page.waitForTimeout(900);
-  const items = page.getByRole('menuitem');
-  const labels = await items.evaluateAll(els => els.map(e => e.getAttribute('aria-label')));
-  log(`[dropdown] "${currentLabel}" options:`, labels.join(' | '));
-  const target = wantedLabel && labels.includes(wantedLabel) ? wantedLabel : labels[0];
-  await page.getByRole('menuitem', { name: target, exact: true }).first().click();
-  await page.waitForTimeout(900);
-  return target;
-}
-
 async function drawStroke(page, points) {
   if (isMobile) {
     const cdp = await page.context().newCDPSession(page);
@@ -241,16 +229,30 @@ try {
   await shot(page, '03-setup');
 
   // --- categories (subject / methodology / objective) --------------------
-  await selectDropdown(page, CATEGORY_SUBJECT, CATEGORY_SUBJECT);
-  const methodologyField = page.locator('flt-semantics').filter({ hasText: /^Step-by-step calculations$/ }).first();
-  const methodologyLabel = await methodologyField.innerText().catch(() => 'Step-by-step calculations');
-  await selectDropdown(page, methodologyLabel.trim(), null);
-  if (isMobile) {
-    // Exercise the objective + solution mode path on the rotated run.
-    await selectDropdown(page, 'Learn a topic', 'Solve a particular question');
-  } else {
-    await selectDropdown(page, 'Learn a topic', 'Learn a topic');
-  }
+  // The setup is a phased wizard: topic -> subject -> method -> goal -> style.
+  const continueStep = async () => {
+    const ok = await tap(
+      page,
+      page.getByRole('button', { name: 'Continue', exact: true }),
+      { label: 'Continue' },
+    );
+    if (!ok) throw new Error('Continue not reachable');
+    await page.waitForTimeout(900);
+  };
+  await continueStep(); // topic -> subject
+  await page.getByRole('button', { name: CATEGORY_SUBJECT, exact: true }).first()
+    .waitFor({ timeout: 30000 });
+  await tap(page, page.getByRole('button', { name: CATEGORY_SUBJECT, exact: true }), { label: 'subject' });
+  await continueStep(); // -> method
+  await tap(
+    page,
+    page.getByRole('button', { name: 'Step-by-step calculations', exact: true }),
+    { label: 'methodology' },
+  );
+  await continueStep(); // -> goal
+  const objective = isMobile ? 'Solve a particular question' : 'Learn a topic';
+  await tap(page, page.getByRole('button', { name: objective, exact: true }), { label: 'objective' });
+  await continueStep(); // -> style
   await shot(page, '04-categories-selected');
   await dumpSemantics(page, 'categories');
 

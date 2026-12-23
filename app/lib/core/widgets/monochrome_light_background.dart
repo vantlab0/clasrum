@@ -2,14 +2,14 @@ import 'package:flutter/material.dart';
 
 import '../theme.dart';
 
-/// Static, full-bleed monochrome light stage used behind the home surface.
+/// Static, full-bleed warm stage used behind the home surface.
 ///
 /// A single [CustomPainter] draws five things in this order:
-///   1. a controlled five-stop vertical gradient (white → near-black),
-///   2. a soft ambient lift through the middle of the frame,
-///   3. a diffused radial source low in the frame,
+///   1. a controlled five-stop warm-white vertical gradient,
+///   2. a soft crimson ambient lift through the middle of the frame,
+///   3. a diffused rose radial source low in the frame,
 ///   4. upward volumetric light spreading gently outward,
-///   5. a handful of extremely thin, curved Bézier light rays.
+///   5. a handful of extremely thin, curved rose Bézier light rays.
 ///
 /// Nothing here animates. The painter is const and reports `shouldRepaint ==
 /// false`, so it is painted once per layout/size change and never again.
@@ -86,8 +86,8 @@ class _MonochromeLightPainter extends CustomPainter {
     const RadialGradient gradient = RadialGradient(
       stops: <double>[0.0, 0.45, 1.0],
       colors: <Color>[
-        Color(0x17FFFFFF),
-        Color(0x09FFFFFF),
+        Color(0x14B42332),
+        Color(0x08B42332),
         Color(0x00000000),
       ],
     );
@@ -107,9 +107,9 @@ class _MonochromeLightPainter extends CustomPainter {
     const RadialGradient core = RadialGradient(
       stops: <double>[0.0, 0.28, 0.65, 1.0],
       colors: <Color>[
-        Color(0x42FFFFFF),
-        Color(0x28FFFFFF),
-        Color(0x0FFFFFFF),
+        Color(0x33E9A0A5),
+        Color(0x1FE9A0A5),
+        Color(0x0AE9A0A5),
         Color(0x00000000),
       ],
     );
@@ -140,7 +140,7 @@ class _MonochromeLightPainter extends CustomPainter {
     for (final layer in layers) {
       final Offset center = Offset(size.width * 0.5, size.height * layer.y);
       final double radius = size.width * layer.radius;
-      final Color tint = Color.fromRGBO(255, 255, 255, layer.alpha);
+      final Color tint = Color.fromRGBO(180, 35, 50, layer.alpha * 0.6);
       final RadialGradient glow = RadialGradient(
         stops: const <double>[0.0, 0.55, 1.0],
         colors: <Color>[tint, tint.withValues(alpha: 0.35), Colors.transparent],
@@ -166,7 +166,7 @@ class _MonochromeLightPainter extends CustomPainter {
       final Offset end = Offset(ray.x3 * size.width, ray.y3 * size.height);
 
       // Fade from the source to nothing at the ray tip.
-      final Color tint = Color.fromRGBO(255, 255, 255, ray.alpha);
+      final Color tint = Color.fromRGBO(180, 35, 50, ray.alpha * 0.5);
       final LinearGradient fade = LinearGradient(
         begin: FractionalOffset(
           start.dx / size.width,
@@ -176,8 +176,8 @@ class _MonochromeLightPainter extends CustomPainter {
         stops: const <double>[0.0, 0.35, 0.72, 1.0],
         colors: <Color>[
           tint,
-          Color.fromRGBO(255, 255, 255, ray.alpha * 0.55),
-          Color.fromRGBO(255, 255, 255, ray.alpha * 0.16),
+          Color.fromRGBO(180, 35, 50, ray.alpha * 0.28),
+          Color.fromRGBO(180, 35, 50, ray.alpha * 0.08),
           Colors.transparent,
         ],
       );

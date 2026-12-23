@@ -51,20 +51,18 @@ void main() {
     expect(homeScreen, isNot(contains('moreOptions')));
     expect(homeScreen, contains('showSessionManagementModal('));
     expect(homeScreen, contains('_openSessionModal'));
-    expect(
-      homeScreen,
-      contains('onTap: id.isEmpty ? null : () => _openSessionModal(lesson)'),
-    );
+    expect(homeScreen, contains('_openSessionModal(lesson)'));
     // Real session operations replace local-only rename/delete.
     expect(homeScreen, contains('/lessons/\$id'));
     expect(homeScreen, contains('http.patch('));
     expect(homeScreen, contains('http.delete('));
   });
 
-  test('hamburger menu anchors above the bottom-nav button', () {
-    expect(appShell, contains('showTranslucentMenuAnchored<String>'));
-    expect(appShell, contains('ValueChanged<BuildContext>? onMenuOpened'));
-    expect(appShell, contains('_toggleMenu(buttonContext)'));
-    expect(appShell, isNot(contains('showTranslucentMenu<String>(')));
+  test('bottom nav is one four-destination dock without a menu orb', () {
+    for (final label in <String>['Home', 'Notes', 'Activity', 'Profile']) {
+      expect(appShell, contains("LiquidNavItem(label: '$label'"));
+    }
+    expect(appShell, isNot(contains('_buildMenuOrb')));
+    expect(appShell, isNot(contains('showTranslucentMenuAnchored')));
   });
 }

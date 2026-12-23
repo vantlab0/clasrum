@@ -2815,7 +2815,7 @@ class _LiveScreenState extends State<LiveScreen>
                                 height: 64,
                                 decoration: const BoxDecoration(
                                   shape: BoxShape.circle,
-                                  color: Color(0xFF2B3E5C),
+                                  color: AppColors.primary,
                                 ),
                                 child: const Icon(
                                   Icons.mic,

@@ -1,16 +1,25 @@
 import 'package:flutter/material.dart';
 
-/// CLASRUM premium UI palette — primary #2B3E5C with neutral glass.
+/// CLASRUM premium UI palette — Soft Crimson Glass: a warm white foundation,
+/// translucent glass surfaces and deep crimson accents.
 /// Blackboard/chalk rendering uses its own palette in `blackboard/model`.
 abstract final class AppColors {
   // ── Primary identity ─────────────────────────────────────────────────
-  /// CLASRUM primary (#2B3E5C): the single primary color used by actions,
-  /// active navigation states and UI indicators across the interface.
-  static const Color primary = Color(0xFF2B3E5C);
-  static const Color primaryMid = Color(0xFF72849E);
-  static const Color iceWhite = Color(0xFFF4F6F9);
+  /// CLASRUM primary crimson (#B42332): used only for actions, active
+  /// navigation states, progress and important learning highlights.
+  static const Color primary = Color(0xFFB42332);
 
-  /// Card surface gradient: primary → steel → soft ice-white.
+  /// Deep wine for pressed states and rich accent gradients.
+  static const Color deepWine = Color(0xFF781F2B);
+
+  /// Soft rose for fills, disabled states and gentle highlights.
+  static const Color primaryMid = Color(0xFFE9A0A5);
+  static const Color iceWhite = Color(0xFFF8F7F5);
+
+  /// Ink used for headings and body copy on light glass.
+  static const Color ink = Color(0xFF28313D);
+
+  /// Card surface gradient: crimson → rose → warm ice.
   static const Color cardGradientStart = primary;
   static const Color cardGradientMid = primaryMid;
   static const Color cardGradientEnd = iceWhite;
@@ -43,24 +52,25 @@ abstract final class AppColors {
   /// Legacy error alias. Errors are now neutral white on black, never red.
   static const Color red = white;
 
-  // ── Premium monochrome light system ──────────────────────────────────
-  // These tokens drive the frosted-white home surface and the cinematic
-  // gradient. They are intentionally neutral: no hue may enter this system.
+  // ── Premium warm light system ────────────────────────────────────────
+  // These tokens drive the frosted-white home surface and the soft ambient
+  // stage. The foundation stays warm and neutral; crimson is an accent only.
   static const Color pureWhite = Color(0xFFFFFFFF);
-  static const Color softWhite = Color(0xFFF7F7F7);
-  static const Color silver = Color(0xFFE5E5E5);
-  static const Color lightGraphite = Color(0xFFBDBDBD);
-  static const Color mediumGraphite = Color(0xFF777777);
-  static const Color darkGraphite = Color(0xFF292929);
+  static const Color softWhite = Color(0xFFF8F7F5);
+  static const Color silver = Color(0xFFECE8E4);
+  static const Color lightGraphite = Color(0xFFA9A29C);
+  static const Color mediumGraphite = Color(0xFF6E6862);
+  static const Color darkGraphite = ink;
   static const Color deepBlack = Color(0xFF080808);
   static const Color pureBlack = Color(0xFF000000);
 
-  /// Gradient stops for the cinematic background (top → bottom).
-  static const Color gradientTop = pureWhite;
-  static const Color gradientUpper = Color(0xFFD8D8D8);
-  static const Color gradientMiddle = mediumGraphite;
-  static const Color gradientLower = darkGraphite;
-  static const Color gradientBottom = Color(0xFF050505);
+  /// Gradient stops for the soft warm stage (top → bottom): warm white
+  /// falling into a barely-there blush, never a dark full-screen gradient.
+  static const Color gradientTop = Color(0xFFFBFAF8);
+  static const Color gradientUpper = Color(0xFFF8F2ED);
+  static const Color gradientMiddle = Color(0xFFF2E7E1);
+  static const Color gradientLower = Color(0xFFEDD9D3);
+  static const Color gradientBottom = Color(0xFFF8F7F5);
 }
 
 abstract final class AppSpacing {
@@ -114,10 +124,10 @@ abstract final class AppShadows {
     ),
   ];
 
-  /// Shadow for the slate capsule primary action on a glass surface.
+  /// Shadow for the crimson capsule primary action on a glass surface.
   static const List<BoxShadow> primaryAction = <BoxShadow>[
     BoxShadow(
-      color: Color(0x3D2B3E5C),
+      color: Color(0x3DB42332),
       blurRadius: 16,
       spreadRadius: -3,
       offset: Offset(0, 8),
@@ -127,7 +137,7 @@ abstract final class AppShadows {
   /// Wide, low-opacity tinted shadow that makes session cards float.
   static const List<BoxShadow> sessionCard = <BoxShadow>[
     BoxShadow(
-      color: Color(0x242B3E5C), // rgba(43, 62, 92, 0.14)
+      color: Color(0x14B42332), // rgba(180, 35, 50, 0.08)
       blurRadius: 24,
       offset: Offset(0, 10),
     ),
