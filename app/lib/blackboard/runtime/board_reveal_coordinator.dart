@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../model/board_event.dart';
 
 /// Sink that hands a releasable board event to the blackboard controller.
@@ -51,10 +53,15 @@ class _PendingEvent {
     required this.event,
     required this.passthrough,
     required this.ordinal,
+    this.paced = false,
   }) : responseId = event.syncResponseId;
 
   final BoardEvent event;
   final bool passthrough;
+
+  /// Live teaching content subject to [BoardRevealCoordinator.minReleaseGap].
+  /// Backfilled history and board-management events are never paced.
+  final bool paced;
 
   /// Per-response arrival ordinal (0-based) for sequential fallback.
   final int ordinal;
@@ -162,8 +169,16 @@ class BoardRevealCoordinator {
     required BoardSequenceSkipSink onSkipSequences,
     this.enabled = true,
     this.maxHoldDuration = const Duration(seconds: 15),
+    this.minReleaseGap = Duration.zero,
   })  : _onRelease = onRelease,
         _onSkipSequences = onSkipSequences;
+
+  /// Minimum spacing between two live teaching reveals.
+  ///
+  /// Speech-synced events are already seconds apart, but a model that emits a
+  /// whole solution as a burst of tool calls would otherwise paint every line
+  /// at once. Pacing guarantees the student sees one line appear at a time.
+  final Duration minReleaseGap;
 
   /// Failsafe upper bound on how long an event may stay held once its
   /// response has a manifest or playback progress. Prevents pathological
@@ -199,6 +214,10 @@ class BoardRevealCoordinator {
   int? _through;
   String? _progressResponseId;
   bool _disposed = false;
+
+  /// True while a paced reveal is cooling down; the timer resumes [_pump].
+  bool _coolingDown = false;
+  Timer? _cooldownTimer;
 
   int get pendingCount => _pending.length;
 
@@ -245,6 +264,7 @@ class BoardRevealCoordinator {
       event: event,
       passthrough: passthrough,
       ordinal: ordinal,
+      paced: !_isManagementEvent(event),
     )
       ..responseId = responseId
       ..adopted = responseId != event.syncResponseId;
@@ -494,6 +514,9 @@ class BoardRevealCoordinator {
 
   void dispose() {
     _disposed = true;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = null;
+    _coolingDown = false;
     _pending.clear();
     _responses.clear();
     _seenEventIds.clear();
@@ -537,11 +560,26 @@ class BoardRevealCoordinator {
         continue;
       }
       if (!_isReleasable(head)) return;
+      if (_coolingDown && head.paced) return;
       _pending.removeAt(0);
       _onRelease(head.event);
       _advanceThrough(head.event.sequence);
+      if (head.paced) _startCooldown();
     }
     _pruneFinishedState();
+  }
+
+  /// Holds the next live teaching reveal for [minReleaseGap] so a burst of
+  /// board events is shown one line at a time instead of all at once.
+  void _startCooldown() {
+    if (_disposed || minReleaseGap <= Duration.zero) return;
+    _coolingDown = true;
+    _cooldownTimer?.cancel();
+    _cooldownTimer = Timer(minReleaseGap, () {
+      _cooldownTimer = null;
+      _coolingDown = false;
+      _pump();
+    });
   }
 
   /// Bounds long-lesson state. Only responses that are finished (completed

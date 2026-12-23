@@ -1273,9 +1273,10 @@ class __StartButtonState extends State<_StartButton>
   }
 }
 
-/// Dedicated lesson setup sheet: topic, duration, editable learning context
-/// and the primary Start Learning action. All values flow back through the
-/// existing lesson creation method in [HomeScreen].
+/// Dedicated lesson setup sheet: a five-step wizard (topic, subject,
+/// methodology, goal, style) with sliding step cards and one primary action.
+/// All values flow back through the existing lesson creation method in
+/// [HomeScreen].
 class _LessonConfigSheet extends StatefulWidget {
   const _LessonConfigSheet({
     this.initialTeachingMode = 'detailed',
@@ -1296,7 +1297,7 @@ class _LessonConfigSheet extends StatefulWidget {
   final String initialTopic;
   final String initialDescription;
 
-  /// Images attached on the Home input bar, shown in the drawer so it is
+  /// Images attached on the Home input bar, shown in the wizard so it is
   /// clear they travel with the lesson into the realtime session.
   final List<Uint8List> attachedImages;
   final ValueChanged<int> onRemoveAttachedImage;
@@ -1304,8 +1305,8 @@ class _LessonConfigSheet extends StatefulWidget {
   final ValueChanged<String> onDescriptionChanged;
   final Future<String> Function(String topic) onGenerateDescription;
 
-  /// Waits for any in-flight image description and returns its text, so
-  /// Start can hold (spinner) until the textarea is filled, then proceed.
+  /// Waits for any in-flight image description and returns its text, so the
+  /// final step can hold (spinner) until the textarea is filled.
   final Future<String?> Function() onAwaitImageDescription;
   final AppConfig config;
   final AppStorage storage;
@@ -1325,17 +1326,34 @@ class _LessonConfigSheet extends StatefulWidget {
 }
 
 class _LessonConfigSheetState extends State<_LessonConfigSheet> {
+  static const int _stepCount = 5;
+  static const List<String> _stepTitles = <String>[
+    'Topic',
+    'Subject',
+    'Method',
+    'Goal',
+    'Style',
+  ];
+
+  int _step = 0;
+  bool _forward = true;
+
   late final TextEditingController _topicController;
   late final TextEditingController _descriptionController;
   late final List<Uint8List> _images;
   bool _generating = false;
   bool _starting = false;
   late String _teachingMode;
-  String? _subjectCategory;
-  String? _teachingMethodology;
-  String? _lessonObjective;
-  String? _objectiveMode;
   String? _error;
+
+  // Teaching catalog (subject / methodology / objective).
+  bool _catalogLoading = true;
+  String? _catalogError;
+  Map<String, dynamic>? _catalog;
+  String? _subject;
+  String? _methodology;
+  String _objective = 'learn_topic';
+  String? _objectiveMode;
 
   @override
   void initState() {
@@ -1346,12 +1364,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     _descriptionController =
         TextEditingController(text: widget.initialDescription);
     _images = List<Uint8List>.from(widget.attachedImages);
-  }
-
-  void _removeImage(int index) {
-    if (index < 0 || index >= _images.length) return;
-    setState(() => _images.removeAt(index));
-    widget.onRemoveAttachedImage(index);
+    _loadCatalog();
   }
 
   @override
@@ -1359,6 +1372,157 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
     _topicController.dispose();
     _descriptionController.dispose();
     super.dispose();
+  }
+
+  // ------------------------------------------------------------- catalog --
+  Future<void> _loadCatalog() async {
+    setState(() {
+      _catalogLoading = true;
+      _catalogError = null;
+    });
+    try {
+      final token = widget.storage.token;
+      final response = await http.get(
+        widget.config.apiUri('/teaching-profiles'),
+        headers: <String, String>{
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        },
+      );
+      if (!mounted) return;
+      if (response.statusCode == 200) {
+        final catalog = convert.jsonDecode(
+            convert.utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+        setState(() {
+          _catalog = catalog;
+          _catalogLoading = false;
+          _subject = _subjects.isEmpty ? null : _subjects.first['code']?.toString();
+          _syncMethodology();
+          _syncObjectiveMode();
+        });
+      } else {
+        setState(() {
+          _catalogLoading = false;
+          _catalogError = 'Could not load teaching options (HTTP ${response.statusCode}).';
+        });
+      }
+    } catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _catalogLoading = false;
+        _catalogError = friendlyErrorMessage(error);
+      });
+    }
+  }
+
+  List<Map<String, dynamic>> get _subjects =>
+      ((_catalog?['subjects'] as List?) ?? const <dynamic>[])
+          .whereType<Map<Object?, Object?>>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  Map<String, dynamic>? get _subjectEntry {
+    for (final subject in _subjects) {
+      if (subject['code'] == _subject) return subject;
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> get _methodologies =>
+      ((_subjectEntry?['methodologies'] as List?) ?? const <dynamic>[])
+          .whereType<Map<Object?, Object?>>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  List<Map<String, dynamic>> get _objectives =>
+      ((_catalog?['objectives'] as List?) ?? const <dynamic>[])
+          .whereType<Map<Object?, Object?>>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  Map<String, dynamic>? get _objectiveEntry {
+    for (final item in _objectives) {
+      if (item['code'] == _objective) return item;
+    }
+    return null;
+  }
+
+  List<Map<String, dynamic>> get _objectiveModes =>
+      ((_objectiveEntry?['modes'] as List?) ?? const <dynamic>[])
+          .whereType<Map<Object?, Object?>>()
+          .map((item) => Map<String, dynamic>.from(item))
+          .toList(growable: false);
+
+  void _syncMethodology() {
+    final available = _methodologies.map((m) => m['code']).toSet();
+    if (!available.contains(_methodology)) {
+      _methodology =
+          _methodologies.isEmpty ? null : _methodologies.first['code']?.toString();
+    }
+  }
+
+  void _syncObjectiveMode() {
+    final available = _objectiveModes.map((m) => m['code']).toSet();
+    if (_objective != 'solve_question') {
+      _objectiveMode = null;
+    } else if (!available.contains(_objectiveMode)) {
+      _objectiveMode =
+          _objectiveModes.isEmpty ? null : _objectiveModes.first['code']?.toString();
+    }
+  }
+
+  // ---------------------------------------------------------- navigation --
+  bool get _canContinue {
+    switch (_step) {
+      case 0:
+        return _topicController.text.trim().length >= 2;
+      case 1:
+        // A catalog outage must not block starting a lesson: the backend
+        // falls back to its own defaults when no subject is sent.
+        return !_catalogLoading;
+      case 2:
+        return _methodology != null || _catalogError != null;
+      case 3:
+        return _objective.isNotEmpty;
+      default:
+        return true;
+    }
+  }
+
+  void _next() {
+    if (_step >= _stepCount - 1) {
+      _start();
+      return;
+    }
+    if (!_canContinue) return;
+    setState(() {
+      _forward = true;
+      _step++;
+      _error = null;
+    });
+  }
+
+  void _back() {
+    if (_step == 0 || _starting) return;
+    setState(() {
+      _forward = false;
+      _step--;
+      _error = null;
+    });
+  }
+
+  void _goToStep(int step) {
+    if (step == _step) return;
+    setState(() {
+      _forward = step > _step;
+      _step = step;
+    });
+  }
+
+  // --------------------------------------------------------------- actions --
+  void _removeImage(int index) {
+    if (index < 0 || index >= _images.length) return;
+    setState(() => _images.removeAt(index));
+    widget.onRemoveAttachedImage(index);
   }
 
   Future<void> _generateDescription() async {
@@ -1390,11 +1554,17 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
 
   Future<void> _start() async {
     if (_generating || _starting) return;
+    if (_topicController.text.trim().length < 2) {
+      _goToStep(0);
+      setState(() => _error = 'Enter a topic to start learning.');
+      return;
+    }
     FocusScope.of(context).unfocus();
-    setState(() => _starting = true);
+    setState(() {
+      _starting = true;
+      _error = null;
+    });
     try {
-      // Hold here until any in-flight image description returns, fill the
-      // textarea with it, and only then create the lesson / open the board.
       final described = await widget.onAwaitImageDescription();
       if (described != null && described.isNotEmpty && mounted) {
         _descriptionController.text = described;
@@ -1403,38 +1573,751 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
         topic: _topicController.text,
         description: _descriptionController.text,
         teachingMode: _teachingMode,
-        subjectCategory: _subjectCategory,
-        teachingMethodology: _teachingMethodology,
-        lessonObjective: _lessonObjective,
-        objectiveMode: _objectiveMode,
-        studentQuestion: _lessonObjective == 'solve_question'
-            ? _topicController.text
-            : null,
+        subjectCategory: _subject,
+        teachingMethodology: _methodology,
+        lessonObjective: _objective,
+        objectiveMode: _objective == 'solve_question' ? _objectiveMode : null,
+        studentQuestion:
+            _objective == 'solve_question' ? _topicController.text : null,
       );
       if (!mounted || error == null) return;
-      // The parent mirrors this error too; keep the sheet open so it is visible.
       setState(() => _error = error);
     } finally {
       if (mounted) setState(() => _starting = false);
     }
   }
 
-  Widget _modePill(String label, String mode) {
-    final selected = _teachingMode == mode;
-    return Semantics(
+  // ----------------------------------------------------------------- build --
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _progressHeader(),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(24, 2, 24, 6),
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              transitionBuilder: (child, animation) {
+                final begin =
+                    _forward ? const Offset(0.18, 0) : const Offset(-0.18, 0);
+                return FadeTransition(
+                  opacity: animation,
+                  child: SlideTransition(
+                    position: Tween<Offset>(begin: begin, end: Offset.zero)
+                        .animate(animation),
+                    child: child,
+                  ),
+                );
+              },
+              child: KeyedSubtree(
+                key: ValueKey<int>(_step),
+                child: _buildStep(),
+              ),
+            ),
+          ),
+        ),
+        if (_error != null)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(24, 6, 24, 0),
+            child: Text(
+              _error!,
+              style: const TextStyle(
+                color: AppColors.darkGraphite,
+                fontSize: 12.5,
+              ),
+            ),
+          ),
+        _footer(),
+      ],
+    );
+  }
+
+  Widget _progressHeader() {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Text(
+                'Step ${_step + 1} of $_stepCount',
+                style: const TextStyle(
+                  color: AppColors.mediumGraphite,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 0.8,
+                ),
+              ),
+              const Spacer(),
+              Text(
+                _stepTitles[_step],
+                style: const TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: (_step + 1) / _stepCount,
+              minHeight: 4,
+              backgroundColor: AppColors.silver.withValues(alpha: 0.6),
+              color: AppColors.primary,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStep() {
+    switch (_step) {
+      case 0:
+        return _topicStep();
+      case 1:
+        return _subjectStep();
+      case 2:
+        return _methodologyStep();
+      case 3:
+        return _goalStep();
+      default:
+        return _styleStep();
+    }
+  }
+
+  Widget _stepIntro(String title, String subtitle) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Text(
+          title,
+          style: const TextStyle(
+            color: AppColors.primary,
+            fontSize: 18,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -0.3,
+          ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          subtitle,
+          style: const TextStyle(
+            color: AppColors.mediumGraphite,
+            fontSize: 12.5,
+            height: 1.4,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _topicStep() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _stepIntro('What do you want to learn?',
+            'This becomes your lesson topic. Be as specific as you like.'),
+        const SizedBox(height: 14),
+        TextField(
+          controller: _topicController,
+          onChanged: (value) {
+            widget.onTopicChanged(value);
+            setState(() {});
+          },
+          minLines: 2,
+          maxLines: 3,
+          maxLength: 500,
+          style: const TextStyle(
+            color: AppColors.primary,
+            fontSize: 15,
+            height: 1.4,
+            fontWeight: FontWeight.w500,
+          ),
+          cursorColor: AppColors.primary,
+          decoration: InputDecoration(
+            hintText: 'e.g. Adding fractions: one half plus one third',
+            hintStyle: const TextStyle(color: AppColors.lightGraphite),
+            filled: true,
+            fillColor: AppColors.softWhite,
+            counterText: '',
+            contentPadding:
+                const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            border: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderSide: const BorderSide(color: AppColors.silver),
+            ),
+            enabledBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderSide: const BorderSide(color: AppColors.silver),
+            ),
+            focusedBorder: OutlineInputBorder(
+              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderSide:
+                  const BorderSide(color: AppColors.primary, width: 1.3),
+            ),
+          ),
+        ),
+        if (_images.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 14),
+          const Text(
+            'ATTACHED IMAGES',
+            style: TextStyle(
+              color: AppColors.mediumGraphite,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.9,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 56,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: _images.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                return Stack(
+                  children: <Widget>[
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Image.memory(
+                        _images[index],
+                        width: 56,
+                        height: 56,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                    Positioned(
+                      top: -4,
+                      right: -4,
+                      child: GestureDetector(
+                        onTap: () => _removeImage(index),
+                        child: Container(
+                          width: 20,
+                          height: 20,
+                          decoration: const BoxDecoration(
+                            color: AppColors.primary,
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Center(
+                            child: PwonyIcon(
+                              PwonyIconKind.close,
+                              size: 12,
+                              color: AppColors.pureWhite,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _subjectStep() {
+    if (_catalogLoading) {
+      return _catalogLoadingView('Loading subjects…');
+    }
+    if (_catalogError != null) {
+      return _catalogErrorView(_catalogError!);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _stepIntro('Choose a subject',
+            'The tutor adapts its vocabulary, examples and board style.'),
+        const SizedBox(height: 14),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: <Widget>[
+            for (final subject in _subjects)
+              _ChoicePill(
+                label: subject['name']?.toString() ?? '',
+                selected: subject['code'] == _subject,
+                onTap: () {
+                  setState(() {
+                    _subject = subject['code']?.toString();
+                    _syncMethodology();
+                  });
+                          },
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _methodologyStep() {
+    if (_catalogLoading) {
+      return _catalogLoadingView('Loading teaching methods…');
+    }
+    if (_catalogError != null) {
+      return _catalogErrorView(_catalogError!);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _stepIntro('How should it teach?',
+            'Pick the teaching method for ${_subjectEntry?['name'] ?? 'this subject'}.'),
+        const SizedBox(height: 12),
+        for (final method in _methodologies) ...<Widget>[
+          _ChoiceCard(
+            title: method['name']?.toString() ?? '',
+            subtitle: method['description']?.toString() ?? '',
+            selected: method['code'] == _methodology,
+            onTap: () {
+              setState(() => _methodology = method['code']?.toString());
+                  },
+          ),
+          const SizedBox(height: 8),
+        ],
+      ],
+    );
+  }
+
+  Widget _goalStep() {
+    if (_catalogLoading) {
+      return _catalogLoadingView('Loading lesson goals…');
+    }
+    if (_catalogError != null) {
+      return _catalogErrorView(_catalogError!);
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _stepIntro('What is the goal?',
+            'This shapes whether the tutor explains, solves or prepares you for an exam.'),
+        const SizedBox(height: 12),
+        for (final objective in _objectives) ...<Widget>[
+          _ChoiceCard(
+            title: objective['name']?.toString() ?? '',
+            subtitle: objective['description']?.toString() ?? '',
+            selected: objective['code'] == _objective,
+            onTap: () {
+              setState(() {
+                _objective = objective['code']?.toString() ?? 'learn_topic';
+                _syncObjectiveMode();
+              });
+                  },
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (_objective == 'solve_question' && _objectiveModes.isNotEmpty) ...<Widget>[
+          const SizedBox(height: 4),
+          const Text(
+            'HOW SHOULD WE SOLVE IT?',
+            style: TextStyle(
+              color: AppColors.mediumGraphite,
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.9,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final mode in _objectiveModes)
+                _ChoicePill(
+                  label: mode['name']?.toString() ?? '',
+                  selected: mode['code'] == _objectiveMode,
+                  onTap: () {
+                    setState(() => _objectiveMode = mode['code']?.toString());
+                              },
+                ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _styleStep() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        _stepIntro('Final touches',
+            'Choose how much detail you want and add any learning context.'),
+        const SizedBox(height: 12),
+        Row(
+          children: <Widget>[
+            Expanded(
+              child: _ChoicePill(
+                label: 'Solution only',
+                selected: _teachingMode == 'solution_only',
+                expand: true,
+                onTap: () => setState(() => _teachingMode = 'solution_only'),
+              ),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _ChoicePill(
+                label: 'Detailed explanation',
+                selected: _teachingMode == 'detailed',
+                expand: true,
+                onTap: () => setState(() => _teachingMode = 'detailed'),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        Text(
+          _teachingMode == 'solution_only'
+              ? 'Straight to the solution - the question goes on the board first.'
+              : 'A greeting by name first, then a full explanation.',
+          style: const TextStyle(
+            color: AppColors.mediumGraphite,
+            fontSize: 11.5,
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: <Widget>[
+            const Text(
+              'LEARNING CONTEXT',
+              style: TextStyle(
+                color: AppColors.mediumGraphite,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.9,
+              ),
+            ),
+            const SizedBox(width: 6),
+            const Text(
+              'optional',
+              style: TextStyle(color: AppColors.lightGraphite, fontSize: 11),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Stack(
+          children: <Widget>[
+            TextField(
+              controller: _descriptionController,
+              onChanged: widget.onDescriptionChanged,
+              minLines: 3,
+              maxLines: 6,
+              maxLength: 2000,
+              style: const TextStyle(
+                color: AppColors.primary,
+                fontSize: 13.5,
+                height: 1.45,
+              ),
+              cursorColor: AppColors.primary,
+              decoration: InputDecoration(
+                hintText:
+                    'e.g. Use one worked example, then a short problem.',
+                hintStyle: const TextStyle(color: AppColors.lightGraphite),
+                filled: true,
+                fillColor: AppColors.softWhite,
+                counterText: '',
+                contentPadding:
+                    const EdgeInsets.fromLTRB(14, 12, 50, 12),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: AppColors.silver),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide: const BorderSide(color: AppColors.silver),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(16),
+                  borderSide:
+                      const BorderSide(color: AppColors.primary, width: 1.3),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 6,
+              right: 6,
+              child: Semantics(
+                button: true,
+                label: 'Generate learning description with AI',
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    onTap: _generating ? null : _generateDescription,
+                    borderRadius: BorderRadius.circular(10),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: AppColors.pureWhite,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: AppColors.silver),
+                      ),
+                      child: Center(
+                        child: _generating
+                            ? const SizedBox(
+                                width: 15,
+                                height: 15,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                  color: AppColors.primary,
+                                ),
+                              )
+                            : const PwonyIcon(
+                                PwonyIconKind.magicWand,
+                                size: 17,
+                                color: AppColors.primary,
+                              ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        _reviewCard(),
+      ],
+    );
+  }
+
+  Widget _reviewCard() {
+    final subjectName = _subjectEntry?['name']?.toString();
+    final methodName = _methodologies
+        .where((m) => m['code'] == _methodology)
+        .map((m) => m['name']?.toString())
+        .whereType<String>()
+        .firstOrNull;
+    final objectiveName = _objectives
+        .where((o) => o['code'] == _objective)
+        .map((o) => o['name']?.toString())
+        .whereType<String>()
+        .firstOrNull;
+    final chips = <String>[
+      if (subjectName != null) subjectName,
+      if (methodName != null) methodName,
+      if (objectiveName != null) objectiveName,
+    ];
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.softWhite,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: AppColors.silver),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              const Icon(Icons.check_circle_outline,
+                  size: 16, color: AppColors.primary),
+              const SizedBox(width: 6),
+              const Text(
+                'Ready to start',
+                style: TextStyle(
+                  color: AppColors.primary,
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const Spacer(),
+              for (int i = 0; i < _stepCount - 1; i++)
+                GestureDetector(
+                  onTap: () => _goToStep(i),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: Text(
+                      '${i + 1}',
+                      style: const TextStyle(
+                        color: AppColors.mediumGraphite,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          if (chips.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 6),
+            Text(
+              chips.join('  ·  '),
+              style: const TextStyle(
+                color: AppColors.mediumGraphite,
+                fontSize: 11.5,
+              ),
+            ),
+          ],
+          const SizedBox(height: 4),
+          Text(
+            _topicController.text.trim(),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: AppColors.primary,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _catalogLoadingView(String message) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 24),
+      child: Row(
+        children: <Widget>[
+          const SizedBox(
+            width: 16,
+            height: 16,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          const SizedBox(width: 10),
+          Text(message,
+              style: const TextStyle(
+                  color: AppColors.mediumGraphite, fontSize: 12.5)),
+        ],
+      ),
+    );
+  }
+
+  Widget _catalogErrorView(String message) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 16),
+      child: Row(
+        children: <Widget>[
+          Expanded(
+            child: Text(message,
+                style: const TextStyle(
+                    color: AppColors.mediumGraphite, fontSize: 12.5)),
+          ),
+          TextButton(onPressed: _loadCatalog, child: const Text('Retry')),
+        ],
+      ),
+    );
+  }
+
+  Widget _footer() {
+    final bool last = _step == _stepCount - 1;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 8, 24, 20),
+      child: Row(
+        children: <Widget>[
+          if (_step > 0) ...<Widget>[
+            Expanded(
+              child: OutlinedButton(
+                onPressed: _starting ? null : _back,
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: AppColors.primary,
+                  side: const BorderSide(color: AppColors.silver),
+                  minimumSize: const Size.fromHeight(48),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(AppRadius.capsule),
+                  ),
+                ),
+                child: const Text('Back',
+                    style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+              ),
+            ),
+            const SizedBox(width: 10),
+          ],
+          Expanded(
+            flex: 2,
+            child: FilledButton(
+              onPressed: (_starting || _generating || !_canContinue)
+                  ? null
+                  : _next,
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.primary,
+                foregroundColor: AppColors.pureWhite,
+                side: BorderSide(
+                    color: AppColors.pureWhite.withValues(alpha: 0.2)),
+                minimumSize: const Size.fromHeight(48),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(AppRadius.capsule),
+                ),
+                elevation: 0,
+              ),
+              child: _starting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: AppColors.pureWhite,
+                      ),
+                    )
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          last ? 'Start Learning' : 'Continue',
+                          style: const TextStyle(
+                              fontSize: 14.5, fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(width: 8),
+                        PwonyIcon(
+                          last
+                              ? PwonyIconKind.startLearning
+                              : PwonyIconKind.chevronRight,
+                          size: 17,
+                          color: AppColors.pureWhite,
+                        ),
+                      ],
+                    ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Compact selectable pill used by the wizard's subject / mode / style steps.
+class _ChoicePill extends StatelessWidget {
+  const _ChoicePill({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.expand = false,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final bool expand;
+
+  @override
+  Widget build(BuildContext context) {
+    final pill = Semantics(
       button: true,
       selected: selected,
       label: label,
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          key: ValueKey<String>(mode == 'solution_only'
-              ? 'teaching-mode-solution-only'
-              : 'teaching-mode-detailed'),
-          onTap: () => setState(() => _teachingMode = mode),
+          onTap: onTap,
           borderRadius: BorderRadius.circular(AppRadius.capsule),
-          child: Container(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
             decoration: BoxDecoration(
               color: selected ? AppColors.primary : AppColors.softWhite,
               borderRadius: BorderRadius.circular(AppRadius.capsule),
@@ -1447,7 +2330,7 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 color: selected ? AppColors.pureWhite : AppColors.primary,
-                fontSize: 13.5,
+                fontSize: 12.5,
                 fontWeight: FontWeight.w600,
               ),
             ),
@@ -1455,313 +2338,101 @@ class _LessonConfigSheetState extends State<_LessonConfigSheet> {
         ),
       ),
     );
+    return expand ? pill : IntrinsicWidth(child: pill);
   }
+}
 
-  static Widget _label(String text) => Text(
-        text,
-        style: const TextStyle(
-          color: AppColors.mediumGraphite,
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          letterSpacing: 0.9,
-        ),
-      );
+/// Full-width selectable card used by the wizard's methodology / goal steps.
+class _ChoiceCard extends StatelessWidget {
+  const _ChoiceCard({
+    required this.title,
+    required this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final bool selected;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(24, 6, 24, 24),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          _label('TOPIC'),
-          const SizedBox(height: 10),
-          TextField(
-            controller: _topicController,
-            onChanged: widget.onTopicChanged,
-            minLines: 1,
-            maxLines: 3,
-            maxLength: 500,
-            style: const TextStyle(
-              color: AppColors.primary,
-              fontSize: 15,
-              height: 1.4,
-              fontWeight: FontWeight.w500,
-            ),
-            cursorColor: AppColors.primary,
-            decoration: InputDecoration(
-              hintText: 'What do you want to learn?',
-              hintStyle: const TextStyle(color: AppColors.lightGraphite),
-              filled: true,
-              fillColor: AppColors.softWhite,
-              counterText: '',
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-              border: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide: const BorderSide(color: AppColors.silver),
-              ),
-              enabledBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide: const BorderSide(color: AppColors.silver),
-              ),
-              focusedBorder: OutlineInputBorder(
-                borderRadius: BorderRadius.circular(AppRadius.md),
-                borderSide:
-                    const BorderSide(color: AppColors.primary, width: 1.3),
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: title,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 180),
+            curve: Curves.easeOutCubic,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+            decoration: BoxDecoration(
+              color: selected
+                  ? AppColors.primary.withValues(alpha: 0.06)
+                  : AppColors.softWhite,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: selected ? AppColors.primary : AppColors.silver,
+                width: selected ? 1.4 : 1,
               ),
             ),
-          ),
-          // No duration picker: the server estimates lesson length with
-          // the text model from topic/level/description at creation.
-          if (_images.isNotEmpty) ...<Widget>[
-            const SizedBox(height: 22),
-            _label('ATTACHED IMAGES'),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 64,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _images.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (context, index) {
-                  return Stack(
+            child: Row(
+              children: <Widget>[
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: <Widget>[
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: Image.memory(
-                          _images[index],
-                          width: 64,
-                          height: 64,
-                          fit: BoxFit.cover,
+                      Text(
+                        title,
+                        style: const TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
-                      Positioned(
-                        top: -4,
-                        right: -4,
-                        child: GestureDetector(
-                          onTap: () => _removeImage(index),
-                          child: Container(
-                            width: 20,
-                            height: 20,
-                            decoration: const BoxDecoration(
-                              color: AppColors.primary,
-                              shape: BoxShape.circle,
-                            ),
-                            child: const Center(
-                              child: PwonyIcon(
-                                PwonyIconKind.close,
-                                size: 12,
-                                color: AppColors.pureWhite,
-                              ),
-                            ),
+                      if (subtitle.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: 2),
+                        Text(
+                          subtitle,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.mediumGraphite,
+                            fontSize: 11,
+                            height: 1.35,
                           ),
                         ),
-                      ),
+                      ],
                     ],
-                  );
-                },
-              ),
-            ),
-            const SizedBox(height: 8),
-            const Text(
-              'These images are described in text for the tutor when the lesson starts.',
-              style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
-            ),
-          ],
-          const SizedBox(height: 22),
-          _label('SUBJECT & METHODOLOGY'),
-          _TeachingProfilePicker(
-            config: widget.config,
-            storage: widget.storage,
-            onChanged: (subject, methodology, objective, mode) {
-              setState(() {
-                _subjectCategory = subject;
-                _teachingMethodology = methodology;
-                _lessonObjective = objective;
-                _objectiveMode = mode;
-              });
-            },
-          ),
-          const SizedBox(height: 18),
-          _label('TEACHING MODE'),
-          const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(child: _modePill('Solution only', 'solution_only')),
-              const SizedBox(width: 10),
-              Expanded(child: _modePill('Detailed explanation', 'detailed')),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _teachingMode == 'solution_only'
-                ? 'Straight to the solution \u2014 the question goes on the board first.'
-                : 'A greeting by name first, then a full explanation.',
-            style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
-          ),
-          const SizedBox(height: 22),
-          Row(
-            children: <Widget>[
-              _label('LEARNING CONTEXT'),
-              const SizedBox(width: 8),
-              const Text(
-                'optional',
-                style: TextStyle(color: AppColors.lightGraphite, fontSize: 11),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          const Text(
-            'Tell the tutor what to emphasize. You can edit the AI draft.',
-            style: TextStyle(
-              color: AppColors.mediumGraphite,
-              fontSize: 13,
-              height: 1.4,
-            ),
-          ),
-          const SizedBox(height: 10),
-          Stack(
-            children: <Widget>[
-              TextField(
-                controller: _descriptionController,
-                onChanged: widget.onDescriptionChanged,
-                minLines: 7,
-                maxLines: 12,
-                maxLength: 2000,
-                style: const TextStyle(
-                  color: AppColors.primary,
-                  fontSize: 14.5,
-                  height: 1.5,
-                ),
-                cursorColor: AppColors.primary,
-                decoration: InputDecoration(
-                  hintText:
-                      'e.g. Start from first principles, use one worked example, then check understanding with a short problem.',
-                  hintStyle: const TextStyle(color: AppColors.lightGraphite),
-                  filled: true,
-                  fillColor: AppColors.softWhite,
-                  counterText: '',
-                  contentPadding: const EdgeInsets.fromLTRB(16, 14, 56, 14),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: const BorderSide(color: AppColors.silver),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide: const BorderSide(color: AppColors.silver),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    borderSide:
-                        const BorderSide(color: AppColors.primary, width: 1.3),
                   ),
                 ),
-              ),
-              Positioned(
-                top: 6,
-                right: 6,
-                child: Semantics(
-                  button: true,
-                  label: 'Generate learning description with AI',
-                  child: Material(
-                    color: Colors.transparent,
-                    child: InkWell(
-                      onTap: _generating ? null : _generateDescription,
-                      borderRadius: BorderRadius.circular(10),
-                      child: Container(
-                        width: 34,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: AppColors.pureWhite,
-                          borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: AppColors.silver),
-                          boxShadow: AppShadows.subtlePill,
-                        ),
-                        child: Center(
-                          child: _generating
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2,
-                                    color: AppColors.primary,
-                                  ),
-                                )
-                              : const PwonyIcon(
-                                  PwonyIconKind.magicWand,
-                                  size: 18,
-                                  color: AppColors.primary,
-                                ),
-                        ),
-                      ),
+                const SizedBox(width: 10),
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 180),
+                  width: 19,
+                  height: 19,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: selected ? AppColors.primary : Colors.transparent,
+                    border: Border.all(
+                      color: selected ? AppColors.primary : AppColors.silver,
+                      width: 1.4,
                     ),
                   ),
+                  child: selected
+                      ? const Icon(Icons.check,
+                          size: 13, color: AppColors.pureWhite)
+                      : null,
                 ),
-              ),
-            ],
-          ),
-          if (_error != null) ...<Widget>[
-            const SizedBox(height: 10),
-            Text(
-              _error!,
-              style: const TextStyle(
-                  color: AppColors.darkGraphite, fontSize: 12.5),
+              ],
             ),
-          ],
-          const SizedBox(height: 24),
-          FilledButton(
-            onPressed: (_generating || _starting) ? null : _start,
-            style: FilledButton.styleFrom(
-              backgroundColor: AppColors.primary,
-              foregroundColor: AppColors.pureWhite,
-              side:
-                  BorderSide(color: AppColors.pureWhite.withValues(alpha: 0.2)),
-              minimumSize: const Size(double.infinity, 54),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(AppRadius.capsule),
-              ),
-              elevation: 0,
-            ),
-            child: _starting
-                ? const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: AppColors.pureWhite,
-                        ),
-                      ),
-                      SizedBox(width: 10),
-                      Text(
-                        'Preparing your lesson…',
-                        style: TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600),
-                      ),
-                    ],
-                  )
-                : const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Text(
-                        'Start Learning',
-                        style: TextStyle(
-                            fontSize: 15, fontWeight: FontWeight.w600),
-                      ),
-                      SizedBox(width: 8),
-                      PwonyIcon(
-                        PwonyIconKind.startLearning,
-                        size: 18,
-                        color: AppColors.pureWhite,
-                      ),
-                    ],
-                  ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -2162,253 +2833,4 @@ String? _titleFromFileName(String? name) {
     return null;
   }
   return base;
-}
-
-
-
-
-/// Compact, backend-driven subject / methodology / objective selector.
-class _TeachingProfilePicker extends StatefulWidget {
-  const _TeachingProfilePicker({
-    required this.config,
-    required this.storage,
-    required this.onChanged,
-  });
-
-  final AppConfig config;
-  final AppStorage storage;
-  final void Function(String? subject, String? methodology, String? objective, String? mode) onChanged;
-
-  @override
-  State<_TeachingProfilePicker> createState() => _TeachingProfilePickerState();
-}
-
-class _TeachingProfilePickerState extends State<_TeachingProfilePicker> {
-  bool _loading = true;
-  String? _error;
-  Map<String, dynamic>? _catalog;
-  String? _subject;
-  String? _methodology;
-  String _objective = 'learn_topic';
-  String? _mode;
-
-  @override
-  void initState() {
-    super.initState();
-    _load();
-  }
-
-  Future<void> _load() async {
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final token = widget.storage.token;
-      final response = await http.get(
-        widget.config.apiUri('/teaching-profiles'),
-        headers: <String, String>{
-          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-        },
-      );
-      if (!mounted) return;
-      if (response.statusCode == 200) {
-        final catalog = convert.jsonDecode(convert.utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-        setState(() {
-          _catalog = catalog;
-          _loading = false;
-          _selectSubject((catalog['subjects'] as List?)?.firstOrNull?['code']?.toString());
-        });
-      } else {
-        setState(() {
-          _loading = false;
-          _error = 'Could not load teaching options (HTTP ${response.statusCode}).';
-        });
-      }
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = friendlyErrorMessage(error);
-        });
-      }
-    }
-  }
-
-  List<Map<String, dynamic>> get _subjects =>
-      ((_catalog?['subjects'] as List?) ?? const <dynamic>[])
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList(growable: false);
-
-  Map<String, dynamic>? get _subjectEntry {
-    for (final subject in _subjects) {
-      if (subject['code'] == _subject) return subject;
-    }
-    return null;
-  }
-
-  List<Map<String, dynamic>> get _methodologies =>
-      ((_subjectEntry?['methodologies'] as List?) ?? const <dynamic>[])
-          .whereType<Map>()
-          .map((item) => Map<String, dynamic>.from(item))
-          .toList(growable: false);
-
-  Map<String, dynamic>? get _objectiveEntry {
-    for (final item in ((_catalog?['objectives'] as List?) ?? const <dynamic>[])) {
-      if (item is Map && item['code'] == _objective) return Map<String, dynamic>.from(item);
-    }
-    return null;
-  }
-
-  void _selectSubject(String? code) {
-    _subject = code;
-    final available = _methodologies.map((m) => m['code']).toSet();
-    if (!available.contains(_methodology)) {
-      _methodology = _methodologies.isEmpty ? null : _methodologies.first['code']?.toString();
-    }
-    _notify();
-  }
-
-  void _notify() {
-    widget.onChanged(_subject, _methodology, _objective,
-        _objective == 'solve_question' ? _mode : null);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_loading) {
-      return const Padding(
-        padding: EdgeInsets.symmetric(vertical: 10),
-        child: Row(
-          children: <Widget>[
-            SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
-            SizedBox(width: 10),
-            Text('Loading teaching options…',
-                style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5)),
-          ],
-        ),
-      );
-    }
-    if (_error != null) {
-      return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          children: <Widget>[
-            Expanded(
-              child: Text(_error!,
-                  style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5)),
-            ),
-            TextButton(onPressed: _load, child: const Text('Retry')),
-          ],
-        ),
-      );
-    }
-    final modes = (_objectiveEntry?['modes'] as List?) ?? const <dynamic>[];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        _dropdown(
-          value: _subject,
-          hint: 'Subject',
-          items: _subjects
-              .map((subject) => DropdownMenuItem<String>(
-                    value: subject['code']?.toString(),
-                    child: Text(subject['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                  ))
-              .toList(growable: false),
-          onChanged: (value) => setState(() => _selectSubject(value)),
-        ),
-        const SizedBox(height: 8),
-        _dropdown(
-          value: _methodology,
-          hint: 'Teaching methodology',
-          items: _methodologies
-              .map((method) => DropdownMenuItem<String>(
-                    value: method['code']?.toString(),
-                    child: Text(method['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                  ))
-              .toList(growable: false),
-          onChanged: (value) => setState(() {
-            _methodology = value;
-            _notify();
-          }),
-        ),
-        if (_methodologies.isNotEmpty)
-          Padding(
-            padding: const EdgeInsets.only(top: 4, left: 4),
-            child: Text(
-              _methodologies.firstWhere((m) => m['code'] == _methodology,
-                  orElse: () => _methodologies.first)['description']?.toString() ?? '',
-              style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 11),
-            ),
-          ),
-        const SizedBox(height: 8),
-        _dropdown(
-          value: _objective,
-          hint: 'Lesson objective',
-          items: ((_catalog?['objectives'] as List?) ?? const <dynamic>[])
-              .whereType<Map>()
-              .map((item) => DropdownMenuItem<String>(
-                    value: item['code']?.toString(),
-                    child: Text(item['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                  ))
-              .toList(growable: false),
-          onChanged: (value) => setState(() {
-            _objective = value ?? 'learn_topic';
-            _mode = modes.isEmpty ? null : ((modes.first as Map)['code']?.toString());
-            _notify();
-          }),
-        ),
-        if (_objective == 'solve_question' && modes.isNotEmpty) ...<Widget>[
-          const SizedBox(height: 8),
-          _dropdown(
-            value: _mode ?? ((modes.first as Map)['code']?.toString()),
-            hint: 'How should we solve it?',
-            items: modes
-                .whereType<Map>()
-                .map((item) => DropdownMenuItem<String>(
-                      value: item['code']?.toString(),
-                      child: Text(item['name']?.toString() ?? '', overflow: TextOverflow.ellipsis),
-                    ))
-                .toList(growable: false),
-            onChanged: (value) => setState(() {
-              _mode = value;
-              _notify();
-            }),
-          ),
-        ],
-      ],
-    );
-  }
-
-  Widget _dropdown({
-    required String? value,
-    required String hint,
-    required List<DropdownMenuItem<String>> items,
-    required ValueChanged<String?> onChanged,
-  }) {
-    return DropdownButtonFormField<String>(
-      initialValue: value,
-      isDense: true,
-      isExpanded: true,
-      hint: Text(hint, style: const TextStyle(fontSize: 13)),
-      style: const TextStyle(color: AppColors.primary, fontSize: 13),
-      decoration: InputDecoration(
-        filled: true,
-        fillColor: AppColors.softWhite,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.silver),
-        ),
-        enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: const BorderSide(color: AppColors.silver),
-        ),
-      ),
-      items: items,
-      onChanged: onChanged,
-    );
-  }
 }

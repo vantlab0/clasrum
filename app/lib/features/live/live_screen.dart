@@ -247,6 +247,9 @@ class _LiveScreenState extends State<LiveScreen>
     _boardSync = BoardRevealCoordinator(
       onRelease: _releaseBoardEventToController,
       onSkipSequences: _boardController.skipSequencesUpTo,
+      // Even when the model writes a whole solution in one burst, the board
+      // shows it one line at a time instead of dumping every step at once.
+      minReleaseGap: const Duration(milliseconds: 800),
     );
     _audioPlayback.onPlaybackProgress = (snapshot) {
       final enqueued = snapshot.enqueuedSamples;

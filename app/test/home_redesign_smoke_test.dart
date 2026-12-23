@@ -55,12 +55,12 @@ void main() {
     await tester.tap(find.text('Start'));
     await tester.pumpAndSettle();
     expect(find.text('Lesson setup'), findsOneWidget);
-    expect(find.text('TOPIC'), findsOneWidget);
+    // The setup is now a phased wizard: first step is the topic.
+    expect(find.text('Step 1 of 5'), findsOneWidget);
+    expect(find.text('What do you want to learn?'), findsOneWidget);
+    expect(find.text('Continue'), findsOneWidget);
     // No manual duration picker: the server estimates lesson length.
     expect(find.text('DURATION'), findsNothing);
-    expect(find.text('LEARNING CONTEXT'), findsOneWidget);
-    expect(_semantics('Generate learning description with AI'), findsOneWidget);
-    expect(find.text('Start Learning'), findsOneWidget);
 
     await tester.tap(_semantics('Close Lesson setup'));
     await tester.pumpAndSettle();
@@ -98,25 +98,34 @@ void main() {
     await tester.pumpWidget(_app(storage));
     await tester.pumpAndSettle();
 
+    await tester.enterText(find.byType(TextField).first, 'Fractions');
     await tester.tap(find.text('Start'));
     await tester.pumpAndSettle();
 
-    expect(find.text('TEACHING MODE'), findsOneWidget);
+    // Walk the wizard to the final style step. The teaching catalog cannot
+    // load in the widget test (no network), and that must not block the flow.
+    for (var step = 0; step < 4; step++) {
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Step 5 of 5'), findsOneWidget);
     expect(find.text('Solution only'), findsOneWidget);
     expect(find.text('Detailed explanation'), findsOneWidget);
     // Default is detailed: greeting + full explanation hint.
     expect(find.textContaining('A greeting by name first'), findsOneWidget);
+    expect(_semantics('Generate learning description with AI'), findsOneWidget);
+    expect(find.text('Start Learning'), findsOneWidget);
 
-    await tester.ensureVisible(find.byKey(const ValueKey('teaching-mode-solution-only')));
-    await tester.tap(find.byKey(const ValueKey('teaching-mode-solution-only')));
+    await tester.ensureVisible(find.text('Solution only'));
+    await tester.tap(find.text('Solution only'));
     await tester.pumpAndSettle();
     expect(
       find.textContaining('Straight to the solution'),
       findsOneWidget,
     );
 
-    await tester.ensureVisible(find.byKey(const ValueKey('teaching-mode-detailed')));
-    await tester.tap(find.byKey(const ValueKey('teaching-mode-detailed')));
+    await tester.ensureVisible(find.text('Detailed explanation'));
+    await tester.tap(find.text('Detailed explanation'));
     await tester.pumpAndSettle();
     expect(find.textContaining('A greeting by name first'), findsOneWidget);
     expect(tester.takeException(), isNull);

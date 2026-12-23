@@ -700,4 +700,40 @@ void main() {
       reason: 'heard lines stay visible; cancelled ones never appear; stream stays live',
     );
   });
+
+  testWidgets('a burst of live teaching events reveals one line at a time',
+      (tester) async {
+    final released = <BoardEvent>[];
+    final coordinator = BoardRevealCoordinator(
+      onRelease: released.add,
+      onSkipSequences: (_) {},
+      minReleaseGap: const Duration(milliseconds: 800),
+    );
+    addTearDown(coordinator.dispose);
+    for (var i = 1; i <= 4; i++) {
+      coordinator.enqueue(BoardEvent.fromJson(<String, dynamic>{
+        'event_id': 'burst_$i',
+        'session_id': 'lesson-1',
+        'sequence': i,
+        'type': 'write_equation',
+        'board_revision': i,
+        'element_id': 'el_$i',
+        'payload': <String, dynamic>{
+          'latex': 'x = $i',
+          'position': <String, dynamic>{'x': 0.1, 'y': 0.1},
+          'size': <String, dynamic>{'w': 0.2, 'h': 0.06},
+        },
+        'depends_on': <String>[],
+        'animate': true,
+        'created_at': '2026-01-01T00:00:00.000Z',
+      }));
+    }
+    expect(released.length, 1, reason: 'first line shows immediately');
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(released.length, 2);
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(released.length, 3);
+    await tester.pump(const Duration(milliseconds: 800));
+    expect(released.length, 4);
+  });
 }
