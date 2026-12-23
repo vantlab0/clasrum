@@ -1,0 +1,12 @@
+{
+  "name": "clasrum-e2e",
+  "private": true,
+  "version": "1.0.0",
+  "description": "End-to-end recording tests against the Clasrum web app",
+  "scripts": {
+    "test": "node run.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.66.1"
+  }
+}

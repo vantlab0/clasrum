@@ -1,5 +1,9 @@
 .env
+.env.e2e
 _tmp_deploy2.py
+e2e/node_modules/
+e2e/.auth/
+e2e/artifacts/
 
 # Python caches
 __pycache__/

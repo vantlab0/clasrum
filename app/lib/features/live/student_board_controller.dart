@@ -455,11 +455,11 @@ class _StudentAction {
     required this.kind,
     this.createOp,
     this.restoreOps = const <Map<String, dynamic>>[],
-    this.elementIds = const <String>[],
+    List<String>? elementIds,
     this.elementId,
     this.from,
     this.to,
-  });
+  }) : elementIds = elementIds ?? <String>[];
 
   final _ActionKind kind;
   Map<String, dynamic>? createOp;

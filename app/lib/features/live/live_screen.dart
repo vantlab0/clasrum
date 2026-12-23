@@ -2524,6 +2524,14 @@ class _LiveScreenState extends State<LiveScreen>
 
           Positioned.fill(
             child: GestureDetector(
+              // A tap never starts a pan, so the text tool would be dead
+              // without this: one tap places the caret for the note editor.
+              onTapUp: (details) {
+                if (_studentBoard.tool != StudentTool.text) return;
+                unawaited(_promptStudentText(
+                  _worldOf(details.localPosition),
+                ));
+              },
               onPanStart: (details) {
                 if (_studentBoard.tool == StudentTool.move) {
                   _viewportController.onManualInteractionStart();
