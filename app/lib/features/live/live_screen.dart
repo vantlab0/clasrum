@@ -1521,9 +1521,13 @@ class _LiveScreenState extends State<LiveScreen>
         echoCancel: true, // platform/hardware AEC where available
         noiseSuppress: true,
         // Prefer platform/hardware acoustic echo cancellation on Android.
+        // Keep MODE_NORMAL and force the loudspeaker: MODE_IN_COMMUNICATION
+        // routed the tutor's playback to the earpiece (the "call" speaker),
+        // so the AI sounded muted even while it was still speaking.
         androidConfig: const AndroidRecordConfig(
           audioSource: AndroidAudioSource.voiceCommunication,
-          audioManagerMode: AudioManagerMode.modeInCommunication,
+          speakerphone: true,
+          audioManagerMode: AudioManagerMode.modeNormal,
         ),
       );
 
