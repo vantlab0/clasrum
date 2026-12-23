@@ -94,8 +94,6 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
   bool _renaming = false;
   String? _renameError;
   bool _noteDone = false;
-  bool _testDone = false;
-  bool _cardsDone = false;
   _Feedback? _feedback;
 
   @override
@@ -118,28 +116,39 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
     Navigator.of(context).maybePop();
   }
 
-  Future<void> _run(
+  Future<bool> _run(
     String action,
     Future<void> Function() task, {
     String? success,
+    bool closeOnSuccess = false,
   }) async {
-    if (_locked) return;
+    if (_locked) return false;
     setState(() {
       _busy = action;
       _feedback = null;
     });
+    var ok = false;
     try {
       await task();
-      if (!mounted) return;
+      ok = true;
+      if (!mounted) return ok;
       setState(() {
         _feedback = success == null ? null : _Feedback(success, isError: false);
       });
     } catch (error) {
-      if (!mounted) return;
+      if (!mounted) return ok;
       setState(() => _feedback = _Feedback(_friendly(error), isError: true));
     } finally {
       if (mounted) setState(() => _busy = null);
     }
+    // Actions dismiss the modal once they succeed; failures stay visible
+    // with their message so the student can retry.
+    if (ok && closeOnSuccess && mounted) {
+      // pop(), not maybePop(): PopScope still reports canPop=false until the
+      // post-busy rebuild lands a frame later.
+      Navigator.of(context).pop();
+    }
+    return ok;
   }
 
   String _friendly(Object error) {
@@ -166,7 +175,7 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
         _title = saved;
         _renaming = false;
       });
-    }, success: 'Session renamed.');
+    }, success: 'Session renamed.', closeOnSuccess: true);
   }
 
   Future<void> _confirmAndDelete() async {
@@ -183,10 +192,7 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
     await _run('delete', () async {
       final deleted = await widget.onDelete();
       if (!deleted) throw Exception('Could not delete this session.');
-    }, success: 'Session deleted.');
-    if (mounted && _feedback?.isError != true) {
-      Navigator.of(context).maybePop();
-    }
+    }, success: 'Session deleted.', closeOnSuccess: true);
   }
 
   @override
@@ -269,7 +275,7 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
                                       setState(() => _feedback =
                                           _Feedback('Note created: $note', isError: false));
                                     }
-                                  }, success: 'Note created from this session.');
+                                  }, success: 'Note created from this session.', closeOnSuccess: true);
                                 },
                               ),
                               _action(
@@ -278,12 +284,11 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
                                 title: 'Generate Test',
                                 description:
                                     'Build a test from what this session actually taught.',
-                                done: _testDone,
                                 onTap: () async {
-                                  await _run('test', () async {
-                                    await widget.onGenerateTest();
-                                    if (mounted) setState(() => _testDone = true);
-                                  });
+                                  // Dismiss first so the generated test opens
+                                  // on top of the home screen, not this modal.
+                                  Navigator.of(context).pop();
+                                  await widget.onGenerateTest();
                                 },
                               ),
                               _action(
@@ -292,12 +297,11 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
                                 title: 'Generate Flashcards',
                                 description:
                                     'Turn the definitions, formulas and facts into flashcards.',
-                                done: _cardsDone,
                                 onTap: () async {
-                                  await _run('cards', () async {
-                                    await widget.onGenerateFlashcards();
-                                    if (mounted) setState(() => _cardsDone = true);
-                                  });
+                                  // Dismiss first so flashcards open on top of
+                                  // the home screen, not this modal.
+                                  Navigator.of(context).pop();
+                                  await widget.onGenerateFlashcards();
                                 },
                               ),
                               if (_renaming)

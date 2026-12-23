@@ -594,14 +594,9 @@ class _HomeScreenState extends State<HomeScreen> {
         await _openLesson(lesson);
       },
       onTurnIntoNote: () => _turnSessionIntoNote(lesson),
-      onGenerateTest: () async {
-        if (mounted) Navigator.of(context).pop();
-        await _openTestForSession(lesson);
-      },
-      onGenerateFlashcards: () async {
-        if (mounted) Navigator.of(context).pop();
-        await _openFlashcardsForSession(lesson);
-      },
+      // The modal dismisses itself before opening these destinations.
+      onGenerateTest: () => _openTestForSession(lesson),
+      onGenerateFlashcards: () => _openFlashcardsForSession(lesson),
       onRename: (title) => _renameSessionRemote(lesson, title),
       onDelete: () => _deleteSessionRemote(lesson),
     );

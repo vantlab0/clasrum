@@ -152,11 +152,8 @@ void main() {
     gate.complete('Newton notes');
     await tester.pumpAndSettle();
     expect(calls.noteCalls, 1);
-    expect(find.textContaining('Note created'), findsOneWidget);
-    // The action is done and disabled: a second tap must not create another.
-    await tester.tap(find.text('Turn Into Note'));
-    await tester.pumpAndSettle();
-    expect(calls.noteCalls, 1);
+    // A successful action dismisses the modal.
+    expect(find.byType(SessionManagementModal), findsNothing);
   });
 
   testWidgets('rename is inline, validated and updates the header',
@@ -180,7 +177,8 @@ void main() {
     await tester.tap(find.text('Save'));
     await tester.pumpAndSettle();
     expect(calls.renames, <String>['Laws of motion']);
-    expect(find.text('Laws of motion'), findsWidgets);
+    // A successful rename dismisses the modal.
+    expect(find.byType(SessionManagementModal), findsNothing);
   });
 
   testWidgets('delete requires explicit confirmation', (tester) async {
