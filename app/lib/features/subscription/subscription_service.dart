@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
 
 import 'package:http/http.dart' as http;
 
@@ -296,10 +297,48 @@ class SubscriptionService {
     };
   }
 
+  /// Best-effort region/currency hint from the device locale.
+  /// The backend remains authoritative and falls back safely.
+  static String? get defaultRegionHint {
+    final code = PlatformDispatcher.instance.locale.countryCode?.toUpperCase();
+    if (code == null || code.isEmpty) return null;
+    return code;
+  }
+
+  static String? get defaultCurrencyHint {
+    switch (defaultRegionHint) {
+      case 'GB':
+        return 'GBP';
+      case 'IE':
+      case 'DE':
+      case 'FR':
+      case 'ES':
+      case 'IT':
+      case 'NL':
+      case 'BE':
+      case 'PT':
+      case 'AT':
+      case 'FI':
+        return 'EUR';
+      case 'US':
+        return 'USD';
+      default:
+        return null;
+    }
+  }
+
   Future<BillingOverview> fetchOverview({String? currency, String? region}) async {
+    final resolvedRegion = (region != null && region.isNotEmpty)
+        ? region
+        : defaultRegionHint;
+    final resolvedCurrency = (currency != null && currency.isNotEmpty)
+        ? currency
+        : defaultCurrencyHint;
     final query = <String, String>{
-      if (currency != null && currency.isNotEmpty) 'currency': currency,
-      if (region != null && region.isNotEmpty) 'region': region,
+      if (resolvedCurrency != null && resolvedCurrency.isNotEmpty)
+        'currency': resolvedCurrency,
+      if (resolvedRegion != null && resolvedRegion.isNotEmpty)
+        'region': resolvedRegion,
     };
     final uri = config
         .apiUri('/billing/overview')
@@ -316,14 +355,24 @@ class SubscriptionService {
     String? currency,
     String? region,
   }) async {
+    final resolvedRegion = (region != null && region.isNotEmpty)
+        ? region
+        : defaultRegionHint;
+    final resolvedCurrency = (currency != null && currency.isNotEmpty)
+        ? currency
+        : defaultCurrencyHint;
     final response = await _http.post(
       config.apiUri('/billing/checkout'),
       headers: _headers,
       body: jsonEncode(<String, dynamic>{
         'product_code': productCode,
         if (provider != null) 'provider': provider,
-        if (currency != null) 'currency': currency,
-        if (region != null) 'region': region,
+        if (resolvedCurrency != null && resolvedCurrency.isNotEmpty)
+          'currency': resolvedCurrency,
+        if (resolvedRegion != null && resolvedRegion.isNotEmpty)
+          'region': resolvedRegion,
+        if (resolvedRegion != null && resolvedRegion.isNotEmpty)
+          'country': resolvedRegion,
       }),
     );
     final body = _decodeObject(response);

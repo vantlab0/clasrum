@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:ui' as ui;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui';
@@ -164,6 +166,7 @@ class _LiveScreenState extends State<LiveScreen>
   late final BlackboardController _boardController;
   late final BoardViewportController _viewportController;
   late final StudentBoardController _studentBoard;
+  final GlobalKey _boardCaptureKey = GlobalKey();
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
 
@@ -815,16 +818,7 @@ class _LiveScreenState extends State<LiveScreen>
           _billingReason = message.billingReason ?? _billingReason;
           _billingPeriodEnd = message.billingPeriodEnd ?? _billingPeriodEnd;
         });
-        if (warn != null && warn != _lastBillingWarnSeconds) {
-          _lastBillingWarnSeconds = warn;
-          final minutes = warn ~/ 60;
-          final label = minutes >= 1
-              ? '$minutes minute${minutes == 1 ? '' : 's'} of tutoring time remaining'
-              : 'Less than a minute of tutoring time remaining';
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text(label), duration: const Duration(seconds: 4)),
-          );
-        }
+        // Time-left warnings intentionally not shown on the board UI.
         break;
       case RealtimeMessageType.billingExhausted:
         // Tutoring time is spent: the server paused the lesson and closed
@@ -2493,9 +2487,30 @@ class _LiveScreenState extends State<LiveScreen>
     controller.dispose();
     if (text != null && text.trim().isNotEmpty) {
       _studentBoard.sendText(at, text);
+      unawaited(_sendStudentBoardSnapshot());
     }
   }
 
+
+  Future<void> _sendStudentBoardSnapshot() async {
+    try {
+      final boundary = _boardCaptureKey.currentContext?.findRenderObject()
+          as RenderRepaintBoundary?;
+      if (boundary == null) return;
+      // Small delay so the latest stroke is painted.
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+      final image = await boundary.toImage(pixelRatio: 1.0);
+      final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
+      if (byteData == null) return;
+      final bytes = byteData.buffer.asUint8List();
+      // Keep payload bounded.
+      if (bytes.length > 1500000) return;
+      final b64 = base64Encode(bytes);
+      await widget.client.sendStudentBoardSnapshot(b64);
+    } catch (e) {
+      debugPrint('[LiveScreen] board snapshot send failed: $e');
+    }
+  }
   @override
   Widget build(BuildContext context) {
     // Report viewport size to the controller for mobile-first auto-pan decisions.
@@ -2572,8 +2587,13 @@ class _LiveScreenState extends State<LiveScreen>
                   _viewportController.onManualInteractionEnd();
                   return;
                 }
+                final tool = _studentBoard.tool;
                 final at = _studentBoard.pointerUp();
-                if (at != null) unawaited(_promptStudentText(at));
+                if (at != null) {
+                  unawaited(_promptStudentText(at));
+                } else if (tool != StudentTool.text) {
+                  unawaited(_sendStudentBoardSnapshot());
+                }
               },
               onPanCancel: () {
                 if (_studentBoard.tool == StudentTool.move) {
@@ -2582,25 +2602,28 @@ class _LiveScreenState extends State<LiveScreen>
                   _studentBoard.pointerUp();
                 }
               },
-              child: Stack(
-                fit: StackFit.expand,
-                children: <Widget>[
-                  BlackboardView(
-                    controller: _boardController,
-                    viewportController: _viewportController,
-                  ),
-                  IgnorePointer(
-                    child: CustomPaint(
-                      painter: StudentPreviewPainter(
-                        controller: _studentBoard,
-                        transform: BoardTransform.fromSize(
-                          viewportSize,
-                          cameraX: _viewportController.cameraX,
+              child: RepaintBoundary(
+                key: _boardCaptureKey,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    BlackboardView(
+                      controller: _boardController,
+                      viewportController: _viewportController,
+                    ),
+                    IgnorePointer(
+                      child: CustomPaint(
+                        painter: StudentPreviewPainter(
+                          controller: _studentBoard,
+                          transform: BoardTransform.fromSize(
+                            viewportSize,
+                            cameraX: _viewportController.cameraX,
+                          ),
                         ),
                       ),
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
@@ -2643,35 +2666,6 @@ class _LiveScreenState extends State<LiveScreen>
             ),
           ),
 
-          if (_remainingTutoringSeconds != null && !_endingSession)
-            Positioned(
-              top: MediaQuery.of(context).padding.top + 12,
-              left: 0,
-              right: 0,
-              child: Center(
-                child: IgnorePointer(
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: AppColors.surface.withValues(alpha: 0.62),
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: AppColors.border.withValues(alpha: 0.5),
-                    ),
-                  ),
-                  child: Text(
-                    '${_formatTutoringTime(_remainingTutoringSeconds!)} tutoring time remaining',
-                    style: const TextStyle(
-                      color: AppColors.white,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ),
-              ),
-            ),
 
           if (!_loaderActive && _error == null)
             Positioned(

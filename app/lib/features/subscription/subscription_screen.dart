@@ -260,9 +260,6 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     try {
       final intent = await _service.createCheckout(
         product.code,
-        // Bachs is the only payment provider: it redirects to its hosted
-        // card checkout page. Google Play billing is not used.
-        provider: 'bachs',
         currency: _overview?.currency,
         region: _overview?.region,
       );
@@ -708,7 +705,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
           Text(
             selected.kind == 'subscription'
                 ? (multiplier <= 1.01
-                    ? 'the foundation of every Clasrum plan'
+                    ? 'the foundation of every MingBai plan'
                     : 'more tutoring time compared to ${overview.memberships.first.name}')
                 : 'of live tutoring, ready when you are',
             style: const TextStyle(color: Color(0xFF636366), fontSize: 14),
@@ -1283,7 +1280,7 @@ class _LegalLine extends StatelessWidget {
     ),
     (
       'Privacy Policy',
-      'Payment details are handled by the payment provider. Clasrum stores your '
+      'Payment details are handled by the payment provider. MingBai stores your '
           'tutoring balance, ledger entries, lesson transcripts and provider usage '
           'for billing, support and cost reconciliation.'
     ),

@@ -1,9 +1,8 @@
-"""Subscription service (Clasrum Unlimited) — replaces the wallet service.
+"""Subscription service (Bachs card memberships) — legacy + catalog bridge.
 
-One plan: a $29/month Bachs USD-card subscription granting
-``settings.subscription_period_minutes`` (900) of live tutoring per
-billing period, flexible across days. Users see simply "Unlimited";
-the monthly pool is enforced server-side and resets on renewal.
+Supports the legacy $29/month plan (900 minutes/month, configurable) and
+catalog-driven membership plans mapped to Bachs products. The monthly pool
+is enforced server-side and resets on renewal.
 Access is granted/revoked exclusively from Bachs
 ``customer.subscription.*`` / ``invoice.paid`` webhooks (the subscription
 object is saved whole on every event); the checkout redirect is never
@@ -44,6 +43,8 @@ logger = logging.getLogger(__name__)
 
 PRODUCT_KV_KEY = "bachs_subscription_product_id"
 PRODUCT_IDEMPOTENCY_KEY = "clasrum-subscription-usd-monthly-v1"
+#: One Bachs recurring product per new-catalog membership plan and currency.
+PLAN_PRODUCT_KV_PREFIX = "bachs_plan_product_"
 
 
 def _as_aware(value: datetime | None) -> datetime | None:
@@ -244,7 +245,7 @@ async def ensure_product_id(
         return row.value.strip()
     bach = client or BachsClient(settings)
     created = await bach.create_subscription_product(
-        name="Clasrum Unlimited",
+        name="MingBai Tutoring Membership",
         amount_decimal=format_usd_cents(subscription_price_cents(settings)),
         currency="USD",
         idempotency_key=PRODUCT_IDEMPOTENCY_KEY,
@@ -262,14 +263,83 @@ async def ensure_product_id(
     return product_id
 
 
+async def ensure_plan_product_id(
+    db: AsyncSession,
+    settings: Settings,
+    *,
+    plan_code: str,
+    amount_cents: int,
+    currency: str = "USD",
+    client: BachsClient | None = None,
+) -> str:
+    """Resolve (or create once) the Bachs recurring product for a plan.
+
+    The mapping lives in ``kv_configs`` so the same plan always reuses its
+    product and a webhook can map the Bachs product back to the plan.
+    """
+    currency = (currency or "USD").upper()
+    key = f"{PLAN_PRODUCT_KV_PREFIX}{plan_code}_{currency.lower()}"
+    row = (
+        await db.execute(select(KvConfig).where(KvConfig.key == key))
+    ).scalar_one_or_none()
+    if row is not None and row.value.strip():
+        return row.value.strip()
+    if amount_cents <= 0:
+        raise BachsError("the membership has no price configured")
+    bach = client or BachsClient(settings)
+    created = await bach.create_subscription_product(
+        name=f"MingBai {plan_code.title()} membership",
+        amount_decimal=format_usd_cents(amount_cents),
+        currency=currency,
+        idempotency_key=f"mingbai-plan-{plan_code}-{currency.lower()}-v1",
+    )
+    product_id = str(created.get("id") or created.get("product_id") or "").strip()
+    if not product_id:
+        raise BachsError("Bachs product creation returned no product id")
+    if row is None:
+        db.add(KvConfig(key=key, value=product_id))
+    else:
+        row.value = product_id
+    await db.flush()
+    logger.info("created Bachs product %s for plan %s", product_id, plan_code)
+    return product_id
+
+
+async def plan_code_for_bachs_product(
+    db: AsyncSession, product_id: str | None
+) -> str | None:
+    """Reverse the plan-product mapping for a verified Bachs webhook."""
+    if not product_id:
+        return None
+    rows = (
+        await db.execute(
+            select(KvConfig).where(KvConfig.key.like(f"{PLAN_PRODUCT_KV_PREFIX}%"))
+        )
+    ).scalars()
+    for row in rows:
+        if (row.value or "").strip() == product_id:
+            suffix = row.key[len(PLAN_PRODUCT_KV_PREFIX):]
+            plan, _, _currency = suffix.rpartition("_")
+            return plan or None
+    return None
+
+
 async def create_checkout(
     db: AsyncSession,
     student: User,
     *,
+    plan_code: str = "legacy_unlimited",
+    amount_cents: int | None = None,
+    currency: str = "USD",
     settings: Settings | None = None,
     client: BachsClient | None = None,
 ) -> dict[str, Any]:
-    """Start (or restart) the student's subscription via Bachs checkout."""
+    """Start (or restart) a Bachs membership checkout.
+
+    ``legacy_unlimited`` keeps the original single product; every new-catalog
+    membership resolves its own Bachs product so the webhook can mirror the
+    right plan and allowance.
+    """
     settings = settings or get_settings()
     existing = await get_subscription(db, student.id)
     if check_entitlement(existing, settings).entitled:
@@ -277,13 +347,24 @@ async def create_checkout(
     bach = client or BachsClient(settings)
     reference = f"clasrum-sub-{uuid.uuid4().hex}"
     try:
-        product_id = await ensure_product_id(db, settings, client=bach)
+        if plan_code == "legacy_unlimited":
+            product_id = await ensure_product_id(db, settings, client=bach)
+        else:
+            product_id = await ensure_plan_product_id(
+                db,
+                settings,
+                plan_code=plan_code,
+                amount_cents=int(amount_cents or 0),
+                currency=currency,
+                client=bach,
+            )
         checkout = await bach.create_subscription_checkout(
             product_id=product_id,
             reference=reference,
             customer_email=student.email,
             customer_name=student.display_name,
             student_id=student.id,
+            plan_code=plan_code,
             success_url=settings.bachs_checkout_success_url.strip() or None,
             cancel_url=settings.bachs_checkout_cancel_url.strip() or None,
             idempotency_key=reference,
@@ -320,7 +401,7 @@ async def cancel_for_student(
     try:
         response = await bach.cancel_subscription(
             subscription_id=sub.bachs_subscription_id,
-            reason="Customer requested via Clasrum app",
+            reason="Customer requested via MingBai app",
         )
     except BachsError as exc:
         logger.warning("subscription cancel failed for student %s: %s", student.id, exc)
@@ -477,7 +558,12 @@ async def _apply_subscription_event(db: AsyncSession, data: dict[str, Any]) -> s
     try:
         from app.billing import migration as billing_migration
 
-        await billing_migration.sync_bachs_subscription(db, row, get_settings())
+        await billing_migration.sync_bachs_subscription(
+            db,
+            row,
+            get_settings(),
+            plan_code=await plan_code_for_bachs_product(db, row.bachs_product_id),
+        )
     except Exception:  # pragma: no cover - legacy mirror must not break webhooks
         logger.warning("billing subscription mirror failed", exc_info=True)
     return f"subscription_{row.status}"
@@ -522,6 +608,7 @@ async def _apply_invoice_paid(db: AsyncSession, data: dict[str, Any]) -> str:
             get_settings(),
             period_start=parsed_start,
             period_end=parsed_end,
+            plan_code=await plan_code_for_bachs_product(db, row.bachs_product_id),
         )
     except Exception:  # pragma: no cover - legacy invoice must not fail on new mirror
         logger.warning("billing allowance grant from Bachs failed", exc_info=True)

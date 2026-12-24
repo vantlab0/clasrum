@@ -1,6 +1,6 @@
 # Tutoring-time billing
 
-Clasrum sells **time**, not access. The billing unit is one second of active
+MingBai sells **time**, not access. The billing unit is one second of active
 live tutoring; the server clock is the only clock.
 
 ## 1. Product catalog

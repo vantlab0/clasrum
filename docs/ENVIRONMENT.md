@@ -1,6 +1,6 @@
 # Environment & Deployment
 
-Everything Clasrum needs at runtime: provider configuration, local setup,
+Everything MingBai needs at runtime: provider configuration, local setup,
 testing, and production deployment.
 
 ## 1. Runtime requirements

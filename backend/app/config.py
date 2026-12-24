@@ -20,7 +20,7 @@ class Settings(BaseSettings):
     )
 
     # --- core -------------------------------------------------------------
-    app_name: str = "míngbai"
+    app_name: str = "MingBai"
     version: str = "0.1.0"
     environment: str = "development"  # development | test | production
     debug: bool = True
@@ -39,14 +39,13 @@ class Settings(BaseSettings):
 
     cors_origins: list[str] = ["*"]
 
-    # --- Bachs subscriptions (Clasrum Unlimited) --------------------------
-    # The only paid plan: $29.00/month USD card subscription granting
+    # --- Bachs subscriptions (legacy plan, USD) --------------------------
+    # Legacy plan: $29.00/month USD card subscription granting
     # `subscription_period_minutes` of live tutoring per billing period
-    # (900 min/month, flexible across days; displayed to users simply as
-    # "Unlimited" — the monthly pool is enforced server-side and resets
-    # on renewal).
-    # Pay-as-you-go wallet top-ups/debits were removed; live sessions are
-    # gated by subscription entitlement + today's remaining minutes (see
+    # (900 min/month, flexible across days). The monthly pool is enforced
+    # server-side and resets on renewal. New memberships are sold through the
+    # catalog (/billing) with explicit minute allowances.
+    # Live sessions are gated by entitlement + remaining minutes (see
     # payments.live_billing). Subscriptions stay off until both the flag
     # and Bachs keys are set; with subscriptions_enabled=False lessons
     # remain free exactly as in development.

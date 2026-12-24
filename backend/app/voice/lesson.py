@@ -100,6 +100,7 @@ CLIENT_BOARD_CLEAR = "board.clear"
 CLIENT_BOARD_LAYOUT_CONTEXT = "board.layout_context"
 CLIENT_BOARD_BOUNDS_REPORT = "board.bounds_report"
 CLIENT_BOARD_STUDENT_OP = "board.student_op"
+CLIENT_BOARD_STUDENT_SNAPSHOT = "board.student_snapshot"
 CLIENT_PING = "ping"
 
 CLOSE_SUPERSEDED = 4001
@@ -153,6 +154,7 @@ CLIENT_MESSAGE_TYPES = frozenset(
         CLIENT_BOARD_LAYOUT_CONTEXT,
         CLIENT_BOARD_BOUNDS_REPORT,
         CLIENT_BOARD_STUDENT_OP,
+        CLIENT_BOARD_STUDENT_SNAPSHOT,
         CLIENT_PING,
         "mic.diag",
     }
@@ -638,6 +640,8 @@ class LessonVoiceSession:
             await self._store_measured_bounds(message.get("elements"))
         elif mtype == CLIENT_BOARD_STUDENT_OP:
             await self._handle_student_op(message)
+        elif mtype == CLIENT_BOARD_STUDENT_SNAPSHOT:
+            await self._handle_student_snapshot(message)
         elif mtype == CLIENT_BOARD_BACKFILL:
             after = int(message.get("after_sequence") or 0)
             logger.info("board backfill requested lesson=%s after=%s", self.lesson_id, after)
@@ -784,13 +788,23 @@ class LessonVoiceSession:
                             event_id=key,
                         )
 
+                    student_note: str | None = None
                     if isinstance(op, sop.InkOp):
-                        await append("draw_path", sop.ink_payload(op))
+                        payload = sop.ink_payload(op)
+                        await append("draw_path", payload)
+                        pts = payload.get("points") if isinstance(payload.get("points"), list) else []
+                        student_note = f"[Student drew on the board]: freehand ink stroke ({len(pts)} points)."
                     elif isinstance(op, sop.ShapeOp):
                         event_type, payload = sop.shape_event(op)
                         await append(event_type, payload)
+                        shape = payload.get("shape") or event_type.replace("draw_", "")
+                        student_note = f"[Student drew on the board]: {shape}."
                     elif isinstance(op, sop.TextOp):
-                        await append("write_text", sop.text_payload(op))
+                        payload = sop.text_payload(op)
+                        await append("write_text", payload)
+                        student_text = str(payload.get("text") or "").strip()
+                        if student_text:
+                            student_note = "[Student wrote on the board]: " + student_text
                     elif isinstance(op, sop.EraseOp):
                         for target in op.element_ids:
                             element = index.get(target)
@@ -823,6 +837,17 @@ class LessonVoiceSession:
                             )
                     elif isinstance(op, sop.ClearOp):
                         await append("student_clear", {})
+                        student_note = "[Student action]: cleared their board annotations."
+
+                    # Notify the tutor so it can react (or briefly continue).
+                    if student_note and self.grok is not None and self.grok.is_connected:
+                        try:
+                            await self.grok.send_text(
+                                student_note + "\n(If this is not important, briefly acknowledge and continue teaching.)",
+                                role="user",
+                            )
+                        except Exception:
+                            logger.warning("student board notify failed lesson=%s", self.lesson_id, exc_info=True)
         except Exception:  # pragma: no cover - socket must survive a bad op
             logger.exception("student board op failed lesson=%s", self.lesson_id)
             await _send_error(
@@ -830,6 +855,48 @@ class LessonVoiceSession:
                 "The annotation could not be saved.", retryable=True,
             )
 
+
+    async def _handle_student_snapshot(self, message: Mapping[str, Any]) -> None:
+        """Describe a student board snapshot and inject it into the live tutor."""
+        if self.grok is None or not self.grok.is_connected:
+            return
+        image_b64 = message.get("image_base64")
+        if not isinstance(image_b64, str) or not image_b64.strip():
+            return
+        # Data URL prefix tolerated.
+        if "," in image_b64[:100]:
+            image_b64 = image_b64.split(",", 1)[1]
+        image_b64 = "".join(image_b64.split())
+        # Basic size guard (~1.5MB base64).
+        if len(image_b64) > 2_000_000:
+            return
+        # Simple rate limit.
+        now = time.monotonic()
+        last = float(getattr(self, "_last_student_snapshot_at", 0.0) or 0.0)
+        if now - last < 4.0:
+            return
+        self._last_student_snapshot_at = now
+
+        try:
+            import base64
+            from app.learning_context.service import describe_images_detailed
+
+            image_bytes = base64.b64decode(image_b64, validate=False)
+            if len(image_bytes) < 100:
+                return
+            data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
+            description = await describe_images_detailed([data_url], self.settings)
+            description = str(description or "").strip()
+            if not description:
+                description = "A student drawing/annotation is visible on the board (no readable text detected)."
+            await self.grok.send_text(
+                "[Student board snapshot (what the student drew/wrote)]: "
+                + description
+                + "\n(Use this to understand the student's drawing. If it needs correction, explain gently; if not important, briefly acknowledge and continue teaching.)",
+                role="user",
+            )
+        except Exception:
+            logger.warning("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
     async def _clear_board(self) -> None:
         try:
             async with layout.board_layout_lock(self.lesson_id):

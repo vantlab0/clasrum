@@ -924,36 +924,38 @@ class _NotesScreenState extends State<NotesScreen> {
           if (lessons.isEmpty)
             _emptyText('No recent sessions.')
           else
-            _cardGrid(
-              itemCount: lessons.take(12).length,
-              itemBuilder: (context, index) {
-                final lesson = lessons[index];
-                final title = _lessonTitle(lesson);
-                final displayTime = _lessonDisplayTime(lesson);
-                final timestamp = displayTime != null
-                    ? relativeTime(displayTime)
-                    : '—';
-                final id = lesson['id'] as String? ?? '';
-                return _ImageCard(
-                  imageUrl: _unsplashPreviewUrl(id: id, topic: title),
-                  title: title,
-                  timestamp: timestamp,
-                  onTap: () => _showSessionModal(lesson),
-                  onMenuSelected: (action) {
-                    switch (action) {
-                      case _CardMenuAction.rename:
-                        _renameLesson(lesson);
-                        break;
-                      case _CardMenuAction.delete:
-                        _deleteLesson(lesson);
-                        break;
-                      case _CardMenuAction.share:
-                        _showComingSoonShare();
-                        break;
-                    }
-                  },
-                );
-              },
+            Column(
+              children: <Widget>[
+                for (final lesson in lessons.take(12)) ...<Widget>[
+                  _SessionLikeCard(
+                    title: _lessonTitle(lesson),
+                    subtitle: () {
+                      final displayTime = _lessonDisplayTime(lesson);
+                      final ts = displayTime != null ? relativeTime(displayTime) : '—';
+                      final desc = ts == '—' ? 'Not opened yet' : 'Last opened $ts';
+                      return desc;
+                    }(),
+                    progress: (lesson['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.0,
+                    progressColor: AppColors.primary,
+                    onTap: () => _showSessionModal(lesson),
+                    menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
+                    onMenuSelected: (action) {
+                      switch (action) {
+                        case _CardMenuAction.rename:
+                          _renameLesson(lesson);
+                          break;
+                        case _CardMenuAction.delete:
+                          _deleteLesson(lesson);
+                          break;
+                        case _CardMenuAction.share:
+                          _showComingSoonShare();
+                          break;
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 10),
+                ],
+              ],
             ),
           const SizedBox(height: 24),
           _sectionHeading('Saved notes'),
@@ -961,37 +963,51 @@ class _NotesScreenState extends State<NotesScreen> {
           if (notes.isEmpty)
             _emptyText('No saved notes yet.')
           else
-            _cardGrid(
-              itemCount: notes.length,
-              itemBuilder: (context, index) {
-                final note = notes[index];
-                final title = _noteTitle(note);
-                final displayTime = _noteDisplayTime(note);
-                final timestamp = displayTime != null
-                    ? relativeTime(displayTime)
-                    : '—';
-                final id = note['id'] as String? ?? '';
-                return _ImageCard(
-                  imageUrl: _unsplashPreviewUrl(id: id, topic: title),
-                  title: title,
-                  timestamp: timestamp,
-                  onTap: () => _openNote(id, title: title),
-                  onLongPress: () => _showNoteMenu(note),
-                  onMenuSelected: (action) {
-                    switch (action) {
-                      case _CardMenuAction.rename:
-                        _renameNote(note);
-                        break;
-                      case _CardMenuAction.delete:
-                        _deleteNote(note);
-                        break;
-                      case _CardMenuAction.share:
-                        _showComingSoonShare();
-                        break;
-                    }
-                  },
-                );
-              },
+            Column(
+              children: <Widget>[
+                for (final note in notes) ...<Widget>[
+                  () {
+                    final title = _noteTitle(note);
+                    final displayTime = _noteDisplayTime(note);
+                    final ts = displayTime != null ? relativeTime(displayTime) : '—';
+                    final status = (note['status'] as String? ?? '').toLowerCase();
+                    final generating = status == 'pending' || status == 'generating' || status == 'processing';
+                    final progress = generating
+                        ? ((note['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.35)
+                        : (status == 'ready' ? 1.0 : 0.0);
+                    final subtitle = generating
+                        ? 'Generating notes…'
+                        : (ts == '—' ? 'Not opened yet' : 'Last opened $ts');
+                    final id = note['id'] as String? ?? '';
+                    return Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: _SessionLikeCard(
+                        title: title,
+                        subtitle: subtitle,
+                        progress: progress,
+                        progressColor: generating ? const Color(0xFFE53935) : AppColors.primary,
+                        showProgress: generating || progress > 0,
+                        onTap: () => _openNote(id, title: title),
+                        onLongPress: () => _showNoteMenu(note),
+                        menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
+                        onMenuSelected: (action) {
+                          switch (action) {
+                            case _CardMenuAction.rename:
+                              _renameNote(note);
+                              break;
+                            case _CardMenuAction.delete:
+                              _deleteNote(note);
+                              break;
+                            case _CardMenuAction.share:
+                              _showComingSoonShare();
+                              break;
+                          }
+                        },
+                      ),
+                    );
+                  }(),
+                ],
+              ],
             ),
         ],
       ),
@@ -1035,6 +1051,150 @@ class _NotesScreenState extends State<NotesScreen> {
   DateTime? _parseDate(dynamic value) {
     if (value is String && value.isNotEmpty) return DateTime.tryParse(value);
     return null;
+  }
+}
+
+Widget _buildCardMenu(BuildContext context, void Function(_CardMenuAction) onSelected) {
+  return PopupMenuButton<_CardMenuAction>(
+    tooltip: 'More',
+    padding: EdgeInsets.zero,
+    icon: const Icon(Icons.more_horiz, size: 20, color: AppColors.mediumGraphite),
+    onSelected: onSelected,
+    itemBuilder: (context) => const <PopupMenuEntry<_CardMenuAction>>[
+      PopupMenuItem<_CardMenuAction>(value: _CardMenuAction.rename, child: Text('Rename')),
+      PopupMenuItem<_CardMenuAction>(value: _CardMenuAction.share, child: Text('Share')),
+      PopupMenuItem<_CardMenuAction>(value: _CardMenuAction.delete, child: Text('Delete')),
+    ],
+  );
+}
+
+class _SessionLikeCard extends StatefulWidget {
+  const _SessionLikeCard({
+    required this.title,
+    required this.subtitle,
+    required this.onTap,
+    required this.onMenuSelected,
+    this.menuBuilder,
+    this.onLongPress,
+    this.progress = 0,
+    this.progressColor = AppColors.primary,
+    this.showProgress = false,
+  });
+
+  final String title;
+  final String subtitle;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final ValueChanged<_CardMenuAction> onMenuSelected;
+  final Widget Function(BuildContext, void Function(_CardMenuAction))? menuBuilder;
+  final double progress;
+  final Color progressColor;
+  final bool showProgress;
+
+  @override
+  State<_SessionLikeCard> createState() => _SessionLikeCardState();
+}
+
+class _SessionLikeCardState extends State<_SessionLikeCard> {
+  bool _pressed = false;
+  void _setPressed(bool value) {
+    if (_pressed != value && mounted) setState(() => _pressed = value);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final progress = widget.progress.clamp(0.0, 1.0);
+    final showBar = widget.showProgress || progress > 0;
+    return AnimatedScale(
+      scale: _pressed ? 0.985 : 1.0,
+      duration: const Duration(milliseconds: 160),
+      curve: Curves.easeOutCubic,
+      child: Listener(
+        onPointerDown: (_) => _setPressed(true),
+        onPointerUp: (_) => _setPressed(false),
+        onPointerCancel: (_) => _setPressed(false),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: widget.onTap,
+            onLongPress: widget.onLongPress,
+            borderRadius: BorderRadius.circular(18),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppColors.pureWhite.withValues(alpha: 0.66),
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(color: AppColors.pureWhite.withValues(alpha: 0.9)),
+                boxShadow: AppShadows.sessionCard,
+              ),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    width: 38,
+                    height: 38,
+                    decoration: BoxDecoration(
+                      color: AppColors.primary.withValues(alpha: 0.08),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Center(
+                      child: PwonyIcon(
+                        PwonyIconKind.startLearning,
+                        size: 19,
+                        color: AppColors.primary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          widget.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.ink,
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w600,
+                            height: 1.25,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          widget.subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: AppColors.mediumGraphite,
+                            fontSize: 11.5,
+                            height: 1.3,
+                          ),
+                        ),
+                        if (showBar) ...<Widget>[
+                          const SizedBox(height: 7),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(99),
+                            child: LinearProgressIndicator(
+                              value: progress <= 0 ? null : progress,
+                              minHeight: 3,
+                              backgroundColor: AppColors.silver,
+                              color: widget.progressColor,
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (widget.menuBuilder != null)
+                    widget.menuBuilder!(context, widget.onMenuSelected),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
@@ -1456,45 +1616,40 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
     final lessonId = note['lesson_id']?.toString();
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
-      child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 760),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: <Widget>[
-              _metaRow(note),
-              const SizedBox(height: 10),
-              if (_editing) _editor() else _reader(sections, markdown),
-              if (_saveError != null) ...<Widget>[
-                const SizedBox(height: 8),
-                Text(_saveError!, style: const TextStyle(color: Color(0xFFFF8A8A), fontSize: 12)),
-              ],
-              if (_decks.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 22),
-                _sectionLabel('Flashcards'),
-                for (final deck in _decks) _deckTile(deck),
-              ],
-              if (_attempts.isNotEmpty) ...<Widget>[
-                const SizedBox(height: 18),
-                _sectionLabel('Tests'),
-                for (final attempt in _attempts) _attemptTile(attempt),
-              ],
-              if (lessonId != null && widget.onOpenSession != null) ...<Widget>[
-                const SizedBox(height: 18),
-                OutlinedButton.icon(
-                  onPressed: () => widget.onOpenSession!(lessonId),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: AppColors.white,
-                    side: BorderSide(color: AppColors.border.withValues(alpha: 0.7)),
-                    padding: const EdgeInsets.symmetric(vertical: 13),
-                  ),
-                  icon: const Icon(Icons.play_circle_outline, size: 18),
-                  label: const Text('Open the session this note came from'),
-                ),
-              ],
-            ],
-          ),
-        ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: <Widget>[
+          _metaRow(note),
+          const SizedBox(height: 12),
+          if (_editing) _editor() else _reader(sections, markdown),
+          if (_saveError != null) ...<Widget>[
+            const SizedBox(height: 8),
+            Text(_saveError!, style: const TextStyle(color: Color(0xFFFF8A8A), fontSize: 12)),
+          ],
+          if (_decks.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 24),
+            _sectionLabel('Flashcards'),
+            for (final deck in _decks) _deckTile(deck),
+          ],
+          if (_attempts.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 20),
+            _sectionLabel('Tests'),
+            for (final attempt in _attempts) _attemptTile(attempt),
+          ],
+          if (lessonId != null && widget.onOpenSession != null) ...<Widget>[
+            const SizedBox(height: 20),
+            OutlinedButton.icon(
+              onPressed: () => widget.onOpenSession!(lessonId),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: AppColors.white,
+                side: BorderSide(color: AppColors.border.withValues(alpha: 0.7)),
+                padding: const EdgeInsets.symmetric(vertical: 13),
+              ),
+              icon: const Icon(Icons.play_circle_outline, size: 18),
+              label: const Text('Open the session this note came from'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -1513,56 +1668,52 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   }
 
   Widget _reader(List<dynamic> sections, String markdown) {
-    return Container(
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-      decoration: BoxDecoration(
-        color: AppColors.surface.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border.withValues(alpha: 0.4)),
-      ),
       child: sections.isNotEmpty
           ? _SectionsView(sections: sections)
           : SelectableText(
               markdown.isEmpty ? 'No note content available.' : markdown,
-              style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.7),
+              style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75),
             ),
     );
   }
 
   Widget _editor() {
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppColors.surface.withValues(alpha: 0.55),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppColors.border.withValues(alpha: 0.4)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: <Widget>[
-          TextField(
-            controller: _titleController,
-            enabled: !_saving,
-            style: const TextStyle(color: AppColors.white, fontSize: 18, fontWeight: FontWeight.w600),
-            decoration: const InputDecoration(labelText: 'Title'),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        TextField(
+          controller: _titleController,
+          enabled: !_saving,
+          style: const TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.w600),
+          decoration: const InputDecoration(
+            labelText: 'Title',
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
           ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _contentController,
-            enabled: !_saving,
-            minLines: 12,
-            maxLines: null,
-            keyboardType: TextInputType.multiline,
-            style: const TextStyle(color: AppColors.white, fontSize: 15, height: 1.6),
-            decoration: const InputDecoration(
-              labelText: 'Note content',
-              alignLabelWithHint: true,
-              hintText: 'Headings, paragraphs, lists and LaTeX are kept as written.',
-            ),
+        ),
+        const SizedBox(height: 8),
+        const Divider(color: AppColors.border, height: 1),
+        const SizedBox(height: 12),
+        TextField(
+          controller: _contentController,
+          enabled: !_saving,
+          minLines: 16,
+          maxLines: null,
+          keyboardType: TextInputType.multiline,
+          style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75),
+          decoration: const InputDecoration(
+            hintText: 'Write your note...',
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            contentPadding: EdgeInsets.zero,
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

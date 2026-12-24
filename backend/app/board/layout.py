@@ -1110,18 +1110,39 @@ class BlackboardLayoutManager:
         group_id: str | None,
         parent_id: str | None,
     ) -> Rect | None:
-        """First free slot at/below the durable cursor in the current region."""
+        """Find a free slot in the current column, preferring natural flow.
+
+        Tries from the durable cursor downward first (preserves reading order).
+        If the remaining tail of the column cannot fit the block, scans the
+        column from the top to fill any leftover vertical gap before opening a
+        new segment to the right.
+        """
         config = self.config
         x = max(0.0, self.state.cursor_x)
         y = self.state.cursor_y + (config.section_gap if section_break else 0.0)
         y = min(max(config.top, y), config.bottom)
-        probes = 0
-        while y + size.h <= config.bottom + EPS and probes < 400:
-            rect = Rect(x, y, size.w, size.h)
-            if not self.state.collides(rect, group_id=group_id, parent_id=parent_id):
+
+        def _scan(start_y: float) -> Rect | None:
+            yy = start_y
+            probes = 0
+            while yy + size.h <= config.bottom + EPS and probes < 400:
+                rect = Rect(x, yy, size.w, size.h)
+                if not self.state.collides(rect, group_id=group_id, parent_id=parent_id):
+                    return rect
+                yy = _r(yy + STEP_Y)
+                probes += 1
+            return None
+
+        # 1) Natural reading order: continue below the cursor.
+        rect = _scan(y)
+        if rect is not None:
+            return rect
+        # 2) Fill leftover vertical space earlier in this column before
+        #    jumping to the next horizontal segment.
+        if y > config.top + EPS:
+            rect = _scan(config.top)
+            if rect is not None:
                 return rect
-            y = _r(y + STEP_Y)
-            probes += 1
         return None
 
     def _new_region(
@@ -1163,8 +1184,12 @@ class BlackboardLayoutManager:
                 )
                 self.state.cursor_y = config.top
             else:
-                self.state.cursor_x = rect.x
-                self.state.cursor_y = _r(next_y)
+                # Keep cursor monotonic within the column when we filled a gap.
+                if rect.x == self.state.cursor_x:
+                    self.state.cursor_y = _r(max(self.state.cursor_y, next_y))
+                else:
+                    self.state.cursor_x = rect.x
+                    self.state.cursor_y = _r(next_y)
         else:
             # A visual placed beside text must not move the reading cursor:
             # the explanation continues below the text it belongs to.

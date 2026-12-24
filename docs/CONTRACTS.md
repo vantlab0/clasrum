@@ -1,4 +1,4 @@
-# Clasrum — Implementation Contracts (v2, authoritative)
+# MingBai — Implementation Contracts (v2, authoritative)
 
 This document is the single source of truth for every boundary in the
 Grok-powered infinite classroom:
@@ -488,7 +488,7 @@ The backend opens `wss://api.x.ai/v1/realtime?model=<grok_live_model>` with
    conversation id when resumption is enabled.
 
 Grok's realtime schema exposes only `server_vad` (or `null` for manual turns);
-there is no semantic-VAD mode and no provider noise-reduction field. Clasrum
+there is no semantic-VAD mode and no provider noise-reduction field. MingBai
 therefore keeps server VAD for turn boundaries, forwards mic audio through an
 adaptive backend noise gate (low-energy frames are zeroed, preserving cadence),
 and treats a VAD `speech_started` as a real barge-in only when the gated signal

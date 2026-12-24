@@ -1,173 +1,196 @@
-# Clasrum
+<div align="center">
 
-A native AI classroom: the student speaks with a tutor that **teaches out loud
-while writing on an infinite horizontal blackboard**.
+# MingBai
 
-* **Grok Live Voice** is the speech-to-speech tutor.
-* **Qwen 3.7 Flash** authors educational SVG illustrations for DRAW.
-* **Flutter** owns the native board, gestures, camera, microphone and playback.
-* **FastAPI** is the gateway, tool executor and layout/persistence authority.
-* **PostgreSQL** stores lessons, board events, snapshots, transcripts and notes.
+### Don't just get answers. Understand.
 
-There is one teaching architecture and one board model: a continuous horizontal
-world with a fixed vertical height. No Excalidraw, no embedded WebView
-whiteboard, no separately hosted board, no page navigation and no vertical board
-scrolling.
+**Your personal AI classroom for real understanding.**
 
-## Repository layout
+Talk to an AI tutor, watch ideas come alive on an interactive blackboard, ask questions naturally, and practise until it clicks.
 
-| path | contents |
+[Get Started](#getting-started) · [How It Works](#how-mingbai-teaches) · [For Developers](#for-developers)
+
+<br/>
+
+<!-- Replace this placeholder with a real product hero image (recommended: 1600x900). -->
+<!-- ![MingBai product hero](docs/assets/mingbai-hero.png) -->
+**[Product hero image placeholder — add `docs/assets/mingbai-hero.png`]**
+
+</div>
+
+---
+
+## A classroom that listens, explains, and shows the work
+
+MingBai is an AI-powered learning app built for students who want more than a chat reply. It combines a live voice tutor with an interactive, continuously expanding blackboard so explanations feel like a real lesson—not a wall of text.
+
+When a concept is hard, MingBai can slow down, draw it out, show the steps, and let you interrupt with the exact question that is blocking you.
+
+> **MingBai is your personal AI classroom.** Talk to your AI tutor, watch difficult concepts come to life on an interactive blackboard, ask questions naturally, and practise until you understand.
+
+## See the experience
+
+<!-- Replace these placeholders with real screenshots/GIFs from the app. -->
+| Live tutoring session | Interactive blackboard | Practice & revision |
+|---|---|---|
+| **[Screenshot placeholder]**<br/>`docs/assets/screenshot-live-tutor.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-blackboard.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-practice.png` |
+| Ask out loud and get a guided explanation in real time. | Follow diagrams, steps, and notation as the lesson unfolds. | Review with flashcards, quizzes, and saved lesson notes. |
+
+## Why students choose MingBai
+
+| What you need | How MingBai helps |
 |---|---|
-| `backend/` | FastAPI service, Grok Live Voice gateway, Qwen Flash drawing service, world layout engine, Alembic, pytest |
-| `app/` | Flutter application: 3-tab shell, live classroom, native blackboard engine |
-| `docs/CONTRACTS.md` | **authoritative** wire contracts (board events, tools, REST, WS, DB ownership) |
-| `docs/ARCHITECTURE.md` | component/data-flow design, world model, voice lifecycle, reliability |
-| `docs/ENVIRONMENT.md` | provider configuration, deployment and testing |
-| `docs/BILLING.md` | tutoring-time wallet, ledger, engine, packages, providers and admin reporting |
-| `docs/contracts/event_types.json` | machine-readable contract fixture used by both test suites |
-| `docker-compose.yml` | PostgreSQL + backend container |
+| **Understand, not memorise** | The tutor explains concepts step by step and adapts when you ask follow-up questions. |
+| **See the idea** | The blackboard visualises maths, diagrams, and worked examples while the tutor talks. |
+| **Learn actively** | Interrupt anytime, test yourself, and revisit what you learned. |
+| **Study on your device** | Built with Flutter for a responsive experience on mobile and tablet. |
 
-## Quickstart — backend
+## The interactive blackboard
 
-Python 3.11+ (developed on 3.12).
+The blackboard is at the heart of MingBai. It is not a static slide deck—it is a live teaching surface that grows with the lesson.
+
+- **Continuously expanding canvas** that gives the lesson room to breathe.
+- **Real-time board updates** synchronized with the tutor's explanation.
+- **Mathematical notation and SVG illustrations** for STEM-heavy topics.
+- **Clear visual layout** designed to keep steps, labels, and diagrams readable.
+- **Saved lesson visuals** so you can revisit what was taught.
+- **Built for touch** on phones and tablets.
+
+## The live AI tutor
+
+MingBai's tutor is designed for natural, back-and-forth learning.
+
+- **Voice-first tutoring** powered by real-time speech interaction.
+- **Natural interruptions**—ask a question the moment you’re confused.
+- **Guided explanations** that break problems into manageable steps.
+- **Session recovery handling** for real-world connection issues.
+- **Teaching that stays in sync** with what appears on the board.
+
+## How MingBai teaches
+
+1. **Learn** — Start a lesson and tell MingBai what you want to understand.
+2. **Understand** — Listen to the tutor and follow the explanation on the blackboard.
+3. **Practise** — Work through examples and ask questions when something doesn’t feel clear.
+4. **Test** — Check your understanding with quizzes and assessments.
+5. **Revise** — Come back to saved lessons, notes, and flashcards.
+
+## Built for the way students actually study
+
+- **Flashcards** for quick recall and spaced revision.
+- **Quizzes & practice** to confirm you really understand.
+- **Saved lessons and notes** so your progress doesn’t disappear.
+- **Progress-aware learning** that helps you pick up where you left off.
+- **STEM-friendly explanations** with visual steps and notation.
+
+## Who MingBai is for
+
+MingBai is especially useful for:
+
+- University and college students tackling demanding courses.
+- STEM learners working through maths, physics, engineering, and related subjects.
+- Students studying in the US, UK, and Europe who want a clearer, more personal way to learn.
+- Anyone who learns better by asking questions and seeing the explanation.
+
+## Why MingBai feels different
+
+Most AI study tools stop at an answer. MingBai is built around the full learning moment: the question you ask out loud, the visual explanation that makes it click, the follow-up you need right after, and the practice that helps it stick.
+
+It’s not just a chatbot. It’s a guided learning experience.
+
+## Technology & architecture
+
+MingBai is a production-minded Flutter + FastAPI application.
+
+- **Frontend:** Flutter (mobile, tablet, web) with a native interactive blackboard.
+- **Backend:** FastAPI (Python) with REST and real-time lesson sessions.
+- **Realtime tutoring:** server-managed live voice session bridge (the provider key stays on the backend).
+- **Visual teaching:** structured board events, snapshots, and synchronized lesson rendering.
+- **Learning features:** notes, flashcards, quizzes, lesson history, and billing/entitlement services.
+- **Data/Auth:** PostgreSQL/SQLite-compatible SQLAlchemy models, JWT auth, optional Supabase auth compatibility.
+
+> Technical details below are for developers and contributors.
+
+## For developers
+
+<details>
+<summary><strong>Repository layout</strong></summary>
+
+```text
+app/                 Flutter client (mobile/tablet/web)
+backend/             FastAPI backend (REST + realtime)
+docs/                Architecture, contracts, environment, billing, security
+scripts/             Build/deploy helpers
+docker-compose.yml   Local/prod-style service wiring
+```
+
+</details>
+
+<details>
+<summary><strong>Backend local setup</strong></summary>
 
 ```bash
 cd backend
 python -m venv .venv
-.venv/bin/pip install -r requirements.txt
-cp ../.env.example ../.env    # set JWT_SECRET, GROK_LIVE_API_KEY, QWEN_API_KEY
-.venv/bin/python -m uvicorn app.main:app --reload --port 8000
+source .venv/bin/activate   # Windows: .venv\Scripts\activate
+pip install -r requirements.txt
+cp .env.example .env        # or use the repo-level env template as needed
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-* `http://127.0.0.1:8000/healthz` → `{ "status": "ok", ... }`
-* Interactive docs: `http://127.0.0.1:8000/docs`
-* Development defaults to SQLite (`./dev.db`); no Postgres needed.
-* A live lesson needs `GROK_LIVE_API_KEY`; DRAW needs a DashScope key
-  (`QWEN_FLASH_API_KEY` or `QWEN_API_KEY`). There is no offline tutor fallback.
+The API is served under `/api/v1` by default (see `backend/app/config.py`).
 
-Production: `docker compose up --build` (PostgreSQL 16 + backend with durable
-LangGraph persistence).
+</details>
 
-## Quickstart — Flutter app
-
-Flutter 3.24+ with an Android/iOS emulator or a browser.
+<details>
+<summary><strong>Flutter app setup</strong></summary>
 
 ```bash
 cd app
 flutter pub get
-flutter run --dart-define=API_BASE_URL=http://10.0.2.2:8000   # Android emulator
-# iOS simulator / desktop: --dart-define=API_BASE_URL=http://127.0.0.1:8000
+flutter run
 ```
 
-`10.0.2.2` is the host machine as seen from the Android emulator; on a physical
-device use your machine's LAN IP and bind the backend to `0.0.0.0`.
-
-## How a lesson works
-
-1. **Home** → student types a topic, picks level + duration → `POST /api/v1/lessons`.
-2. The backend creates the lesson, initialises the LangGraph lesson state and
-   builds a concept plan.
-3. Flutter opens `/api/v1/ws/lessons/{id}`. The backend authenticates the
-   student, takes the lesson lease and opens **Grok Live Voice** with the tutor
-   instructions and exactly two tools: `write_to_board` and `draw_on_board`.
-4. The student speaks naturally. Grok answers in real time (speech-to-speech,
-   server VAD, barge-in). When it teaches, it calls WRITE; the backend validates,
-   measures, places the content in the world and persists one board event per
-   block. When a picture helps, it calls DRAW; Qwen Flash authors the SVG, the
-   backend sanitizes it, reserves a region and persists one `svg_illustration`.
-5. Flutter applies board events in sequence order and paints natively. The
-   horizontal camera follows new content; dragging right revisits earlier
-   material without interrupting the tutor.
-6. **End lesson** → transcript is already persisted; the app can generate
-   structured notes with consent. **Notes** lists sessions and notes;
-   **Profile** holds settings, subscription and data deletion.
-
-## Tutoring time & pricing
-
-Clasrum sells tutoring **time**, not app access. Balances are held in seconds in
-two separate wallets: membership allowance and prepaid credits (subscription
-allowance is spent first). Prices live in the backend catalog and are
-admin-editable; the displayed currency is always the charged currency.
-
-| product | USD |
-|---|---|
-| Single hour | $12.99 |
-| 3 hours | $35.99 |
-| 5 hours | $54.99 |
-| 10 hours | $99.99 |
-| Student membership (120 min/mo) | $19.99 |
-| Pro membership (240 min/mo) | $39.99 |
-| Premium membership (540 min/mo) | $79.99 |
-| Top-up 30 / 60 / 120 min | $4.99 / $9.99 / $17.99 |
-
-UK and Eurozone prices are configured for the hourly pack and all memberships.
-Top-ups expire after 90 days unless a refund/chargeback is unresolved. See
-`docs/BILLING.md` for the ledger, engine, provider and migration details.
-
-
-
-## The board
-
-One continuous surface:
-
-* `x ≥ 0` grows without bound to the right (board-height units),
-* `y` is fixed to the board height (`0..1`),
-* the camera moves horizontally only,
-* content flows down a reading column and opens a new region to the right when
-  the column is full,
-* illustrations can sit beside the text they explain,
-* related and unrelated elements never overlap (backend reservation +
-  commit-time guard),
-* old page-based lessons are projected deterministically into the same world
-  at read time, so no history is lost.
-
-## Providers
-
-| role | provider | config |
-|---|---|---|
-| Tutor voice (speech-to-speech) | xAI Grok Live Voice | `GROK_LIVE_API_KEY`, `GROK_LIVE_MODEL`, `GROK_LIVE_VOICE` |
-| SVG illustration (DRAW) | Qwen 3.7 Flash | `QWEN_FLASH_API_KEY` / `QWEN_API_KEY`, `QWEN_FLASH_MODEL`, `QWEN_FLASH_BASE_URL` |
-| Notes / flashcards / quiz | Qwen 3.7 Flash | `NOTES_MODEL`, `NOTES_BASE_URL`, `NOTES_API_KEY` |
-
-The xAI key never leaves the backend. Flutter only talks to our WebSocket.
-
-## Tests
+Useful builds:
 
 ```bash
-# backend (SQLite, no external services)
-cd backend && .venv/bin/python -m pytest -q
-
-# Flutter logic + widgets
-cd app && flutter analyze && flutter test
+flutter test
+flutter build apk --release
+flutter build web --release
 ```
 
-Contract parity is enforced by `backend/tests/test_contract_parity.py` and
-`app/test/contract_parity_test.dart`, both reading
-`docs/contracts/event_types.json`.
+If you deploy the web build under a sub-path, pass the matching `--base-href` (for example `/clasrum/` in the current deployment script).
 
-Real Grok/Qwen API calls are only exercised when credentials are configured
-(`backend/scripts/live_validation.py`); the unit suites use fake transports.
+</details>
 
-## Deploying the Flutter web app (`/clasrum/`)
+<details>
+<summary><strong>Configuration notes</strong></summary>
 
-The web build is served from `https://realtime.avelut.xyz/clasrum/`, so always
-build with `--base-href /clasrum/`:
+- Backend runtime settings live in `backend/app/config.py` and environment files.
+- Realtime voice requires Grok Live configuration on the backend.
+- Billing supports catalog-driven plans; payment providers are enabled only when their credentials/config are present.
+- Do not commit secrets. Use environment variables / secret managers for production.
+
+</details>
+
+## Contributing
+
+Contributions are welcome. Please keep changes focused, preserve the existing teaching/blackboard architecture, and run relevant tests before opening a PR.
+
+Suggested checks:
 
 ```bash
-scripts/build_web.sh            # flutter build web --release --base-href /clasrum/
+cd backend && pytest
+cd app && flutter test
 ```
 
-Verify `build/web/index.html` contains `<base href="/clasrum/">`, upload
-`build/web/*` to the web root and reload nginx. `scripts/deploy.py` does this
-automatically. See `docs/ENVIRONMENT.md` for the full deployment procedure.
+## License
 
-## Security
+No license file is currently included in this repository. Add a `LICENSE` file before distributing or accepting external contributions under specific terms.
 
-* Every lesson/transcript/note/board/memory record is scoped to the
-  authenticated student; ownership is verified server-side on every access.
-* Tool arguments are schema-validated; no eval/SQL/filesystem/shell/network
-  tool is exposed to the model.
-* SVG is sanitized with an allow-list before persistence and rendering.
-* Provider keys stay in the backend; clients only get lesson-scoped JWTs.
-* `DELETE /api/v1/me/data` removes the student's lessons, transcripts, board
-  history, notes and learning memory.
+---
+
+<div align="center">
+
+**MingBai** — learn with a tutor that can actually show the work.
+
+</div>

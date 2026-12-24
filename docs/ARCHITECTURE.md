@@ -1,6 +1,6 @@
-# Clasrum Architecture
+# MingBai Architecture
 
-Clasrum is a native Flutter classroom with a speech-to-speech AI tutor that
+MingBai is a native Flutter classroom with a speech-to-speech AI tutor that
 teaches on an infinite horizontal blackboard.
 
 ```

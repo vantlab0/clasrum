@@ -262,17 +262,46 @@ async def billing_checkout(
             "currency": price.currency,
         }
 
-    # Bachs keeps serving the existing legacy plan; new catalog plans need
-    # Paddle/Google Play mappings rather than silently charging the old price.
-    if product.code != "legacy_unlimited":
+    # Bachs checkout is USD-card recurring only in this integration.
+    if product.kind != "subscription":
         raise errors.payments_unavailable(
-            "This membership is not available through Bachs. Choose another payment method."
+            "Card checkout is available for monthly memberships. "
+            "Choose another payment method for one-off tutoring time."
         )
+    # Bachs currently bills USD cards only, so resolve the USD price for the plan.
+    bachs_currency = "USD"
+    bachs_price = await catalog.effective_price(
+        db,
+        product.id,
+        currency=bachs_currency,
+        region=catalog.REGION_US,
+        provider="default",
+    )
+    if bachs_price is None:
+        # Fall back to any active USD price for this product.
+        items = await catalog.list_catalog(
+            db, currency=bachs_currency, region=catalog.REGION_US, kind=product.kind
+        )
+        match = next((item for item in items if item.code == product.code), None)
+        if match is None:
+            raise errors.payments_unavailable(
+                "This membership is not available for card checkout in USD yet."
+            )
+        amount_cents = int(match.price_minor)
+    else:
+        amount_cents = int(bachs_price.price_minor)
     try:
-        result = await subscriptions.create_checkout(db, student)
+        result = await subscriptions.create_checkout(
+            db,
+            student,
+            plan_code=product.code,
+            amount_cents=amount_cents,
+            currency=bachs_currency,
+            settings=settings,
+        )
     except errors.ApiError:
         raise
-    return {"provider": "bachs", **result}
+    return {"provider": "bachs", "currency": bachs_currency, **result}
 
 
 class GooglePlayVerifyRequest(BaseModel):

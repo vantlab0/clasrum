@@ -424,6 +424,14 @@ class RealtimeClient extends ChangeNotifier {
     });
   }
 
+  /// Sends a board snapshot image so the tutor can "see" what the student drew.
+  Future<void> sendStudentBoardSnapshot(String imageBase64) async {
+    await _send(<String, dynamic>{
+      'type': 'board.student_snapshot',
+      'image_base64': imageBase64,
+    });
+  }
+
   /// Request backfill of events after [afterSequence] (used on reconnect/gap).
   Future<void> backfill({required int afterSequence}) async {
     await _send({'type': 'board.backfill', 'after_sequence': afterSequence});

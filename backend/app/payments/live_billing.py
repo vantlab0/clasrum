@@ -1,6 +1,6 @@
 """Subscription live-tutorial gating (server-authoritative).
 
-Model: Clasrum Unlimited subscribers get ``subscription_period_minutes``
+Model: MingBai Unlimited subscribers get ``subscription_period_minutes``
 (900) of live tutoring per billing period, usable on any days (shown to
 users simply as "Unlimited"). When the monthly pool is spent the student
 waits for the next renewal. Minutes are **prepaid**: starting (or
@@ -75,10 +75,27 @@ def _credit_seconds(lesson: Lesson) -> int:
     return min(MINUTE_SECONDS - 1, max(0, seconds))
 
 
-def _period_fields(settings: Settings, used: int) -> dict:
-    limit = subscriptions.period_limit_seconds(settings)
+async def _resolved_limit_seconds(
+    db: AsyncSession, student_id: str, settings: Settings
+) -> int:
+    """Use the plan allowance from the mirrored billing subscription when
+    available (catalog plans). Falls back to the legacy global limit."""
+    try:
+        from app.billing.subscriptions import get_for_student as get_billing_sub
+
+        billing_sub = await get_billing_sub(db, student_id)
+        if billing_sub is not None and int(billing_sub.allowance_seconds or 0) > 0:
+            return int(billing_sub.allowance_seconds)
+    except Exception:
+        logger.warning("billing allowance lookup failed; using legacy limit", exc_info=True)
+    return subscriptions.period_limit_seconds(settings)
+
+
+async def _period_fields(db: AsyncSession, student_id: str, settings: Settings, used: int) -> dict:
+    limit = await _resolved_limit_seconds(db, student_id, settings)
     return {
-        "period_limit_minutes": max(0, int(settings.subscription_period_minutes or 0)),
+        "period_limit_minutes": max(0, limit // 60),
+        "period_seconds_limit": limit,
         "period_seconds_used": int(used),
         "period_seconds_remaining": max(0, limit - int(used)),
     }
@@ -110,7 +127,7 @@ async def _decision(
         subscription_status=(sub.status.lower() if sub and sub.status else "none"),
         period_end=subscriptions._as_aware(sub.current_period_end) if sub else None,
         cancel_at_period_end=bool(sub.cancel_at_period_end) if sub else False,
-        **_period_fields(settings, used),
+        **(await _period_fields(db, student_id, settings, used)),
     )
 
 
@@ -193,7 +210,7 @@ async def _consume_next_minute(
     *,
     entitlement: subscriptions.Entitlement,
 ) -> BillingDecision:
-    limit = subscriptions.period_limit_seconds(settings)
+    limit = await _resolved_limit_seconds(db, student_id, settings)
     used_after = await subscriptions.try_consume_minute(
         db,
         student_id,

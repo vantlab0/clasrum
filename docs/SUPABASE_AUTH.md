@@ -1,6 +1,6 @@
 # Supabase Authentication Foundation (Phase 7)
 
-This document describes the Supabase auth/profile foundation added to Clasrum (Flutter + FastAPI backend). **Authentication screens are not implemented in this phase.**
+This document describes the Supabase auth/profile foundation added to MingBai (Flutter + FastAPI backend). **Authentication screens are not implemented in this phase.**
 
 ## 1. Flutter configuration (build-time, no secrets committed)
 
