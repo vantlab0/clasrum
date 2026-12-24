@@ -1,11 +1,11 @@
 {
-    "name": "míngbai",
-    "short_name": "míngbai",
+    "name": "MingBai",
+    "short_name": "MingBai",
     "start_url": "/clasrum/",
     "display": "standalone",
     "background_color": "#000000",
     "theme_color": "#000000",
-    "description": "míngbai — a private AI classroom with a live tutor on a chalk blackboard.",
+    "description": "MingBai — a private AI classroom with a live tutor on a chalk blackboard.",
     "orientation": "portrait-primary",
     "prefer_related_applications": false,
     "icons": [

@@ -53,7 +53,7 @@ class PwonyApp extends StatelessWidget {
       authService: authService,
       profileService: profileService,
       child: MaterialApp(
-        title: 'míngbai',
+        title: 'MingBai',
         debugShowCheckedModeBanner: false,
         theme: AppTheme.dark(),
         home: initError != null

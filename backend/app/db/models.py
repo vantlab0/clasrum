@@ -577,7 +577,7 @@ class BachsWebhookEvent(IdMixin, TimestampMixin, Base):
 
 
 # ---------------------------------------------------------------------------
-# Bachs subscriptions (Clasrum Unlimited) — replaces the wallet top-up model.
+# Bachs subscriptions (MingBai Unlimited) — replaces the wallet top-up model.
 # One current subscription row per student, upserted whole from Bachs
 # `customer.subscription.*` webhooks. The legacy wallet tables above stay
 # in the database untouched as historical ledger records; no new wallet

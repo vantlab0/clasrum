@@ -5,7 +5,7 @@
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <application
-        android:label="míngbai"
+        android:label="MingBai"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

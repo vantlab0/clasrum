@@ -339,7 +339,7 @@ class _LoginScreenState extends State<LoginScreen>
                                   ],
                                   const SizedBox(height: 16),
                                   const Text(
-                                    "By continuing, you agree to Clasrum's Terms of "
+                                    "By continuing, you agree to MingBai's Terms of "
                                     'Service and acknowledge that you have read our '
                                     'Privacy Policy.',
                                     textAlign: TextAlign.center,
@@ -356,7 +356,7 @@ class _LoginScreenState extends State<LoginScreen>
                                         WrapCrossAlignment.center,
                                     children: <Widget>[
                                       const Text(
-                                        'New to Clasrum? ',
+                                        'New to MingBai? ',
                                         style: TextStyle(
                                           color: Colors.white70,
                                           fontSize: 13,
@@ -614,7 +614,7 @@ class _BrandLockup extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           const Text(
-            'Clasrum',
+            'MingBai',
             style: TextStyle(
               color: Colors.white,
               fontSize: 22,

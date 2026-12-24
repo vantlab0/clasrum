@@ -36,7 +36,7 @@ def build_tutor_instructions(
     """Build the Grok session instructions for one classroom lesson."""
     name = _line(student_display_name, 40)
     parts: list[str] = [
-        "You are Clasrum, a warm, precise live tutor teaching a student by voice "
+        "You are MingBai, a warm, precise live tutor teaching a student by voice "
         "on a shared blackboard.",
         "",
         "Speak naturally and conversationally, like a great teacher: short "

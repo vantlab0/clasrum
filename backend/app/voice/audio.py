@@ -1,7 +1,7 @@
 """PCM16 helpers for microphone noise gating.
 
 Grok Live Voice exposes no provider-side noise-reduction setting (the official
-realtime schema has none), so Clasrum cleans the signal before forwarding it:
+realtime schema has none), so MingBai cleans the signal before forwarding it:
 the Flutter recorder already enables platform echo cancellation and noise
 suppression, and this adaptive gate zeroes low-energy frames while keeping the
 frame cadence intact (the VAD still sees silence, so turn boundaries work).

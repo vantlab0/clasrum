@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 
-/// CLASRUM premium UI palette — Soft Crimson Glass: a warm white foundation,
+/// MingBai premium UI palette — Soft Crimson Glass: a warm white foundation,
 /// translucent glass surfaces and deep crimson accents.
 /// Blackboard/chalk rendering uses its own palette in `blackboard/model`.
 abstract final class AppColors {
   // ── Primary identity ─────────────────────────────────────────────────
-  /// CLASRUM primary crimson (#B42332): used only for actions, active
+  /// MingBai primary crimson (#B42332): used only for actions, active
   /// navigation states, progress and important learning highlights.
   static const Color primary = Color(0xFFB42332);
 

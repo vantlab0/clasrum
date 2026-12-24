@@ -132,8 +132,8 @@ class _AuthBrandMark extends StatelessWidget {
           backgroundOpacity: 0.32,
           borderOpacity: 0.7,
           child: const Text(
-            'míngbai',
-            semanticsLabel: 'míngbai',
+            'MingBai',
+            semanticsLabel: 'MingBai',
             style: TextStyle(
               color: AppColors.white,
               fontSize: 30,

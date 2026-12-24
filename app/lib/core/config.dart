@@ -1,6 +1,6 @@
 import 'dart:core';
 
-/// Runtime configuration for the míngbai app.
+/// Runtime configuration for the MingBai app.
 ///
 /// The API origin and Supabase credentials are injected at build time:
 ///

@@ -1,6 +1,6 @@
 """Central, versioned Teaching Methodology registry.
 
-One source of truth for how Clasrum teaches each subject: subject category ->
+One source of truth for how MingBai teaches each subject: subject category ->
 teaching methodology -> structured profile. Profiles are resolved once at
 lesson start and snapshotted with the lesson, so editing a profile never
 changes a running or saved lesson.

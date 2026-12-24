@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 COMMONS_API = "https://commons.wikimedia.org/w/api.php"
 UNSPLASH_API = "https://api.unsplash.com/search/photos"
 PEXELS_API = "https://api.pexels.com/v1/search"
-USER_AGENT = "CLASRUM/1.0 (educational; contact: admin@avelut.xyz)"
+USER_AGENT = "MINGBAI/1.0 (educational; contact: admin@avelut.xyz)"
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".tif", ".tiff")
 

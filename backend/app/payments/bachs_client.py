@@ -130,6 +130,7 @@ class BachsClient:
         customer_email: str,
         customer_name: str | None,
         student_id: str,
+        plan_code: str | None = None,
         success_url: str | None = None,
         cancel_url: str | None = None,
         idempotency_key: str | None = None,
@@ -149,7 +150,11 @@ class BachsClient:
             # Omitting this fails with CHECKOUT_CANNOT_SAVE_PAYMENT_METHOD.
             "payment_method_types": ["USD_CARD"],
             "reference": reference,
-            "metadata": {"source": "clasrum_subscription", "student_id": student_id},
+            "metadata": {
+                "source": "clasrum_subscription",
+                "student_id": student_id,
+                **({"plan_code": plan_code} if plan_code else {}),
+            },
         }
         if success_url:
             payload["success_url"] = success_url

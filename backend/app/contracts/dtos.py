@@ -826,7 +826,7 @@ class ResumeResponse(WireModel):
 
 
 # ---------------------------------------------------------------------------
-# Bachs subscription (Clasrum Unlimited)
+# Bachs subscription (MingBai Unlimited)
 # ---------------------------------------------------------------------------
 
 

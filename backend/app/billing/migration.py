@@ -134,9 +134,18 @@ async def backfill_legacy_entitlements(
 
 
 async def sync_bachs_subscription(
-    db: AsyncSession, legacy: LegacySubscription, settings: Settings
+    db: AsyncSession,
+    legacy: LegacySubscription,
+    settings: Settings,
+    *,
+    plan_code: str | None = None,
 ) -> BillingSubscription:
-    """Mirror one legacy Bachs subscription into the new provider-neutral row."""
+    """Mirror one Bachs subscription into the new provider-neutral row.
+
+    ``plan_code`` is resolved from the Bachs product mapping for new-catalog
+    memberships; existing customers without a mapping stay on
+    ``legacy_unlimited`` so their remaining pool is preserved.
+    """
     row = await billing_subscriptions.get_by_provider_id(
         db, "bachs", legacy.bachs_subscription_id
     )
@@ -148,19 +157,26 @@ async def sync_bachs_subscription(
         if (legacy.status or "").lower() not in {"past_due", "canceled", "paused"}
         else (legacy.status or "").lower()
     )
+    resolved_plan = plan_code or "legacy_unlimited"
+    product = await catalog.get_product_by_code(db, resolved_plan)
+    allowance = (
+        int(product.allowance_seconds)
+        if product is not None
+        else legacy_subscriptions.period_limit_seconds(settings)
+    )
     return await billing_subscriptions.upsert_subscription(
         db,
         provider="bachs",
         provider_subscription_id=legacy.bachs_subscription_id,
         student_id=legacy.student_id,
-        plan_code="legacy_unlimited",
+        plan_code=resolved_plan,
         status=status,
         current_period_start=legacy.current_period_start,
         current_period_end=legacy.current_period_end,
         cancel_at_period_end=bool(legacy.cancel_at_period_end),
         price_minor=int(legacy.amount_usd_cents or 0),
         currency=legacy.currency or "USD",
-        allowance_seconds=legacy_subscriptions.period_limit_seconds(settings),
+        allowance_seconds=allowance,
         detail={"legacy_subscription_id": legacy.id},
     )
 
@@ -172,9 +188,10 @@ async def on_bachs_period_paid(
     *,
     period_start,
     period_end,
+    plan_code: str | None = None,
 ) -> None:
     """A verified Bachs renewal: grant the new period allowance exactly once."""
-    row = await sync_bachs_subscription(db, legacy, settings)
+    row = await sync_bachs_subscription(db, legacy, settings, plan_code=plan_code)
     if period_start is not None:
         row.current_period_start = period_start
     if period_end is not None:

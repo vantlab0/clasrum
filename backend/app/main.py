@@ -191,7 +191,7 @@ def create_app() -> FastAPI:
     app = FastAPI(
         title=settings.app_name,
         version=settings.version,
-        description="míngbai backend — REST + realtime tutor.",
+        description="MingBai backend — REST + realtime tutor.",
         lifespan=lifespan,
         debug=settings.debug,
     )
