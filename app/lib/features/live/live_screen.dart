@@ -1708,7 +1708,7 @@ class _LiveScreenState extends State<LiveScreen>
             : const Color(0xFFD94A4A);
     return Tooltip(
       message: listening
-          ? 'Tap to send'
+          ? 'Listening… auto-sends when you stop (tap to send now)'
           : (busy ? 'Please wait…' : 'Tap to speak'),
       child: GestureDetector(
         onTap: busy
