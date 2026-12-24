@@ -50,6 +50,7 @@ class BillingDecision:
     reason: str = ""
     subscription_status: str = "none"
     period_limit_minutes: int = 0
+    period_seconds_limit: int = 0
     period_seconds_used: int = 0
     period_seconds_remaining: int = 0
     period_end: datetime | None = None

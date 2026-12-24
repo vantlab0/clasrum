@@ -105,7 +105,8 @@
     "session.pause",
     "session.resume",
     "board.bounds_report",
-    "board.student_op"
+    "board.student_op",
+    "board.student_snapshot"
   ],
   "audio": {
     "format": "pcm16",

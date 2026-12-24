@@ -253,6 +253,30 @@ async def summary(
     )
 
 
+async def create_checkout(
+    db: AsyncSession,
+    student: Any,
+    *,
+    plan_code: str = "legacy_unlimited",
+    amount_cents: int | None = None,
+    currency: str = "USD",
+    settings: Any = None,
+    client: Any = None,
+) -> dict[str, Any]:
+    """Delegate Bachs checkout to the legacy provider subscription service."""
+    from app.payments import subscriptions as bachs_subscriptions
+
+    return await bachs_subscriptions.create_checkout(
+        db,
+        student,
+        plan_code=plan_code,
+        amount_cents=amount_cents,
+        currency=currency,
+        settings=settings,
+        client=client,
+    )
+
+
 __all__ = [
     "ENTITLED_STATUSES",
     "STATUS_ACTIVE",
@@ -263,6 +287,7 @@ __all__ = [
     "STATUS_TRIALING",
     "SubscriptionSummary",
     "apply_renewal",
+    "create_checkout",
     "get_by_provider_id",
     "get_for_student",
     "grant_period_allowance",
