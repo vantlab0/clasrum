@@ -18,6 +18,12 @@ class StudentToolbar extends StatelessWidget {
     this.locked = false,
     this.onUnlock,
     this.onLock,
+    this.micListening = false,
+    this.micBusy = false,
+    this.onMicTap,
+    this.onMicLongPress,
+    this.micWaveLevels = const <double>[],
+    this.micPulse,
   });
 
   final StudentBoardController controller;
@@ -26,6 +32,14 @@ class StudentToolbar extends StatelessWidget {
   final bool locked;
   final VoidCallback? onUnlock;
   final VoidCallback? onLock;
+
+  // Push-to-talk mic (centered in toolbar).
+  final bool micListening;
+  final bool micBusy;
+  final VoidCallback? onMicTap;
+  final VoidCallback? onMicLongPress;
+  final List<double> micWaveLevels;
+  final Animation<double>? micPulse;
 
   static const List<(StudentTool, IconData, String)> _tools = <(StudentTool, IconData, String)>[
     (StudentTool.move, Icons.pan_tool_alt_outlined, 'Move'),
@@ -75,15 +89,8 @@ class StudentToolbar extends StatelessWidget {
                             onTap: () => onUnlock?.call(),
                           ),
                           const SizedBox(width: 6),
-                          const Text(
-                            'Tap to draw',
-                            style: TextStyle(
-                              color: Colors.white70,
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
+                          _buildMicButton(),
+                          const SizedBox(width: 6),
                         ] else ...<Widget>[
                           _iconButton(
                             icon: Icons.lock_open_outlined,
@@ -91,7 +98,18 @@ class StudentToolbar extends StatelessWidget {
                             onTap: () => onLock?.call(),
                           ),
                           _divider(),
-                          for (final tool in _tools)
+                          for (final tool in _tools.take(4))
+                            _iconButton(
+                              icon: tool.$2,
+                              tooltip: tool.$3,
+                              selected: controller.tool == tool.$1,
+                              onTap: () => controller.setTool(tool.$1),
+                            ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: _buildMicButton(),
+                          ),
+                          for (final tool in _tools.skip(4))
                             _iconButton(
                               icon: tool.$2,
                               tooltip: tool.$3,
@@ -132,6 +150,83 @@ class StudentToolbar extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _buildMicButton() {
+    final bg = micListening ? const Color(0xFFE85C5C) : const Color(0xFFD94A4A);
+    return Tooltip(
+      message: micListening
+          ? 'Listening… tap to send'
+          : (micBusy ? 'Please wait…' : 'Tap to speak'),
+      child: GestureDetector(
+        onTap: micBusy ? null : onMicTap,
+        onLongPress: micListening ? onMicLongPress : null,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOutCubic,
+          width: micListening ? 72 : 44,
+          height: 44,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: [
+              BoxShadow(
+                color: bg.withValues(alpha: 0.45),
+                blurRadius: 10,
+                offset: const Offset(0, 3),
+              ),
+            ],
+            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+          ),
+          child: Center(
+            child: micBusy
+                ? const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  )
+                : micListening
+                    ? _micWave()
+                    : const Icon(Icons.mic, size: 24, color: Colors.white),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _micWave() {
+    final levels = micWaveLevels.isEmpty
+        ? List<double>.filled(12, 0.2)
+        : (micWaveLevels.length > 12
+            ? micWaveLevels.sublist(micWaveLevels.length - 12)
+            : micWaveLevels);
+    Widget bars = Row(
+      mainAxisSize: MainAxisSize.min,
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: List<Widget>.generate(levels.length, (i) {
+        final v = levels[i].clamp(0.08, 1.0);
+        final h = (4 + 16 * v).clamp(4.0, 20.0);
+        return Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 1.0),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            curve: Curves.easeOut,
+            width: 2.4,
+            height: h,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(99),
+            ),
+          ),
+        );
+      }),
+    );
+    final pulse = micPulse;
+    if (pulse != null) {
+      return AnimatedBuilder(animation: pulse!, builder: (context, _) => bars);
+    }
+    return bars;
   }
 
   Widget _iconButton({

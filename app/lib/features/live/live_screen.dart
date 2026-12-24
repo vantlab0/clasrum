@@ -2784,7 +2784,7 @@ class _LiveScreenState extends State<LiveScreen>
           if (!_loaderActive && _error == null)
             Positioned(
               left: _boardProfile.avatarSizePx + 12,
-              right: 72,
+              right: 12,
               bottom: MediaQuery.of(context).padding.bottom + 10,
               child: StudentToolbar(
                 controller: _studentBoard,
@@ -2796,14 +2796,31 @@ class _LiveScreenState extends State<LiveScreen>
                   _studentBoard.setTool(StudentTool.move);
                   setState(() => _drawingToolbarUnlocked = false);
                 },
+                micListening: _micPhase == _MicPhase.listening,
+                micBusy: _micPhase == _MicPhase.starting || _micPhase == _MicPhase.submitting,
+                onMicTap: () {
+                  if (_micPhase == _MicPhase.listening) {
+                    unawaited(_finishListening(manualStop: true));
+                  } else if (_micPhase == _MicPhase.idle) {
+                    unawaited(_activateMic());
+                  }
+                },
+                onMicLongPress: () {
+                  _ptt.cancelTurn();
+                  unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
+                  if (mounted) {
+                    setState(() {
+                      _micPhase = _MicPhase.idle;
+                      _micContinuous = false;
+                      _micUnlockedForQuestion = false;
+                      _micBargeInTurn = false;
+                      _activeMicRequestId = null;
+                    });
+                  }
+                },
+                micWaveLevels: _waveLevels,
+                micPulse: _pulseController,
               ),
-            ),
-
-          if (!_loaderActive && _error == null)
-            Positioned(
-              right: 14,
-              bottom: MediaQuery.of(context).padding.bottom + 14,
-              child: _buildPttMicButton(),
             ),
 
           if (_error != null && !_connecting)
