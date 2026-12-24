@@ -44,6 +44,7 @@ class _NotesScreenState extends State<NotesScreen> {
   List<Map<String, dynamic>> _lessons = const [];
   List<Map<String, dynamic>> _notes = const [];
   bool _loading = true;
+  bool _showAllSessions = false;
   final _searchController = TextEditingController();
 
   @override
@@ -867,171 +868,208 @@ class _NotesScreenState extends State<NotesScreen> {
   Widget build(BuildContext context) {
     final lessons = _filteredLessons;
     final notes = _filteredNotes;
-    if (_loading) {
-      return ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: 320),
-        child: Center(
-          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
-        ),
-      );
-    }
-    return RefreshIndicator(
-      color: AppColors.primary,
-      backgroundColor: AppColors.pureWhite,
-      onRefresh: _load,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(20, 6, 20, 24),
-        children: <Widget>[
-          Row(
-            children: <Widget>[
-              const Expanded(
-                child: Text(
-                  'Your Notes',
-                  style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 19,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: -0.3,
-                  ),
-                ),
-              ),
-              IconButton.filledTonal(
-                tooltip: 'New note',
-                onPressed: _createNote,
-                icon: const Icon(Icons.add, size: 20),
-              ),
-              const SizedBox(width: 6),
-              ProfileMenuButton(
-                config: widget.config,
-                storage: widget.storage,
-                size: 36,
-                light: true,
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          GlassContainer(
-            light: true,
-            radius: 14,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            blurSigma: 12,
-            backgroundOpacity: 0.82,
-            borderOpacity: 0.9,
-            child: TextField(
-              controller: _searchController,
-              style: const TextStyle(color: AppColors.primary),
-              decoration: const InputDecoration(
-                hintText: 'Search notes and sessions',
-                hintStyle: TextStyle(color: AppColors.mediumGraphite),
-                prefixIcon: Padding(
-                  padding: EdgeInsets.only(left: 4, right: 4),
-                  child: PwonyIcon(PwonyIconKind.search,
-                      size: 18, color: AppColors.mediumGraphite),
-                ),
-                prefixIconConstraints:
-                    BoxConstraints(minWidth: 34, minHeight: 40),
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                filled: false,
-                isDense: true,
-                contentPadding: EdgeInsets.symmetric(vertical: 12),
-              ),
-            ),
-          ),
-          const SizedBox(height: 22),
-          _sectionHeading('Recent sessions'),
-          const SizedBox(height: 10),
-          if (lessons.isEmpty)
-            _emptyText('No recent sessions.')
-          else
-            Column(
+    final visibleLessons = _showAllSessions ? lessons : lessons.take(3).toList();
+    final hasMoreSessions = lessons.length > 3;
+
+    final content = _loading
+        ? const Center(
+            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
+          )
+        : RefreshIndicator(
+            color: AppColors.primary,
+            backgroundColor: AppColors.pureWhite,
+            onRefresh: _load,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 10, 20, 24),
               children: <Widget>[
-                for (final lesson in lessons.take(12)) ...<Widget>[
-                  _SessionLikeCard(
-                    title: _lessonTitle(lesson),
-                    subtitle: () {
-                      final displayTime = _lessonDisplayTime(lesson);
-                      final ts = displayTime != null ? relativeTime(displayTime) : '—';
-                      final desc = ts == '—' ? 'Not opened yet' : 'Last opened $ts';
-                      return desc;
-                    }(),
-                    progress: (lesson['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.0,
-                    progressColor: AppColors.primary,
-                    onTap: () => _showSessionModal(lesson),
-                    menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
-                    onMenuSelected: (action) {
-                      switch (action) {
-                        case _CardMenuAction.rename:
-                          _renameLesson(lesson);
-                          break;
-                        case _CardMenuAction.delete:
-                          _deleteLesson(lesson);
-                          break;
-                        case _CardMenuAction.share:
-                          _showComingSoonShare();
-                          break;
-                      }
-                    },
-                  ),
-                  const SizedBox(height: 10),
-                ],
-              ],
-            ),
-          const SizedBox(height: 24),
-          _sectionHeading('Saved notes'),
-          const SizedBox(height: 10),
-          if (notes.isEmpty)
-            _emptyText('No saved notes yet.')
-          else
-            Column(
-              children: <Widget>[
-                for (final note in notes) ...<Widget>[
-                  () {
-                    final title = _noteTitle(note);
-                    final displayTime = _noteDisplayTime(note);
-                    final ts = displayTime != null ? relativeTime(displayTime) : '—';
-                    final status = (note['status'] as String? ?? '').toLowerCase();
-                    final generating = status == 'pending' || status == 'generating' || status == 'processing';
-                    final progress = generating
-                        ? ((note['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.35)
-                        : (status == 'ready' ? 1.0 : 0.0);
-                    final subtitle = generating
-                        ? 'Generating notes…'
-                        : (ts == '—' ? 'Not opened yet' : 'Last opened $ts');
-                    final id = note['id'] as String? ?? '';
-                    return Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _SessionLikeCard(
-                        title: title,
-                        subtitle: subtitle,
-                        progress: progress,
-                        progressColor: generating ? const Color(0xFFE53935) : AppColors.primary,
-                        showProgress: generating || progress > 0,
-                        onTap: () => _openNote(id, title: title),
-                        onLongPress: () => _showNoteMenu(note),
-                        menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
-                        onMenuSelected: (action) {
-                          switch (action) {
-                            case _CardMenuAction.rename:
-                              _renameNote(note);
-                              break;
-                            case _CardMenuAction.delete:
-                              _deleteNote(note);
-                              break;
-                            case _CardMenuAction.share:
-                              _showComingSoonShare();
-                              break;
-                          }
-                        },
+                Row(
+                  children: <Widget>[
+                    const Expanded(
+                      child: Text(
+                        'Your Notes',
+                        style: TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 19,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.3,
+                        ),
                       ),
-                    );
-                  }(),
-                ],
+                    ),
+                    IconButton.filledTonal(
+                      tooltip: 'New note',
+                      onPressed: _createNote,
+                      icon: const Icon(Icons.add, size: 20),
+                    ),
+                    const SizedBox(width: 6),
+                    ProfileMenuButton(
+                      config: widget.config,
+                      storage: widget.storage,
+                      size: 36,
+                      light: true,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 12),
+                GlassContainer(
+                  light: true,
+                  radius: 14,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  blurSigma: 12,
+                  backgroundOpacity: 0.82,
+                  borderOpacity: 0.9,
+                  child: TextField(
+                    controller: _searchController,
+                    style: const TextStyle(color: AppColors.primary),
+                    decoration: const InputDecoration(
+                      hintText: 'Search notes and sessions',
+                      hintStyle: TextStyle(color: AppColors.mediumGraphite),
+                      prefixIcon: Padding(
+                        padding: EdgeInsets.only(left: 4, right: 4),
+                        child: PwonyIcon(PwonyIconKind.search,
+                            size: 18, color: AppColors.mediumGraphite),
+                      ),
+                      prefixIconConstraints:
+                          BoxConstraints(minWidth: 34, minHeight: 40),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      isDense: true,
+                      contentPadding: EdgeInsets.symmetric(vertical: 12),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 22),
+                _sectionHeading('Recent sessions'),
+                const SizedBox(height: 10),
+                if (lessons.isEmpty)
+                  _emptyText('No recent sessions.')
+                else
+                  Column(
+                    children: <Widget>[
+                      for (final lesson in visibleLessons) ...<Widget>[
+                        _SessionLikeCard(
+                          title: _lessonTitle(lesson),
+                          subtitle: () {
+                            final displayTime = _lessonDisplayTime(lesson);
+                            final ts = displayTime != null ? relativeTime(displayTime) : '—';
+                            final desc = ts == '—' ? 'Not opened yet' : 'Last opened $ts';
+                            return desc;
+                          }(),
+                          progress: (lesson['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.0,
+                          progressColor: AppColors.primary,
+                          onTap: () => _showSessionModal(lesson),
+                          menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
+                          onMenuSelected: (action) {
+                            switch (action) {
+                              case _CardMenuAction.rename:
+                                _renameLesson(lesson);
+                                break;
+                              case _CardMenuAction.delete:
+                                _deleteLesson(lesson);
+                                break;
+                              case _CardMenuAction.share:
+                                _showComingSoonShare();
+                                break;
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (hasMoreSessions)
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () => setState(() => _showAllSessions = !_showAllSessions),
+                            style: TextButton.styleFrom(
+                              foregroundColor: AppColors.primary,
+                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: Text(
+                              _showAllSessions ? 'Show less' : 'View all',
+                              style: const TextStyle(
+                                color: AppColors.primary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                decoration: TextDecoration.underline,
+                                decorationColor: AppColors.primary,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                const SizedBox(height: 24),
+                _sectionHeading('Saved notes'),
+                const SizedBox(height: 10),
+                if (notes.isEmpty)
+                  _emptyText('No saved notes yet.')
+                else
+                  Column(
+                    children: <Widget>[
+                      for (final note in notes) ...<Widget>[
+                        () {
+                          final title = _noteTitle(note);
+                          final displayTime = _noteDisplayTime(note);
+                          final ts = displayTime != null ? relativeTime(displayTime) : '—';
+                          final status = (note['status'] as String? ?? '').toLowerCase();
+                          final generating = status == 'pending' || status == 'generating' || status == 'processing';
+                          final progress = generating
+                              ? ((note['progress'] as num?)?.toDouble().clamp(0.0, 1.0) ?? 0.35)
+                              : (status == 'ready' ? 1.0 : 0.0);
+                          final subtitle = generating
+                              ? 'Generating notes…'
+                              : (ts == '—' ? 'Not opened yet' : 'Last opened $ts');
+                          final id = note['id'] as String? ?? '';
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _SessionLikeCard(
+                              title: title,
+                              subtitle: subtitle,
+                              progress: progress,
+                              progressColor: generating ? const Color(0xFFE53935) : AppColors.primary,
+                              showProgress: generating || progress > 0,
+                              onTap: () => _openNote(id, title: title),
+                              onLongPress: () => _showNoteMenu(note),
+                              menuBuilder: (context, onSelected) => _buildCardMenu(context, onSelected),
+                              onMenuSelected: (action) {
+                                switch (action) {
+                                  case _CardMenuAction.rename:
+                                    _renameNote(note);
+                                    break;
+                                  case _CardMenuAction.delete:
+                                    _deleteNote(note);
+                                    break;
+                                  case _CardMenuAction.share:
+                                    _showComingSoonShare();
+                                    break;
+                                }
+                              },
+                            ),
+                          );
+                        }(),
+                      ],
+                    ],
+                  ),
               ],
             ),
-        ],
+          );
+
+    return Container(
+      decoration: const BoxDecoration(
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: <Color>[
+            Color(0xFFF8F4F4),
+            Color(0xFFF3ECEC),
+            Color(0xFFF9F6F6),
+          ],
+        ),
       ),
+      child: SafeArea(bottom: false, child: content),
     );
   }
 

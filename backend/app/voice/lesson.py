@@ -510,7 +510,9 @@ class LessonVoiceSession:
             output_sample_rate=self.settings.grok_live_output_sample_rate,
             vad_silence_ms=self.settings.grok_live_vad_silence_ms,
             vad_threshold=self.settings.grok_live_vad_threshold,
-            server_vad=True,
+            # Push-to-talk: client commits audio explicitly; avoids server-VAD
+            # false barge-ins from speaker echo / background noise.
+            server_vad=False,
             resumption=self.settings.grok_live_resumption,
             kickoff_text=kickoff,
         )
@@ -558,13 +560,13 @@ class LessonVoiceSession:
                     "output_sample_rate": self.settings.grok_live_output_sample_rate,
                     "format": "pcm16",
                     "channels": 1,
-                    "turn_detection": "server_vad",
+                    "turn_detection": "manual",
                     "mic_locked": False,
                 },
             },
         )
-        # Hands-free: the microphone opens once and stays open. Server VAD
-        # segments student turns; the client never needs a push-to-talk gate.
+        # Push-to-talk: the mic is available, but the student presses the mic
+        # button to speak. No server VAD auto-barge-in from background noise.
         await _send_json(
             self.websocket,
             {
@@ -573,7 +575,7 @@ class LessonVoiceSession:
                 "request_id": "grok-live",
                 "reason": "lesson_started",
                 "requires_answer": False,
-                "turn_detection": "server_vad",
+                "turn_detection": "manual",
             },
         )
 
@@ -684,13 +686,21 @@ class LessonVoiceSession:
                 except (TypeError, ValueError):
                     self.layout_viewport = None
         elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:
-            # Server VAD owns turn segmentation; audio frames are always
-            # forwarded. A submitted stop is treated as a manual commit hint.
-            if mtype == CLIENT_AUDIO_STOP and message.get("submitted") and self.grok:
-                try:
-                    await self.grok.commit_audio()
-                except Exception:  # pragma: no cover - best effort
-                    pass
+            # In push-to-talk/manual mode the client decides turn boundaries.
+            # A submitted stop commits buffered audio and requests a response.
+            if mtype == CLIENT_AUDIO_START:
+                self._student_turn_open = True
+            if mtype == CLIENT_AUDIO_STOP:
+                self._student_turn_open = False
+                if message.get("submitted") and self.grok:
+                    try:
+                        await self.grok.commit_audio()
+                    except Exception:  # pragma: no cover - best effort
+                        logger.debug("audio commit failed lesson=%s", self.lesson_id, exc_info=True)
+                    try:
+                        await self.grok.request_response()
+                    except Exception:  # pragma: no cover - best effort
+                        logger.warning("manual response request failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "mic.diag":
             logger.debug("mic.diag lesson=%s %s", self.lesson_id, raw[:400])
         else:
