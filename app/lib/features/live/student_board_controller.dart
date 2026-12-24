@@ -36,7 +36,7 @@ class StudentBoardController extends ChangeNotifier {
   /// Current board document (for ownership-aware hit testing).
   final BoardDocument Function() document;
 
-  StudentTool _tool = StudentTool.move;
+  StudentTool _tool = StudentTool.pen;
   Color _color = const Color(0xFFF2F0E8);
   double _width = 2.4;
 

@@ -701,6 +701,22 @@ class LessonVoiceSession:
                         await self.grok.request_response()
                     except Exception:  # pragma: no cover - best effort
                         logger.warning("manual response request failed lesson=%s", self.lesson_id, exc_info=True)
+        elif mtype == "board.student_snapshot":
+            # Student finished drawing/writing; notify tutor so it can respond.
+            image = message.get("image_base64")
+            if isinstance(image, str) and image and self.grok and self.grok.is_connected:
+                # Grok voice realtime does not accept image input on this channel;
+                # send a text cue so the tutor knows the student board changed.
+                try:
+                    await self.grok.send_text(
+                        "[Student updated the board drawing/writing. A snapshot was captured. "
+                        "Acknowledge what they wrote/drew and respond helpfully.]",
+                        role="user",
+                    )
+                    await self.grok.request_response()
+                    logger.info("student board snapshot forwarded as text cue lesson=%s bytes=%s", self.lesson_id, len(image))
+                except Exception:
+                    logger.debug("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "mic.diag":
             logger.debug("mic.diag lesson=%s %s", self.lesson_id, raw[:400])
         else:
@@ -1048,6 +1064,18 @@ class LessonVoiceSession:
             return
         if final:
             self._last_tutor_text_was_question = text.rstrip().endswith("?")
+            if self._last_tutor_text_was_question and not self.lesson_finished:
+                await _send_json(
+                    self.websocket,
+                    {
+                        MSG_TYPE: MSG_MIC_UNLOCK,
+                        "lesson_id": self.lesson_id,
+                        "request_id": f"q_{uuid.uuid4().hex[:10]}",
+                        "reason": "tutor_question",
+                        "requires_answer": True,
+                        "turn_detection": "manual",
+                    },
+                )
         entry = {
             "id": uuid.uuid4().hex,
             "session_id": self.lesson_id,

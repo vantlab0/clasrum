@@ -42,15 +42,8 @@ class StudentToolbar extends StatelessWidget {
   final Animation<double>? micPulse;
 
   static const List<(StudentTool, IconData, String)> _tools = <(StudentTool, IconData, String)>[
-    (StudentTool.move, Icons.pan_tool_alt_outlined, 'Move'),
     (StudentTool.pen, Icons.edit_outlined, 'Pen'),
-    (StudentTool.highlighter, Icons.brush_outlined, 'Highlighter'),
     (StudentTool.eraser, Icons.cleaning_services_outlined, 'Eraser'),
-    (StudentTool.line, Icons.horizontal_rule, 'Line'),
-    (StudentTool.rectangle, Icons.crop_square, 'Rectangle'),
-    (StudentTool.ellipse, Icons.circle_outlined, 'Ellipse'),
-    (StudentTool.arrow, Icons.arrow_outward, 'Arrow'),
-    (StudentTool.text, Icons.text_fields, 'Text'),
   ];
 
   @override
@@ -98,7 +91,7 @@ class StudentToolbar extends StatelessWidget {
                             onTap: () => onLock?.call(),
                           ),
                           _divider(),
-                          for (final tool in _tools.take(4))
+                          for (final tool in _tools.take(1))
                             _iconButton(
                               icon: tool.$2,
                               tooltip: tool.$3,
@@ -109,7 +102,7 @@ class StudentToolbar extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             child: _buildMicButton(),
                           ),
-                          for (final tool in _tools.skip(4))
+                          for (final tool in _tools.skip(1))
                             _iconButton(
                               icon: tool.$2,
                               tooltip: tool.$3,
