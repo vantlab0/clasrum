@@ -148,15 +148,37 @@ class _NotesScreenState extends State<NotesScreen> {
       final id = n['id'] as String? ?? '';
       return !widget.storage.isNoteHidden(id);
     }).toList();
-    if (_query.isEmpty) return base;
-    return base.where((n) {
-      final title = _noteTitle(n).toLowerCase();
-      final subject = (n['subject'] as String? ?? '').toLowerCase();
-      final topic = (n['topic'] as String? ?? '').toLowerCase();
-      return title.contains(_query) ||
-          subject.contains(_query) ||
-          topic.contains(_query);
-    }).toList();
+    final filtered = _query.isEmpty
+        ? base
+        : base.where((n) {
+            final title = _noteTitle(n).toLowerCase();
+            final subject = (n['subject'] as String? ?? '').toLowerCase();
+            final topic = (n['topic'] as String? ?? '').toLowerCase();
+            return title.contains(_query) ||
+                subject.contains(_query) ||
+                topic.contains(_query);
+          }).toList();
+    int statusRank(Map<String, dynamic> note) {
+      final status = (note['status'] as String? ?? '').toLowerCase();
+      if (status == 'ready') return 0;
+      if (status == 'pending' ||
+          status == 'generating' ||
+          status == 'processing') {
+        return 1;
+      }
+      return 2;
+    }
+
+    filtered.sort((a, b) {
+      final rank = statusRank(a).compareTo(statusRank(b));
+      if (rank != 0) return rank;
+      final aTime =
+          _noteDisplayTime(a) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      final bTime =
+          _noteDisplayTime(b) ?? DateTime.fromMillisecondsSinceEpoch(0);
+      return bTime.compareTo(aTime);
+    });
+    return filtered;
   }
 
   Map<String, dynamic>? _noteForLesson(String lessonId) {
@@ -836,7 +858,6 @@ class _NotesScreenState extends State<NotesScreen> {
           storage: widget.storage,
           noteId: noteId,
           title: title,
-          onOpenSession: widget.onContinueLesson,
         ),
       ),
     );
@@ -1351,14 +1372,12 @@ class NoteDetailScreen extends StatefulWidget {
     required this.storage,
     required this.noteId,
     this.title,
-    this.onOpenSession,
   });
 
   final AppConfig config;
   final AppStorage storage;
   final String noteId;
   final String? title;
-  final void Function(String lessonId)? onOpenSession;
 
   @override
   State<NoteDetailScreen> createState() => _NoteDetailScreenState();
@@ -1613,7 +1632,6 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
     }
     final sections = (note['sections'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
     final markdown = note['content_markdown'] as String? ?? '';
-    final lessonId = note['lesson_id']?.toString();
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
       child: Column(
@@ -1635,19 +1653,6 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
             const SizedBox(height: 20),
             _sectionLabel('Tests'),
             for (final attempt in _attempts) _attemptTile(attempt),
-          ],
-          if (lessonId != null && widget.onOpenSession != null) ...<Widget>[
-            const SizedBox(height: 20),
-            OutlinedButton.icon(
-              onPressed: () => widget.onOpenSession!(lessonId),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppColors.white,
-                side: BorderSide(color: AppColors.border.withValues(alpha: 0.7)),
-                padding: const EdgeInsets.symmetric(vertical: 13),
-              ),
-              icon: const Icon(Icons.play_circle_outline, size: 18),
-              label: const Text('Open the session this note came from'),
-            ),
           ],
         ],
       ),

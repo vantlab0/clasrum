@@ -877,9 +877,20 @@ class BlackboardLayoutManager:
             if rect is not None and _is_heading_placement(kind, data):
                 # Keep a heading with the content it introduces: a heading at
                 # the very bottom of a column would be stranded there while
-                # its paragraph opens the next region.
-                if (rect.y2 + self.config.element_gap + MIN_HEADING_FOLLOW_HEIGHT
-                        > self.config.bottom + EPS):
+                # its paragraph opens the next region. A heading must not,
+                # however, open a fresh region when its current column is
+                # otherwise empty.
+                column_has_prior_content = any(
+                    entry.rect.x < rect.x + self.config.column_width
+                    and entry.rect.x2 > rect.x
+                    and entry.rect.y2 <= rect.y + EPS
+                    for entry in self.state.entries
+                )
+                if (
+                    column_has_prior_content
+                    and rect.y2 + self.config.element_gap + MIN_HEADING_FOLLOW_HEIGHT
+                    > self.config.bottom + EPS
+                ):
                     rect = None
             if rect is None:
                 # 3. Open a fresh region to the right of everything written.

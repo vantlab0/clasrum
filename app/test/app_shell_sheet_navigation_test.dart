@@ -50,9 +50,9 @@ void main() {
     // Notes is a real remaining destination.
     expect(find.text('Notes'), findsWidgets);
     await tester.tap(find.text('Notes').first);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
     expect(find.byType(NotesScreen), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
     await _dismissSheet(tester);
 
     // Profile remains reachable from the dock.

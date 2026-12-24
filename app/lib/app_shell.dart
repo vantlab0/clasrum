@@ -16,8 +16,8 @@ import 'features/test_yourself/test_yourself_screen.dart';
 import 'services/realtime_client.dart';
 
 /// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
-/// Every other destination — including Notes and Profile — is presented as a
-/// premium modal bottom sheet through [showPremiumBottomSheet].
+/// Notes and Live use full-screen routes; secondary destinations use the
+/// shared premium modal bottom sheet.
 class AppShell extends StatefulWidget {
   const AppShell({
     super.key,
@@ -92,15 +92,21 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  Future<void> _showNotesSheet() {
-    return _showSheet(
-      title: 'Notes',
-      builder: (_) => NotesScreen(
-        config: widget.config,
-        storage: widget.storage,
-        onContinueLesson: _openLive,
+  Future<void> _showNotesPage() async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => Scaffold(
+          backgroundColor: AppColors.background,
+          appBar: AppBar(title: const Text('Notes')),
+          body: NotesScreen(
+            config: widget.config,
+            storage: widget.storage,
+            onContinueLesson: _openLive,
+          ),
+        ),
       ),
     );
+    if (mounted) setState(() {});
   }
 
   Future<void> _showProfileSheet() {
@@ -136,7 +142,7 @@ class _AppShellState extends State<AppShell> {
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
-        _showNotesSheet();
+        _showNotesPage();
         return;
       case 2:
         _showActivitySheet();

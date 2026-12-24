@@ -7,6 +7,7 @@ from app.board.layout import (
     BlackboardLayoutManager,
     LayoutConfig,
     Rect,
+    WORLD_MARGIN_X,
     build_layout_state,
     estimate_text_size,
 )
@@ -226,3 +227,15 @@ def test_heading_moves_to_next_region_instead_of_being_stranded() -> None:
     assert body.ok and body.rect is not None
     assert body.rect.x == heading.rect.x, "body follows its heading in the same region"
     assert body.rect.y > heading.rect.y
+
+
+def test_heading_in_empty_column_does_not_open_a_new_region() -> None:
+    manager = BlackboardLayoutManager({"elements": []})
+    heading = manager.place_element(
+        "write_heading",
+        height=0.75,
+        payload={"text": "First title", "style": "heading"},
+    )
+
+    assert heading.ok and heading.rect is not None
+    assert heading.rect.x == pytest.approx(WORLD_MARGIN_X)
