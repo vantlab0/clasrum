@@ -1091,18 +1091,35 @@ class LessonVoiceSession:
         # real interruption: a cough, fan or keyboard click must not cancel
         # the tutor mid-explanation.
         threshold = self._noise_gate.threshold
-        if (
-            not self._student_turn_open
-            and self._recent_level < threshold
-        ):
+        response_id = self.active_response_id
+        interrupt = bool(response_id)
+        # Barge-in while tutor is speaking requires clearly audible speech so
+        # speaker echo / background noise does not cut the tutor off.
+        required = threshold * 1.35 if interrupt else threshold
+        if not self._student_turn_open and self._recent_level < required:
             logger.info(
-                "ignored low-energy speech_started lesson=%s level=%.1f floor=%.1f",
-                self.lesson_id, self._recent_level, self._noise_gate.floor,
+                "ignored low-energy speech_started lesson=%s level=%.1f required=%.1f "
+                "threshold=%.1f floor=%.1f interrupt_candidate=%s",
+                self.lesson_id,
+                self._recent_level,
+                required,
+                threshold,
+                self._noise_gate.floor,
+                interrupt,
             )
             return
         self._student_turn_open = True
-        response_id = self.active_response_id
-        interrupt = bool(response_id)
+        logger.info(
+            "accepted speech_started lesson=%s level=%.1f required=%.1f threshold=%.1f "
+            "floor=%.1f interrupt=%s response_id=%s",
+            self.lesson_id,
+            self._recent_level,
+            required,
+            threshold,
+            self._noise_gate.floor,
+            interrupt,
+            response_id,
+        )
         await _send_json(
             self.websocket,
             {
@@ -1122,6 +1139,15 @@ class LessonVoiceSession:
         rid = response_id or self.active_response_id
         if rid:
             self.interrupted_responses.add(rid)
+        logger.info(
+            "interrupting tutor lesson=%s reason=%s response_id=%s level=%.1f threshold=%.1f turn_open=%s",
+            self.lesson_id,
+            reason,
+            rid,
+            self._recent_level,
+            self._noise_gate.threshold,
+            self._student_turn_open,
+        )
         await _send_json(
             self.websocket,
             {

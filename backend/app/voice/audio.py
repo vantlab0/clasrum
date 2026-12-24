@@ -15,11 +15,16 @@ import math
 import struct
 
 #: Hard floor/ceiling for the adaptive noise estimate (RMS of PCM16 samples).
-MIN_FLOOR = 20.0
-MAX_FLOOR = 500.0
+MIN_FLOOR = 40.0
+MAX_FLOOR = 700.0
 #: A frame is speech when it exceeds max(absolute, floor * multiplier).
-ABSOLUTE_SPEECH = 140.0
-FLOOR_MULTIPLIER = 2.5
+# Tuned conservatively so background noise / speaker echo does not count as
+# clear student speech. Real barge-in should be deliberate and audible.
+ABSOLUTE_SPEECH = 320.0
+FLOOR_MULTIPLIER = 3.5
+# Extra margin required before a Grok VAD speech_started event is allowed to
+# interrupt an active tutor response.
+BARGE_IN_MARGIN = 1.35
 
 
 def pcm16_rms(data: bytes) -> float:

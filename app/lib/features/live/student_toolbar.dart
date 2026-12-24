@@ -12,9 +12,20 @@ import 'student_board_controller.dart';
 /// Compact pill, horizontally scrollable so it never overflows a phone, with
 /// colour/width in a popover and a confirmed clear action.
 class StudentToolbar extends StatelessWidget {
-  const StudentToolbar({super.key, required this.controller});
+  const StudentToolbar({
+    super.key,
+    required this.controller,
+    this.locked = false,
+    this.onUnlock,
+    this.onLock,
+  });
 
   final StudentBoardController controller;
+  /// When locked (hands-free mode), drawing tools are hidden to avoid
+  /// accidental freehand input being mistaken for intentional drawing.
+  final bool locked;
+  final VoidCallback? onUnlock;
+  final VoidCallback? onLock;
 
   static const List<(StudentTool, IconData, String)> _tools = <(StudentTool, IconData, String)>[
     (StudentTool.move, Icons.pan_tool_alt_outlined, 'Move'),
@@ -57,36 +68,60 @@ class StudentToolbar extends StatelessWidget {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: <Widget>[
-                        for (final tool in _tools)
+                        if (locked) ...<Widget>[
                           _iconButton(
-                            icon: tool.$2,
-                            tooltip: tool.$3,
-                            selected: controller.tool == tool.$1,
-                            onTap: () => controller.setTool(tool.$1),
+                            icon: Icons.draw_outlined,
+                            tooltip: 'Enable drawing tools',
+                            onTap: () => onUnlock?.call(),
                           ),
-                        _divider(),
-                        _iconButton(
-                          icon: Icons.palette_outlined,
-                          tooltip: 'Colour and width',
-                          onTap: () => _openSettings(context),
-                        ),
-                        _iconButton(
-                          icon: Icons.undo,
-                          tooltip: 'Undo',
-                          enabled: controller.canUndo,
-                          onTap: () => controller.undo(),
-                        ),
-                        _iconButton(
-                          icon: Icons.redo,
-                          tooltip: 'Redo',
-                          enabled: controller.canRedo,
-                          onTap: () => controller.redo(),
-                        ),
-                        _iconButton(
-                          icon: Icons.layers_clear_outlined,
-                          tooltip: 'Clear my work',
-                          onTap: () => _confirmClear(context),
-                        ),
+                          const SizedBox(width: 6),
+                          const Text(
+                            'Tap to draw',
+                            style: TextStyle(
+                              color: Colors.white70,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ] else ...<Widget>[
+                          _iconButton(
+                            icon: Icons.lock_open_outlined,
+                            tooltip: 'Lock toolbar (hands-free)',
+                            onTap: () => onLock?.call(),
+                          ),
+                          _divider(),
+                          for (final tool in _tools)
+                            _iconButton(
+                              icon: tool.$2,
+                              tooltip: tool.$3,
+                              selected: controller.tool == tool.$1,
+                              onTap: () => controller.setTool(tool.$1),
+                            ),
+                          _divider(),
+                          _iconButton(
+                            icon: Icons.palette_outlined,
+                            tooltip: 'Colour and width',
+                            onTap: () => _openSettings(context),
+                          ),
+                          _iconButton(
+                            icon: Icons.undo,
+                            tooltip: 'Undo',
+                            enabled: controller.canUndo,
+                            onTap: () => controller.undo(),
+                          ),
+                          _iconButton(
+                            icon: Icons.redo,
+                            tooltip: 'Redo',
+                            enabled: controller.canRedo,
+                            onTap: () => controller.redo(),
+                          ),
+                          _iconButton(
+                            icon: Icons.layers_clear_outlined,
+                            tooltip: 'Clear my work',
+                            onTap: () => _confirmClear(context),
+                          ),
+                        ],
                       ],
                     ),
                   ),

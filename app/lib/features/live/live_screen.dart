@@ -115,6 +115,9 @@ class _LiveScreenState extends State<LiveScreen>
   /// Hands-free mode: the microphone is always open and turns are opened
   /// automatically, so there is no on-screen mic button.
   bool _autoMicEnabled = true;
+  // Hands-free mode keeps drawing tools locked so accidental touches do not
+  // create freehand input; tap the toolbar to unlock intentionally.
+  bool _drawingToolbarUnlocked = false;
 
   /// Browsers require a real user gesture before audio capture can start.
   /// One tap enables the always-on mic; after that there is no mic button.
@@ -2580,27 +2583,31 @@ class _LiveScreenState extends State<LiveScreen>
               // A tap never starts a pan, so the text tool would be dead
               // without this: one tap places the caret for the note editor.
               onTapUp: (details) {
-                if (_studentBoard.tool != StudentTool.text) return;
+                final drawingLocked = _autoMicEnabled && !_drawingToolbarUnlocked;
+                if (drawingLocked || _studentBoard.tool != StudentTool.text) return;
                 unawaited(_promptStudentText(
                   _worldOf(details.localPosition),
                 ));
               },
               onPanStart: (details) {
-                if (_studentBoard.tool == StudentTool.move) {
+                final drawingLocked = _autoMicEnabled && !_drawingToolbarUnlocked;
+                if (drawingLocked || _studentBoard.tool == StudentTool.move) {
                   _viewportController.onManualInteractionStart();
                 } else {
                   _studentBoard.pointerDown(_worldOf(details.localPosition));
                 }
               },
               onPanUpdate: (details) {
-                if (_studentBoard.tool == StudentTool.move) {
+                final drawingLocked = _autoMicEnabled && !_drawingToolbarUnlocked;
+                if (drawingLocked || _studentBoard.tool == StudentTool.move) {
                   _viewportController.panByPixels(details.delta.dx);
                 } else {
                   _studentBoard.pointerMove(_worldOf(details.localPosition));
                 }
               },
               onPanEnd: (_) {
-                if (_studentBoard.tool == StudentTool.move) {
+                final drawingLocked = _autoMicEnabled && !_drawingToolbarUnlocked;
+                if (drawingLocked || _studentBoard.tool == StudentTool.move) {
                   _viewportController.onManualInteractionEnd();
                   return;
                 }
@@ -2613,7 +2620,8 @@ class _LiveScreenState extends State<LiveScreen>
                 }
               },
               onPanCancel: () {
-                if (_studentBoard.tool == StudentTool.move) {
+                final drawingLocked = _autoMicEnabled && !_drawingToolbarUnlocked;
+                if (drawingLocked || _studentBoard.tool == StudentTool.move) {
                   _viewportController.onManualInteractionEnd();
                 } else {
                   _studentBoard.pointerUp();
@@ -2689,7 +2697,17 @@ class _LiveScreenState extends State<LiveScreen>
               left: _boardProfile.avatarSizePx + 12,
               right: 12,
               bottom: MediaQuery.of(context).padding.bottom + 10,
-              child: StudentToolbar(controller: _studentBoard),
+              child: StudentToolbar(
+                controller: _studentBoard,
+                locked: _autoMicEnabled && !_drawingToolbarUnlocked,
+                onUnlock: () {
+                  setState(() => _drawingToolbarUnlocked = true);
+                },
+                onLock: () {
+                  _studentBoard.setTool(StudentTool.move);
+                  setState(() => _drawingToolbarUnlocked = false);
+                },
+              ),
             ),
 
           if (_error != null && !_connecting)
