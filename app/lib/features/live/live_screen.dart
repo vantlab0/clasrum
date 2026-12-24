@@ -1596,7 +1596,14 @@ class _LiveScreenState extends State<LiveScreen>
   /// keep capturing hands-free.
   Future<void> _autoBargeIn() async {
     _diag('auto_barge_in');
-    if (!_autoMicEnabled || _connecting) return;
+    if (!_autoMicEnabled || _connecting) {
+      _logMic(
+        'Automatic barge-in ignored',
+        extra: !_autoMicEnabled ? 'auto mic disabled' : 'connecting',
+      );
+      return;
+    }
+    _logMic('Automatic barge-in accepted');
     _autoMicRestartTimer?.cancel();
     _autoMicRestartTimer = null;
     _ptt.cancelTurn();
@@ -2121,16 +2128,25 @@ class _LiveScreenState extends State<LiveScreen>
   /// After tutor playback drains + echo-decay, re-open capture if still unlocked.
   Future<void> _resumeMicAfterTutor() async {
     if (!_micUnlockedForQuestion || _micPhase != _MicPhase.listening) {
+      _logMic(
+        'Microphone resume skipped',
+        extra: !_micUnlockedForQuestion ? 'mic is locked' : 'not listening',
+      );
       _micCaptureSuspended =
           _micUnlockedForQuestion ? _micCaptureSuspended : false;
       return;
     }
-    if (!_micCaptureSuspended) return;
+    if (!_micCaptureSuspended) {
+      _logMic('Microphone resume skipped', extra: 'capture is not suspended');
+      return;
+    }
     if (_isAiPlaybackActive || _audioPlayback.isPlaying) {
       // Tutor is still speaking; wait for next drain.
+      _logMic('Microphone resume deferred', extra: 'tutor playback is active');
       return;
     }
     // Re-arm through the gated start path (drain + echo-decay + discard).
+    _logMic('Reopening microphone after tutor playback');
     _micPhase = _MicPhase.idle;
     _micCaptureSuspended = false;
     await _startListening();
