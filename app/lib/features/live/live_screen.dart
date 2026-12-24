@@ -8,6 +8,7 @@ import 'dart:ui';
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
+import 'package:flutter/rendering.dart';
 import 'package:record/record.dart';
 
 import '../../blackboard/blackboard_view.dart';
