@@ -702,19 +702,40 @@ class LessonVoiceSession:
                     except Exception:  # pragma: no cover - best effort
                         logger.warning("manual response request failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "board.student_snapshot":
-            # Student finished drawing/writing; notify tutor so it can respond.
+            # Student finished drawing/writing: understand snapshot with vision
+            # model (only for draw/write snapshots) then notify Grok.
             image = message.get("image_base64")
             if isinstance(image, str) and image and self.grok and self.grok.is_connected:
-                # Grok voice realtime does not accept image input on this channel;
-                # send a text cue so the tutor knows the student board changed.
+                from app.board.vision import describe_board_snapshot
+
                 try:
-                    await self.grok.send_text(
-                        "[Student updated the board drawing/writing. A snapshot was captured. "
-                        "Acknowledge what they wrote/drew and respond helpfully.]",
-                        role="user",
+                    desc = await describe_board_snapshot(
+                        self.settings,
+                        image_base64=image,
+                        lesson_topic=getattr(self, "lesson_title", None),
                     )
+                except Exception:
+                    desc = None
+                    logger.debug("board vision failed lesson=%s", self.lesson_id, exc_info=True)
+
+                if desc:
+                    text = (
+                        "[Student board snapshot after drawing/writing]\n"
+                        f"Vision description: {desc}\n"
+                        "Respond to what the student wrote/drew. If it needs correction, guide them kindly."
+                    )
+                else:
+                    text = (
+                        "[Student updated the board drawing/writing. A snapshot was captured but vision description was unavailable.] "
+                        "Ask the student to explain what they wrote/drew."
+                    )
+                try:
+                    await self.grok.send_text(text, role="user")
                     await self.grok.request_response()
-                    logger.info("student board snapshot forwarded as text cue lesson=%s bytes=%s", self.lesson_id, len(image))
+                    logger.info(
+                        "student board snapshot processed lesson=%s bytes=%s described=%s",
+                        self.lesson_id, len(image), bool(desc),
+                    )
                 except Exception:
                     logger.debug("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "mic.diag":

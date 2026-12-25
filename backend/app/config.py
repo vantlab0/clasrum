@@ -137,6 +137,15 @@ class Settings(BaseSettings):
     drawing_max_correction_attempts: int = 1
     drawing_cache_size: int = 64
 
+    # --- Board vision (student drawing/writing understanding) -------------
+    # Called ONLY when the student finishes a draw/write stroke and the client
+    # sends a board snapshot. Never called for normal audio/text turns.
+    board_vision_model: str = "qwen3-vl-plus"
+    board_vision_base_url: str = ""  # falls back to qwen_flash_base_url
+    board_vision_api_key: str = ""  # falls back to qwen_api_key
+    board_vision_timeout_seconds: float = 45.0
+    board_vision_max_tokens: int = 300
+
     # --- YouTube Data API (video discovery) -------------------------------
     # Optional. Without a key the endpoint returns an honest empty result
     # instead of raising AttributeError.
