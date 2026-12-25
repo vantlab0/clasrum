@@ -4,11 +4,9 @@ import 'package:pwony/app_shell.dart';
 import 'package:pwony/core/config.dart';
 import 'package:pwony/core/storage.dart';
 import 'package:pwony/core/theme.dart';
-import 'package:pwony/features/flashcards/flashcards_screen.dart';
 import 'package:pwony/features/home/home_screen.dart';
 import 'package:pwony/features/notes/notes_screen.dart';
 import 'package:pwony/features/profile/profile_screen.dart';
-import 'package:pwony/features/test_yourself/test_yourself_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _app(AppStorage storage) {
@@ -61,27 +59,8 @@ void main() {
     expect(find.byType(ProfileScreen), findsOneWidget);
     await _dismissSheet(tester);
 
-    // The orb menu lists only the surviving feature sheets.
-    await tester.tap(find.text('Activity').first);
-    await tester.pumpAndSettle();
-    for (final label in <String>['Flashcards', 'Test Yourself']) {
-      expect(find.text(label), findsOneWidget, reason: label);
-    }
-    expect(find.text('Discover Videos'), findsNothing);
-
-    await tester.tap(find.text('Flashcards'));
-    await tester.pumpAndSettle();
-    expect(find.byType(FlashcardsScreen), findsOneWidget);
-    expect(find.text('Generate Flashcards'), findsOneWidget);
-    await _dismissSheet(tester);
-
-    await tester.tap(find.text('Activity').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Test Yourself'));
-    await tester.pumpAndSettle();
-    expect(find.byType(TestYourselfScreen), findsOneWidget);
-    expect(find.text('Start Test'), findsOneWidget);
-    await _dismissSheet(tester);
+    // Activity drawer was removed; Home/Notes/Profile remain the dock destinations.
+    expect(find.text('Activity'), findsNothing);
 
     expect(find.byType(HomeScreen), findsOneWidget);
     expect(tester.takeException(), isNull);

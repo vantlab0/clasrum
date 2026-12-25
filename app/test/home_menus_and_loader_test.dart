@@ -58,10 +58,11 @@ void main() {
     expect(homeScreen, contains('http.delete('));
   });
 
-  test('bottom nav is one four-destination dock without a menu orb', () {
-    for (final label in <String>['Home', 'Notes', 'Activity', 'Profile']) {
+  test('bottom nav is one three-destination dock without a menu orb', () {
+    for (final label in <String>['Home', 'Notes', 'Profile']) {
       expect(appShell, contains("LiquidNavItem(label: '$label'"));
     }
+    expect(appShell, isNot(contains("LiquidNavItem(label: 'Activity'")));
     expect(appShell, isNot(contains('_buildMenuOrb')));
     expect(appShell, isNot(contains('showTranslucentMenuAnchored')));
   });
