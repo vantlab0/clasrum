@@ -7,12 +7,10 @@ import 'core/storage.dart';
 import 'core/theme.dart';
 import 'core/widgets/premium_bottom_sheet.dart';
 import 'core/widgets/pwony_icons.dart';
-import 'features/flashcards/flashcards_screen.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
 import 'features/notes/notes_screen.dart';
 import 'features/profile/profile_screen.dart';
-import 'features/test_yourself/test_yourself_screen.dart';
 import 'services/realtime_client.dart';
 
 /// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
@@ -76,22 +74,6 @@ class _AppShellState extends State<AppShell> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _selectFeature(String label) {
-    return _showSheet(
-      title: label,
-      builder: (_) => switch (label) {
-        'Flashcards' => FlashcardsScreen(
-            config: widget.config,
-            storage: widget.storage,
-          ),
-        _ => TestYourselfScreen(
-            config: widget.config,
-            storage: widget.storage,
-          ),
-      },
-    );
-  }
-
   Future<void> _showNotesPage() async {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
@@ -119,35 +101,13 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// Activity gathers the learning tools that are not primary destinations
-  /// (flashcards, self-testing) behind the fourth dock item.
-  Future<void> _showActivitySheet() {
-    return _showSheet(
-      title: 'Activity',
-      builder: (_) => FeatureMenuSheet(
-        onActionSelected: _onMenuActionSelected,
-      ),
-    );
-  }
-
-  /// The activity sheet reports its selected action as a label; map it back to
-  /// the existing feature selection so screens and callbacks stay untouched.
-  void _onMenuActionSelected(String action) {
-    if (action == 'Flashcards' || action == 'Test Yourself') {
-      _selectFeature(action);
-    }
-  }
-
-  /// Home is embedded; Notes, Activity and Profile open as sheets over it.
+  /// Home is embedded; Notes and Profile open as sheets over it.
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
         _showNotesPage();
         return;
       case 2:
-        _showActivitySheet();
-        return;
-      case 3:
         _showProfileSheet();
         return;
     }
@@ -212,7 +172,6 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
       LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
-      LiquidNavItem(label: 'Activity', icon: PwonyIconKind.flashcard),
       LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
   });
@@ -300,108 +259,6 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
                 );
               }),
             ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// Feature menu presented with the same premium sheet pattern as every other
-/// destination. It replaces the old anchored glass popover.
-class FeatureMenuSheet extends StatelessWidget {
-  const FeatureMenuSheet({
-    super.key,
-    required this.onActionSelected,
-  });
-
-  final ValueChanged<String> onActionSelected;
-
-  static const List<({String label, PwonyIconKind icon})> _actions =
-      <({String label, PwonyIconKind icon})>[
-    (label: 'Flashcards', icon: PwonyIconKind.flashcard),
-    (label: 'Test Yourself', icon: PwonyIconKind.startLearning),
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          for (final action in _actions)
-            _FeatureMenuTile(
-              label: action.label,
-              icon: action.icon,
-              onTap: () {
-                Navigator.of(context).pop();
-                onActionSelected(action.label);
-              },
-            ),
-        ],
-      ),
-    );
-  }
-}
-
-class _FeatureMenuTile extends StatelessWidget {
-  const _FeatureMenuTile({
-    required this.label,
-    required this.icon,
-    required this.onTap,
-  });
-
-  final String label;
-  final PwonyIconKind icon;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
-        splashColor: AppColors.primary.withValues(alpha: 0.08),
-        highlightColor: AppColors.primary.withValues(alpha: 0.04),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-          child: Row(
-            children: <Widget>[
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: AppColors.softWhite,
-                  shape: BoxShape.circle,
-                  border: Border.all(color: AppColors.silver),
-                ),
-                child: Center(
-                  child: PwonyIcon(
-                    icon,
-                    size: 20,
-                    color: AppColors.primary,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Text(
-                  label,
-                  style: const TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                  ),
-                ),
-              ),
-              const PwonyIcon(
-                PwonyIconKind.chevronRight,
-                size: 18,
-                color: AppColors.mediumGraphite,
-              ),
-            ],
           ),
         ),
       ),

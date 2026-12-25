@@ -33,13 +33,13 @@ class FlashcardProgressIndicator extends StatelessWidget {
                 fit: StackFit.expand,
                 children: <Widget>[
                   ColoredBox(
-                    color: Colors.white.withValues(alpha: 0.09),
+                    color: const Color(0xFFB42332).withValues(alpha: 0.10),
                   ),
                   FractionallySizedBox(
                     alignment: Alignment.centerLeft,
                     widthFactor: value,
                     child: const ColoredBox(
-                      color: Color(0xEBFFFFFF),
+                      color: Color(0xFFB42332),
                     ),
                   ),
                 ],

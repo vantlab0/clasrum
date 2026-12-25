@@ -46,7 +46,7 @@ class FlashcardStudyScreen extends StatefulWidget {
 
 class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
     with SingleTickerProviderStateMixin {
-  static const Color _backgroundColor = AppColors.background;
+  static const Color _backgroundColor = Color(0xFFF8F4F4);
 
   late final AnimationController _flipController;
   List<Flashcard> _cards = const <Flashcard>[];
@@ -172,18 +172,54 @@ class _FlashcardStudyScreenState extends State<FlashcardStudyScreen>
   Widget build(BuildContext context) {
     return Scaffold(
       backgroundColor: _backgroundColor,
-      body: Stack(
-        fit: StackFit.expand,
-        children: <Widget>[
-          SafeArea(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              switchInCurve: Curves.easeOut,
-              switchOutCurve: Curves.easeIn,
-              child: _buildBody(),
-            ),
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: <Color>[
+              Color(0xFFF8F4F4),
+              Color(0xFFF3ECEC),
+              Color(0xFFFFFBFB),
+            ],
           ),
-        ],
+        ),
+        child: SafeArea(
+          child: Column(
+            children: <Widget>[
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 6, 16, 0),
+                child: Row(
+                  children: <Widget>[
+                    IconButton(
+                      onPressed: () => Navigator.of(context).maybePop(),
+                      icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.primary, size: 20),
+                      tooltip: 'Back',
+                    ),
+                    const Expanded(
+                      child: Text(
+                        'Flashcards',
+                        style: TextStyle(
+                          color: AppColors.primary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 260),
+                  switchInCurve: Curves.easeOut,
+                  switchOutCurve: Curves.easeIn,
+                  child: _buildBody(),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -279,12 +315,12 @@ class _StatusPanel extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               if (loading) ...<Widget>[
-                SizedBox(
-                  width: 20,
-                  height: 20,
+                const SizedBox(
+                  width: 22,
+                  height: 22,
                   child: CircularProgressIndicator(
-                    strokeWidth: 1.6,
-                    color: Colors.white.withValues(alpha: 0.78),
+                    strokeWidth: 1.8,
+                    color: AppColors.primary,
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -293,10 +329,10 @@ class _StatusPanel extends StatelessWidget {
                 message,
                 textAlign: TextAlign.center,
                 style: TextStyle(
-                  color: Colors.white.withValues(alpha: 0.76),
+                  color: const Color(0xFF4A3F40).withValues(alpha: 0.88),
                   fontSize: 15,
                   height: 1.55,
-                  fontWeight: FontWeight.w300,
+                  fontWeight: FontWeight.w400,
                 ),
               ),
               if (actionLabel != null || secondaryLabel != null) ...<Widget>[
@@ -338,16 +374,16 @@ class _QuietButton extends StatelessWidget {
     return TextButton(
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white.withValues(alpha: 0.9),
+        foregroundColor: AppColors.primary,
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(999),
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+          side: BorderSide(color: AppColors.primary.withValues(alpha: 0.25)),
         ),
       ),
       child: Text(
         label,
-        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w400),
+        style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
       ),
     );
   }

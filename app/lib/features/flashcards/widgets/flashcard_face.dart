@@ -54,14 +54,16 @@ class FlashcardFace extends StatelessWidget {
           filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
           child: Container(
             decoration: BoxDecoration(
-              color: isAnswer
-                  ? const Color(0xE61A1A1D)
-                  : const Color(0xD9161619),
+              gradient: LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: isAnswer
+                      ? const <Color>[Color(0xFFF6EEEE), Color(0xFFFFFFFF)]
+                      : const <Color>[Color(0xFFFFFFFF), Color(0xFFF7F1F1)],
+                ),
               borderRadius: BorderRadius.circular(radius),
               border: Border.all(
-                color: Colors.white.withValues(
-                  alpha: isActive ? 0.15 : 0.075,
-                ),
+                color: const Color(0xFFB42332).withValues(alpha: isActive ? 0.28 : 0.16),
                 width: 0.9,
               ),
             ),
@@ -75,7 +77,7 @@ class FlashcardFace extends StatelessWidget {
                     size: compact ? 16 : 17,
                     strokeWidth: 1.35,
                     color:
-                        Colors.white.withValues(alpha: isAnswer ? 0.3 : 0.35),
+                        const Color(0xFFB42332).withValues(alpha: isAnswer ? 0.35 : 0.45),
                   ),
                 ),
                 Positioned.fill(
@@ -111,7 +113,7 @@ class _CardContent extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final TextStyle questionStyle = TextStyle(
-      color: const Color(0xFFF4F4F5),
+      color: const Color(0xFF2B1F20),
       fontSize: compact ? 17 : 19,
       height: 1.36,
       letterSpacing: -0.2,

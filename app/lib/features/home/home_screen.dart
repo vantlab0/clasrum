@@ -652,38 +652,36 @@ class _HomeScreenState extends State<HomeScreen> {
     return (note['title'] ?? 'Lesson note').toString();
   }
 
-  /// Test generation opens the existing Test Yourself experience seeded with
-  /// this session's real topic/context and auto-starts generation there.
+  /// Test generation opens the existing Test Yourself setup drawer seeded with
+  /// this session's real topic/context; user confirms by tapping Generate.
   Future<void> _openTestForSession(Map<String, dynamic> lesson) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => TestYourselfScreen(
-          config: widget.config,
-          storage: widget.storage,
-          initialLessonId: lesson['id'] as String?,
-          initialTopic: _sessionTopic(lesson),
-          initialSubject: _sessionSubject(lesson),
-          initialDescription: _sessionDescription(lesson),
-          autoGenerate: true,
-        ),
+    await showPremiumBottomSheet<void>(
+      context: context,
+      title: 'Test Yourself',
+      builder: (_) => TestYourselfScreen(
+        config: widget.config,
+        storage: widget.storage,
+        initialLessonId: lesson['id'] as String?,
+        initialTopic: _sessionTopic(lesson),
+        initialSubject: _sessionSubject(lesson),
+        initialDescription: _sessionDescription(lesson),
       ),
     );
   }
 
-  /// Flashcard generation opens the existing Flashcards experience seeded
-  /// with this session and auto-starts generation there.
+  /// Flashcard generation opens the existing Flashcards setup drawer seeded
+  /// with this session's real topic/context; user confirms by tapping Generate.
   Future<void> _openFlashcardsForSession(Map<String, dynamic> lesson) async {
-    await Navigator.of(context).push(
-      MaterialPageRoute<void>(
-        builder: (_) => FlashcardsScreen(
-          config: widget.config,
-          storage: widget.storage,
-          initialLessonId: lesson['id'] as String?,
-          initialNoteTitle: _sessionTopic(lesson),
-          initialSubject: _sessionSubject(lesson),
-          initialDescription: _sessionDescription(lesson),
-          autoGenerate: true,
-        ),
+    await showPremiumBottomSheet<void>(
+      context: context,
+      title: 'Flashcards',
+      builder: (_) => FlashcardsScreen(
+        config: widget.config,
+        storage: widget.storage,
+        initialLessonId: lesson['id'] as String?,
+        initialNoteTitle: _sessionTopic(lesson),
+        initialSubject: _sessionSubject(lesson),
+        initialDescription: _sessionDescription(lesson),
       ),
     );
   }
