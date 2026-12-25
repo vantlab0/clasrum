@@ -864,13 +864,8 @@ class BlackboardLayoutManager:
 
             anchor = self._element_rect(related_to) or self._element_rect(data.get("related_to"))
 
-            # 1. A visual sits beside the explanation it belongs to when the
-            #    remaining horizontal space allows it.
-            if not is_text and anchor is not None:
-                beside = self._beside(anchor, size, side_preference)
-                if beside is not None:
-                    self.state.add(beside, element_id=element_id, group_id=group_id, parent_id=parent_id, kind=kind)
-                    return PlacementResult(True, kind, beside, "beside_anchor")
+            # Strict single-column rule: text and diagrams share the same column.
+            # Do not place visuals beside text; keep reading flow vertical.
 
             # 2. Natural reading flow from the durable cursor.
             rect = self._flow(size, section_break=section_break, group_id=group_id, parent_id=parent_id)

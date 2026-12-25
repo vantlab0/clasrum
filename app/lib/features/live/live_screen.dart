@@ -778,23 +778,15 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.micUnlock:
         if (message.micRequiresAnswer || message.micServerVadEnabled) {
           final requestId = message.micRequestId ?? '';
-          if (_micGestureEnabled) {
-            unawaited(_unlockMicForQuestion(
-              requestId: requestId,
-              reason: message.micReason,
-              serverVad: message.micServerVadEnabled,
-            ));
-          } else {
-            // Browser audio can only start inside the one-time enable tap.
-            // Remember the server's unlock and open capture from the gesture.
-            _pendingMicUnlock = (
-              requestId,
-              message.micReason,
-              message.micServerVadEnabled,
-            );
-            _serverVadEnabled = message.micServerVadEnabled || _serverVadEnabled;
-            _autoMicEnabled = _serverVadEnabled;
-          }
+          // Open mic naturally when tutor asks a question / unlocks turn.
+          _micGestureEnabled = true;
+          _autoMicEnabled = true;
+          if (message.micServerVadEnabled) _serverVadEnabled = true;
+          unawaited(_unlockMicForQuestion(
+            requestId: requestId,
+            reason: message.micReason,
+            serverVad: message.micServerVadEnabled,
+          ));
         }
         break;
       case RealtimeMessageType.micLock:
