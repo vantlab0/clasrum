@@ -66,7 +66,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "60 minutes of live tutoring.",
         "seconds": HOUR,
         "sort_order": 10,
-        "prices": (("USD", REGION_US, 1299), ("GBP", REGION_GB, 999), ("EUR", REGION_EU, 1199)),
+        "prices": (("USD", REGION_US, 1299), ("GBP", REGION_GB, 999), ("EUR", REGION_EU, 1199), ("NGN", REGION_DEFAULT, 129900)),
     },
     {
         "code": "hours_3",
@@ -75,7 +75,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "180 minutes of live tutoring at a lower hourly rate.",
         "seconds": 3 * HOUR,
         "sort_order": 20,
-        "prices": (("USD", REGION_US, 3599),),
+        "prices": (("USD", REGION_US, 3599), ("NGN", REGION_DEFAULT, 359900),),
     },
     {
         "code": "hours_5",
@@ -84,7 +84,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "300 minutes of live tutoring.",
         "seconds": 5 * HOUR,
         "sort_order": 30,
-        "prices": (("USD", REGION_US, 5499),),
+        "prices": (("USD", REGION_US, 5499), ("NGN", REGION_DEFAULT, 549900),),
     },
     {
         "code": "hours_10",
@@ -93,7 +93,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "description": "600 minutes of live tutoring, best value.",
         "seconds": 10 * HOUR,
         "sort_order": 40,
-        "prices": (("USD", REGION_US, 9999),),
+        "prices": (("USD", REGION_US, 9999), ("NGN", REGION_DEFAULT, 999900),),
     },
     # --- monthly memberships --------------------------------------------
     {
@@ -104,7 +104,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 120 * MINUTE,
         "interval": "month",
         "sort_order": 110,
-        "prices": (("USD", REGION_US, 1999), ("GBP", REGION_GB, 1599), ("EUR", REGION_EU, 1899)),
+        "prices": (("USD", REGION_US, 1999), ("GBP", REGION_GB, 1599), ("EUR", REGION_EU, 1899), ("NGN", REGION_DEFAULT, 199900)),
     },
     {
         "code": "pro",
@@ -114,7 +114,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 240 * MINUTE,
         "interval": "month",
         "sort_order": 120,
-        "prices": (("USD", REGION_US, 3999), ("GBP", REGION_GB, 2999), ("EUR", REGION_EU, 3499)),
+        "prices": (("USD", REGION_US, 3999), ("GBP", REGION_GB, 2999), ("EUR", REGION_EU, 3499), ("NGN", REGION_DEFAULT, 399900)),
     },
     {
         "code": "premium",
@@ -124,7 +124,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 540 * MINUTE,
         "interval": "month",
         "sort_order": 130,
-        "prices": (("USD", REGION_US, 7999), ("GBP", REGION_GB, 5999), ("EUR", REGION_EU, 6999)),
+        "prices": (("USD", REGION_US, 7999), ("GBP", REGION_GB, 5999), ("EUR", REGION_EU, 6999), ("NGN", REGION_DEFAULT, 799900)),
     },
     # --- yearly memberships (2 months free, billed annually) ------------
     {
@@ -135,7 +135,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 120 * MINUTE * 12,
         "interval": "year",
         "sort_order": 115,
-        "prices": (("USD", REGION_US, 19990), ("GBP", REGION_GB, 15990), ("EUR", REGION_EU, 18990)),
+        "prices": (("USD", REGION_US, 19990), ("GBP", REGION_GB, 15990), ("EUR", REGION_EU, 18990), ("NGN", REGION_DEFAULT, 1999000)),
     },
     {
         "code": "pro_yearly",
@@ -145,7 +145,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 240 * MINUTE * 12,
         "interval": "year",
         "sort_order": 125,
-        "prices": (("USD", REGION_US, 39990), ("GBP", REGION_GB, 29990), ("EUR", REGION_EU, 34990)),
+        "prices": (("USD", REGION_US, 39990), ("GBP", REGION_GB, 29990), ("EUR", REGION_EU, 34990), ("NGN", REGION_DEFAULT, 3999000)),
     },
     {
         "code": "premium_yearly",
@@ -155,7 +155,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 540 * MINUTE * 12,
         "interval": "year",
         "sort_order": 135,
-        "prices": (("USD", REGION_US, 79990), ("GBP", REGION_GB, 59990), ("EUR", REGION_EU, 69990)),
+        "prices": (("USD", REGION_US, 79990), ("GBP", REGION_GB, 59990), ("EUR", REGION_EU, 69990), ("NGN", REGION_DEFAULT, 7999000)),
     },
     # --- top-ups (90-day expiry) ---------------------------------------
     {
@@ -166,7 +166,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 30 * MINUTE,
         "validity_days": 90,
         "sort_order": 210,
-        "prices": (("USD", REGION_US, 499),),
+        "prices": (("USD", REGION_US, 499), ("NGN", REGION_DEFAULT, 49900),),
     },
     {
         "code": "topup_60",
@@ -176,7 +176,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 60 * MINUTE,
         "validity_days": 90,
         "sort_order": 220,
-        "prices": (("USD", REGION_US, 999),),
+        "prices": (("USD", REGION_US, 999), ("NGN", REGION_DEFAULT, 99900),),
     },
     {
         "code": "topup_120",
@@ -186,7 +186,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "seconds": 120 * MINUTE,
         "validity_days": 90,
         "sort_order": 230,
-        "prices": (("USD", REGION_US, 1799),),
+        "prices": (("USD", REGION_US, 1799), ("NGN", REGION_DEFAULT, 179900),),
     },
 )
 
