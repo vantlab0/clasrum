@@ -100,8 +100,8 @@ class ApiException implements Exception {
         return 'A subscription is needed for live tutorials. '
             'Open Subscription from the profile menu.';
       case 'payments_unavailable':
-        return 'Subscriptions are not available right now. '
-            'Please try again later.';
+        return _safeServerMessage ??
+            'Payments are not available right now. Please try again later.';
       case 'internal_error':
         return 'Something went wrong on our side. '
             'Your lesson is safe — please try again.';
