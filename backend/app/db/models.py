@@ -820,3 +820,8 @@ from app.db.billing_models import (  # noqa: E402,F401
     BillingWebhookEvent,
 )
 
+from app.db.benchmark_models import (  # noqa: E402,F401
+    BenchmarkSession,
+    BenchmarkTurn,
+)
+

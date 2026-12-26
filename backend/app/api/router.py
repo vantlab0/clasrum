@@ -5,6 +5,7 @@ from app.api import (
     ai,
     auth,
     billing,
+    benchmark,
     images,
     lessons,
     me,
@@ -28,5 +29,6 @@ api_router.include_router(uploads.router)
 api_router.include_router(subscription.router)
 api_router.include_router(webhooks.router)
 api_router.include_router(images.router)
+api_router.include_router(benchmark.router)
 
 __all__ = ["api_router"]
