@@ -270,19 +270,22 @@ async def billing_checkout(
     if provider == "paystack":
         if not settings.paystack_configured:
             raise errors.payments_unavailable("Paystack is not configured.")
-        # Paystack is configured for USD international checkout in this app.
+        # Paystack hosted checkout (default currency configurable; no silent FX conversion).
         ps_currency = (currency or settings.paystack_currency_default or "USD").upper()
-        if ps_currency != "USD":
-            raise errors.validation_error("Paystack checkout is currently supported in USD only.")
+        if ps_currency not in {"USD", "NGN"}:
+            raise errors.validation_error("Paystack checkout is currently supported in USD or NGN only.")
         price = await catalog.effective_price(
             db, product.id, currency=ps_currency, region=region, provider="paystack"
         )
-        if price is None:
+        if price is None or (price.currency or "").upper() != ps_currency:
             price = await catalog.effective_price(
                 db, product.id, currency=ps_currency, region=region, provider="default"
             )
-        if price is None:
-            raise errors.payments_unavailable("This package is not available for Paystack checkout.")
+        if price is None or (price.currency or "").upper() != ps_currency:
+            raise errors.payments_unavailable(
+                f"This package is not available for Paystack checkout in {ps_currency}. "
+                "No matching currency price is configured."
+            )
         amount_cents = int(price.price_minor)
         if amount_cents <= 0:
             raise errors.validation_error("Invalid package price.")
@@ -465,15 +468,18 @@ async def wallet_topup_checkout(
     check_rate_limit("billing.wallet_topup", student.id, max_calls=10)
 
     currency = (body.currency or settings.paystack_currency_default or "USD").upper()
-    if currency != "USD":
-        raise errors.validation_error("Wallet top-ups are currently supported in USD only.")
+    if currency not in {"USD", "NGN"}:
+        raise errors.validation_error("Wallet top-ups are currently supported in USD or NGN only.")
 
     amount_cents = _normalize_usd_amount_cents(body.amount_usd)
-    min_cents = int(settings.wallet_minimum_topup_usd) * 100
+    if currency == "USD":
+        min_cents = int(settings.wallet_minimum_topup_usd) * 100
+        min_label = f"${settings.wallet_minimum_topup_usd} USD"
+    else:
+        min_cents = int(getattr(settings, "wallet_minimum_topup_ngn", 2000)) * 100
+        min_label = f"NGN {getattr(settings, 'wallet_minimum_topup_ngn', 2000)}"
     if amount_cents < min_cents:
-        raise errors.validation_error(
-            f"Minimum top-up is ${settings.wallet_minimum_topup_usd} USD."
-        )
+        raise errors.validation_error(f"Minimum top-up is {min_label}.")
     if amount_cents > 50000:  # $500 safety cap
         raise errors.validation_error("Top-up amount is too large. Please contact support.")
 

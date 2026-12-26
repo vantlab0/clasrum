@@ -293,6 +293,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
       builder: (ctx) => _TopupSheet(
         billingService: _billingService,
         onOpenCheckout: _launchCheckout,
+        currency: _billing?.currency ?? 'USD',
       ),
     );
     if (result == true && mounted) {
@@ -838,10 +839,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
 }
 
 class _TopupSheet extends StatefulWidget {
-  const _TopupSheet({required this.billingService, required this.onOpenCheckout});
+  const _TopupSheet({required this.billingService, required this.onOpenCheckout, this.currency = 'USD'});
 
   final SubscriptionService billingService;
   final Future<bool> Function(Uri uri) onOpenCheckout;
+  final String currency;
 
   @override
   State<_TopupSheet> createState() => _TopupSheetState();
@@ -849,9 +851,14 @@ class _TopupSheet extends StatefulWidget {
 
 class _TopupSheetState extends State<_TopupSheet> {
   static const Color _accent = Color(0xFFFF2D2D);
-  static const List<int> _quickAmounts = <int>[13, 26, 39, 65, 100];
 
-  final TextEditingController _amountController = TextEditingController(text: '13');
+  late final bool _isNgn = widget.currency.toUpperCase() == 'NGN';
+  late final List<int> _quickAmounts = _isNgn ? <int>[2000, 5000, 10000, 20000, 50000] : <int>[13, 26, 39, 65, 100];
+  late final int _minAmount = _isNgn ? 2000 : 13;
+  late final String _symbol = _isNgn ? '₦' : r'$';
+  late final String _currencyLabel = _isNgn ? 'NGN' : 'USD';
+
+  late final TextEditingController _amountController = TextEditingController(text: _minAmount.toString());
   bool _busy = false;
   String? _error;
 
@@ -880,12 +887,13 @@ class _TopupSheetState extends State<_TopupSheet> {
       setState(() => _error = 'Enter a valid amount.');
       return;
     }
-    if (amount < 13) {
-      setState(() => _error = 'Minimum top-up is \$13 USD.');
+    if (amount < _minAmount) {
+      setState(() => _error = 'Minimum top-up is $_symbol$_minAmount $_currencyLabel.');
       return;
     }
-    if (amount > 500) {
-      setState(() => _error = 'For amounts over \$500, please contact support.');
+    final max = _isNgn ? 500000 : 500;
+    if (amount > max) {
+      setState(() => _error = 'For amounts over $_symbol$max, please contact support.');
       return;
     }
     // Validate at most 2 decimal places.
@@ -900,7 +908,7 @@ class _TopupSheetState extends State<_TopupSheet> {
       _error = null;
     });
     try {
-      final intent = await widget.billingService.createWalletTopup(cents / 100.0, currency: 'USD');
+      final intent = await widget.billingService.createWalletTopup(cents / 100.0, currency: _currencyLabel);
       final url = intent.checkoutUrl;
       if (url == null || url.isEmpty) {
         throw const SubscriptionServiceException('Payment page was not available. Please try again.');
@@ -973,11 +981,11 @@ class _TopupSheetState extends State<_TopupSheet> {
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
                     child: Row(
                       children: <Widget>[
-                        const Text('USD', style: TextStyle(color: Color(0xFF111111), fontSize: 14, fontWeight: FontWeight.w700)),
+                        Text(_currencyLabel, style: const TextStyle(color: Color(0xFF111111), fontSize: 14, fontWeight: FontWeight.w700)),
                         const SizedBox(width: 10),
                         Container(width: 1, height: 24, color: Colors.black.withValues(alpha: 0.08)),
                         const SizedBox(width: 10),
-                        const Text('\$', style: TextStyle(color: Color(0xFF636366), fontSize: 18, fontWeight: FontWeight.w600)),
+                        Text(_symbol, style: const TextStyle(color: Color(0xFF636366), fontSize: 18, fontWeight: FontWeight.w600)),
                         const SizedBox(width: 6),
                         Expanded(
                           child: TextField(
@@ -1013,7 +1021,7 @@ class _TopupSheetState extends State<_TopupSheet> {
                             border: Border.all(color: isSelected ? _accent : Colors.black.withValues(alpha: 0.10), width: isSelected ? 1.5 : 1),
                           ),
                           child: Text(
-                            '\$$amount',
+                            '$_symbol$amount',
                             style: TextStyle(
                               color: isSelected ? _accent : const Color(0xFF111111),
                               fontSize: 13,
@@ -1032,9 +1040,11 @@ class _TopupSheetState extends State<_TopupSheet> {
                       color: const Color(0xFFF7F7F8),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Text(
-                      '\$13 gives you approximately one hour of live tutoring.',
-                      style: TextStyle(color: Color(0xFF636366), fontSize: 12.5, height: 1.4),
+                    child: Text(
+                      _isNgn
+                          ? 'NGN $_minAmount gives you approximately one hour of live tutoring.'
+                          : '\$13 gives you approximately one hour of live tutoring.',
+                      style: const TextStyle(color: Color(0xFF636366), fontSize: 12.5, height: 1.4),
                     ),
                   ),
                   if (_error != null) ...[
