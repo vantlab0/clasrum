@@ -15,9 +15,10 @@ from sqlalchemy import select
 from app.benchmark.pricing import Pricing
 from app.benchmark.service import GrokBenchmarkRunner, BenchmarkLimits
 from app.config import get_settings
-from app.core.deps import AdminUser
+from app.core.deps import AdminUser, DbSession, resolve_student, require_admin
 from app.db.benchmark_models import BenchmarkSession, BenchmarkTurn
 from app.db.session import session_scope
+from fastapi import Request
 
 router = APIRouter(prefix="/benchmark/grok", tags=["benchmark"])
 
@@ -183,9 +184,19 @@ async def export_csv(session_id: str, admin: AdminUser) -> StreamingResponse:
     return StreamingResponse(iter([output.getvalue()]), media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=benchmark_{session_id}.csv"})
 
 
+async def _admin_from_request(request: Request, db: DbSession, token: str | None = Query(default=None)) -> Any:
+    # Accept Authorization bearer or ?token= for dashboard navigation.
+    auth = request.headers.get("authorization") or ""
+    raw = token
+    if not raw and auth.lower().startswith("bearer "):
+        raw = auth.split(" ", 1)[1].strip()
+    student = await resolve_student(db, raw)
+    return await require_admin(student)
+
+
 @router.get("/dashboard", response_class=HTMLResponse)
-async def dashboard() -> str:
-    # UI only; data endpoints require admin auth.
+async def dashboard(admin: Any = Depends(_admin_from_request)) -> str:
+    # Admin-only UI.
     return DASHBOARD_HTML
 
 
@@ -215,7 +226,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#faf7f7;padding:10px;b
   <div class="card"><h2>Auth / Controls</h2>
     <div class="row">
       <div><label>Admin Bearer Token</label><input id="token" type="password" placeholder="Paste admin JWT"/></div>
-      <div><label>Scenario</label><select id="scenario"><option value="scripted_1min">1-min scripted</option><option value="scripted_10min">10-min context accumulation</option><option value="scripted_long">Long scripted</option></select></div>
+      <div><label>Scenario</label><select id="scenario"><option value="scripted_1min">1-min scripted (text input)</option><option value="scripted_10min">10-min context accumulation (text input)</option><option value="scripted_long">Long scripted (text input)</option><option value="audio_synthetic_1min">1-min synthetic audio input (PCM16, not real student)</option></select></div>
       <div><label>Max duration (s)</label><input id="maxDur" type="number" value="90"/></div>
       <div><label>Max turns</label><input id="maxTurns" type="number" value="30"/></div>
       <div><label>Max est. cost USD</label><input id="maxCost" type="number" step="0.01" value="1.00"/></div>
@@ -248,9 +259,10 @@ pre{white-space:pre-wrap;word-break:break-word;background:#faf7f7;padding:10px;b
 </div>
 <script>
 let currentId = null, poll=null;
-const token=()=>document.getElementById('token').value.trim() || sessionStorage.getItem('bm_token') || '';
+const urlToken=new URLSearchParams(location.search).get('token')||'';
+const token=()=>document.getElementById('token').value.trim() || sessionStorage.getItem('bm_token') || urlToken || '';
 function saveToken(){ sessionStorage.setItem('bm_token', document.getElementById('token').value.trim()); }
-document.getElementById('token').value = sessionStorage.getItem('bm_token') || '';
+document.getElementById('token').value = sessionStorage.getItem('bm_token') || urlToken || '';
 async function api(path, opts={}){
   saveToken();
   const r = await fetch(path,{...opts,headers:{'Content-Type':'application/json','Authorization':'Bearer '+token(),...(opts.headers||{})}});

@@ -249,10 +249,12 @@ class GrokBenchmarkRunner:
                             "conversation_turn": idx + 1,
                         })
                     if send_audio:
-                        # send a short silent PCM16 chunk as audio input to exercise audio path
-                        pcm = b"\x00\x00" * 1600  # 0.1s at 16kHz mono
-                        for _ in range(10):  # 1s total
-                            await grok.append_audio(pcm)
+                        # Real audio-input path: deterministic synthetic PCM16 (not a real student recording).
+                        pcm = _synthetic_pcm16(seconds=float(turn.get("audio_seconds") or 2.0), sample_rate=self.settings.grok_live_input_sample_rate)
+                        # stream in chunks
+                        chunk = 3200  # 0.1s at 16kHz 16-bit mono
+                        for i in range(0, len(pcm), chunk):
+                            await grok.append_audio(pcm[i:i+chunk])
                         await grok.commit_audio()
                     else:
                         await grok.send_text(user_text)
@@ -287,9 +289,12 @@ class GrokBenchmarkRunner:
                     "totals": dict(self._totals),
                     "pricing": self.pricing.as_dict(),
                     "limits": limits.__dict__,
+                    "scenario_mode": ("synthetic_audio_input" if "audio_synthetic" in scenario else "text_input"),
                     "notes": [
                         "Usage values are provider-reported when present in response.done/usage events.",
-                        "Component-level breakdown (history/instructions/tools) is estimated only when provider exposes details; otherwise unavailable.",
+                        "Component-level breakdown (history/instructions/tools) is NOT independently reported by Grok; only total input/output (and modality details when present) are provider-reported.",
+                        "Text-input scenarios send user turns as text conversation items. Audio-input scenario sends deterministic synthetic PCM16 audio (not a real student recording) through input_audio_buffer.append/commit.",
+                        "Output is Grok voice audio output in this realtime session; output token modality breakdown is shown only when provider reports it.",
                         "No student wallet/credits were charged. No normal lesson history was modified.",
                     ],
                 }
@@ -376,7 +381,40 @@ class GrokBenchmarkRunner:
                                 args = {"_raw": raw_args}
                             pending_tool_calls.append({"call_id": call_id, "name": str(item.get("name") or ""), "args": args})
 
-                # execute tool calls
+                # Record usage for THIS response first (even if it contains tool calls).
+                response_status = str(response.get("status") or "")
+                usage_present = isinstance(usage_raw, Mapping)
+                self._ai_responses += 1
+                context = {
+                    "turn_index": turn_index,
+                    "label": label,
+                    "response_id": response_id,
+                    "response_status": response_status,
+                    "tool_call_count_in_response": len(pending_tool_calls),
+                    "board_items_after_turn": len(self.board.items),
+                    "instructions_chars": len(grok.config.instructions),
+                    "tool_schema_count": len(grok.config.tools),
+                    "usage_present": usage_present,
+                    "conversation_history_note": "Provider-reported input_tokens include conversation history/context; per-component split only when provider returns details.",
+                }
+                async with session_scope() as db:
+                    await self._record_turn(db, kind="response", label=label, response_id=response_id, usage_raw=usage_raw, context=context)
+                    row = await db.get(BenchmarkSession, self.session_id)
+                    if row:
+                        row.student_inputs = self._student_inputs
+                        row.ai_responses = self._ai_responses
+                        row.tool_calls = self._tool_calls
+                        row.total_input_tokens = int(self._totals["input_tokens"])
+                        row.total_output_tokens = int(self._totals["output_tokens"])
+                        row.total_tokens = int(self._totals["total_tokens"])
+                        row.audio_input_tokens = int(self._totals["audio_input_tokens"])
+                        row.audio_output_tokens = int(self._totals["audio_output_tokens"])
+                        row.text_input_tokens = int(self._totals["text_input_tokens"])
+                        row.text_output_tokens = int(self._totals["text_output_tokens"])
+                        row.cached_input_tokens = int(self._totals["cached_input_tokens"])
+                        row.estimated_cost_usd = float(self._totals["estimated_cost_usd"])
+
+                # Execute tool calls (if any), then wait for continuation response.
                 tool_results = []
                 for call in pending_tool_calls:
                     self._tool_calls += 1
@@ -392,42 +430,31 @@ class GrokBenchmarkRunner:
                     pending_tool_calls = []
                     saw_done = False  # wait for continuation response
                     continue
-
-                self._ai_responses += 1
-                context = {
-                    "turn_index": turn_index,
-                    "label": label,
-                    "response_id": response_id,
-                    "tool_call_count_in_response": len(tool_results),
-                    "board_items_after_turn": len(self.board.items),
-                    "instructions_chars": len(grok.config.instructions),
-                    "tool_schema_count": len(grok.config.tools),
-                    "conversation_history_note": "Provider-reported input_tokens include conversation history/context; per-component split only when provider returns details.",
-                }
-                async with session_scope() as db:
-                    saved = await self._record_turn(db, kind="response", label=label, response_id=response_id, usage_raw=usage_raw, context=context)
-                    # update session totals live
-                    row = await db.get(BenchmarkSession, self.session_id)
-                    if row:
-                        row.student_inputs = self._student_inputs
-                        row.ai_responses = self._ai_responses
-                        row.tool_calls = self._tool_calls
-                        row.total_input_tokens = int(self._totals["input_tokens"])
-                        row.total_output_tokens = int(self._totals["output_tokens"])
-                        row.total_tokens = int(self._totals["total_tokens"])
-                        row.audio_input_tokens = int(self._totals["audio_input_tokens"])
-                        row.audio_output_tokens = int(self._totals["audio_output_tokens"])
-                        row.text_input_tokens = int(self._totals["text_input_tokens"])
-                        row.text_output_tokens = int(self._totals["text_output_tokens"])
-                        row.cached_input_tokens = int(self._totals["cached_input_tokens"])
-                        row.estimated_cost_usd = float(self._totals["estimated_cost_usd"])
                 if not tool_results:
                     break
+            elif etype == "response.cancelled":
+                async with session_scope() as db:
+                    await self._record_turn(db, kind="note", label=f"{label}:cancelled", context={"event": _jsonable(evt)})
+                break
             elif etype == "error":
                 async with session_scope() as db:
                     await self._record_turn(db, kind="note", label=f"{label}:error", context={"error": _jsonable(evt)})
                 # keep going; some errors are non-fatal
             # ignore audio deltas/transcripts for storage (too large)
+
+
+def _synthetic_pcm16(seconds: float = 2.0, sample_rate: int = 16000) -> bytes:
+    """Deterministic synthetic PCM16 voice-like audio (sine+harmonics), not a real student recording."""
+    import math
+    n = int(seconds * sample_rate)
+    out = bytearray()
+    for i in range(n):
+        t = i / sample_rate
+        v = 0.45 * math.sin(2 * math.pi * 220 * t) + 0.20 * math.sin(2 * math.pi * 440 * t) + 0.10 * math.sin(2 * math.pi * 880 * t)
+        v *= 0.5 * (1 + 0.2 * math.sin(2 * math.pi * 3 * t))
+        s = int(max(-1.0, min(1.0, v)) * 12000)
+        out += int(s).to_bytes(2, "little", signed=True)
+    return bytes(out)
 
 
 def _scenario_turns(scenario: str) -> list[dict[str, Any]]:
@@ -443,16 +470,18 @@ def _scenario_turns(scenario: str) -> list[dict[str, Any]]:
         {"label": "check_understanding", "text": "Can you quiz me with one quick question?", "pause_s": 1.0},
     ]
     if scenario == "scripted_1min":
-        return base[:5]
+        return [{**t, "mode": "text"} for t in base[:5]]
     if scenario == "scripted_10min":
-        # repeat with growing context
         out = list(base)
         for i in range(12):
             out.append({"label": f"accum_{i+1}", "text": f"Follow-up {i+1}: explain another example of fractions and add it to the board. Keep it short.", "pause_s": 1.0})
-        return out
+        return [{**t, "mode": "text"} for t in out]
     if scenario == "scripted_long":
         out = []
         for i in range(30):
             out.append({"label": f"long_{i+1}", "text": f"Turn {i+1}: give one short fraction example and board note.", "pause_s": 0.8})
-        return out
-    return base
+        return [{**t, "mode": "text"} for t in out]
+    if scenario == "audio_synthetic_1min":
+        # Real audio-input benchmark: deterministic synthetic PCM16 audio (not a real student recording).
+        return [{**t, "audio": True, "audio_seconds": 2.0, "mode": "synthetic_audio_input"} for t in base[:5]]
+    return [{**t, "mode": "text"} for t in base]

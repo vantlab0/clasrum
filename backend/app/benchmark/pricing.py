@@ -16,7 +16,7 @@ from typing import Any, Mapping
 # Operators can override through benchmark request or env-backed settings.
 DEFAULT_PRICING = {
     "source_url": "https://x.ai/api#pricing",
-    "source_note": "Verify against official xAI pricing for the configured Grok voice model before business decisions.",
+    "source_note": "Verify against official xAI pricing for the configured Grok voice model before business decisions. Defaults are 0 (unconfigured) to avoid fabricating costs.",
     "model": "grok-voice-latest",
     "input_text_usd_per_million": 0.0,
     "input_audio_usd_per_million": 0.0,
