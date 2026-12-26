@@ -17,6 +17,14 @@ def _settings(**overrides) -> Settings:
         billing_min_start_seconds=30,
         billing_zero_balance_grace_seconds=10,
         billing_orphan_timeout_seconds=120,
+        paystack_secret_key="",
+        paddle_api_key="",
+        paddle_webhook_secret="",
+        google_play_package_name="",
+        google_play_service_account_json="",
+        subscriptions_enabled=False,
+        bachs_api_key="",
+        bachs_webhook_secret="",
     )
     values.update(overrides)
     return Settings(**values)

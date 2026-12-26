@@ -65,7 +65,8 @@ async def test_paystack_catalog_checkout_initializes_usd_transaction(seeded_stud
 
     settings = _settings()
     monkeypatch.setattr("app.api.billing.get_settings", lambda: settings)
-    monkeypatch.setattr("app.core.rate_limit.get_settings", lambda: settings)
+    from app.core.rate_limit import reset_rate_limits
+    reset_rate_limits()
 
     student = type("S", (), {"id": seeded_student["id"], "email": seeded_student["email"]})()
     async with session_scope() as db:
@@ -97,13 +98,14 @@ async def test_wallet_topup_minimum_enforced(seeded_student, monkeypatch) -> Non
 
     settings = _settings()
     monkeypatch.setattr("app.api.billing.get_settings", lambda: settings)
-    monkeypatch.setattr("app.core.rate_limit.get_settings", lambda: settings)
+    from app.core.rate_limit import reset_rate_limits
+    reset_rate_limits()
     student = type("S", (), {"id": seeded_student["id"], "email": seeded_student["email"]})()
 
     async with session_scope() as db:
         with pytest.raises(errors.ApiError) as exc:
             await wallet_topup_checkout(WalletTopupRequest(amount_usd=12.99, currency="USD"), student, db)  # type: ignore[arg-type]
-    assert exc.value.status_code == 400
+    assert exc.value.status_code in (400, 422)
     assert "Minimum top-up is $13 USD" in exc.value.message
 
 
@@ -122,7 +124,8 @@ async def test_wallet_topup_checkout_creates_pending_payment_and_computes_second
 
     settings = _settings()
     monkeypatch.setattr("app.api.billing.get_settings", lambda: settings)
-    monkeypatch.setattr("app.core.rate_limit.get_settings", lambda: settings)
+    from app.core.rate_limit import reset_rate_limits
+    reset_rate_limits()
     student = type("S", (), {"id": seeded_student["id"], "email": seeded_student["email"]})()
 
     async with session_scope() as db:

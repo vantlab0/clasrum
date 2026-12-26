@@ -69,6 +69,7 @@ void main() {
     required String name,
     required int minutes,
     required int price,
+    String? interval,
   }) =>
       <String, dynamic>{
         'code': code,
@@ -80,6 +81,7 @@ void main() {
         'price_minor': price,
         'currency': 'USD',
         'provider': 'default',
+        'billing_interval': interval,
         'active': true,
         'detail': <String, dynamic>{},
       };
@@ -129,6 +131,7 @@ void main() {
               name: 'Student',
               minutes: 120,
               price: 1999,
+              interval: 'month',
             ),
             product(
               code: 'pro',
@@ -136,6 +139,7 @@ void main() {
               name: 'Pro',
               minutes: 240,
               price: 3999,
+              interval: 'month',
             ),
             product(
               code: 'premium',
@@ -143,6 +147,31 @@ void main() {
               name: 'Premium',
               minutes: 540,
               price: 7999,
+              interval: 'month',
+            ),
+            product(
+              code: 'student_yearly',
+              kind: 'subscription',
+              name: 'Student',
+              minutes: 1440,
+              price: 19990,
+              interval: 'year',
+            ),
+            product(
+              code: 'pro_yearly',
+              kind: 'subscription',
+              name: 'Pro',
+              minutes: 2880,
+              price: 39990,
+              interval: 'year',
+            ),
+            product(
+              code: 'premium_yearly',
+              kind: 'subscription',
+              name: 'Premium',
+              minutes: 6480,
+              price: 79990,
+              interval: 'year',
             ),
           ],
           'topups': <Map<String, dynamic>>[
@@ -258,9 +287,9 @@ void main() {
     expect(find.text('Grok Live Voice tutor'), findsOneWidget);
     expect(find.text('Infinite native blackboard'), findsOneWidget);
     expect(find.text(r'$39.99'), findsOneWidget);
-    expect(find.text(r'$12.99'), findsOneWidget);
+    expect(find.text(r'$399.90'), findsOneWidget);
     expect(find.text(r'Renews at $39.99 a month, cancel anytime'), findsOneWidget);
-    expect(find.text('Start Pro membership'), findsOneWidget);
+    expect(find.text('Start Pro monthly'), findsOneWidget);
     expect(find.textContaining('Pro membership · active'), findsOneWidget);
     expect(find.text('Subscription Terms'), findsOneWidget);
     expect(find.text('Privacy Policy'), findsOneWidget);
@@ -277,7 +306,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('4.5x'), findsOneWidget);
     expect(find.text('Everything in Pro, and:'), findsOneWidget);
-    expect(find.text('Start Premium membership'), findsOneWidget);
+    expect(find.text('Start Premium monthly'), findsOneWidget);
     expect(find.text(r'Renews at $79.99 a month, cancel anytime'), findsOneWidget);
 
     await tester.tap(find.text('Single hour').first);
@@ -293,11 +322,11 @@ void main() {
     phone(tester);
     await tester.pumpWidget(harness(fakeClient()));
     await tester.pumpAndSettle();
-    expect(find.text('Start Pro membership'), findsOneWidget);
-    await tester.tap(find.text('one-time'));
+    expect(find.text('Start Pro monthly'), findsOneWidget);
+    await tester.tap(find.text('yearly'));
     await tester.pumpAndSettle();
-    expect(find.text('Get 60 tutoring minutes'), findsOneWidget);
-    expect(find.textContaining('One-time purchase'), findsOneWidget);
+    expect(find.text('Start Pro yearly'), findsOneWidget);
+    expect(find.textContaining('Renews at \$399.90 a year'), findsOneWidget);
   });
 
   testWidgets('low time shows an explicit warning', (tester) async {
@@ -351,7 +380,7 @@ void main() {
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await tester.pumpWidget(harness(fakeClient()));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Start Pro membership'));
+    await tester.tap(find.text('Start Pro monthly'));
     await tester.pumpAndSettle();
     expect(find.textContaining('Android app'), findsOneWidget);
   });

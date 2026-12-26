@@ -27,7 +27,7 @@ async def test_overview_starts_empty_with_catalog(
     assert body["wallet"]["total_seconds"] == 0
     assert body["products"]["credit_packs"]
     assert [p["code"] for p in body["products"]["subscriptions"]] == [
-        "student", "pro", "premium"
+        "student", "student_yearly", "pro", "pro_yearly", "premium", "premium_yearly"
     ]
     assert body["history"] == []
     assert body["subscription"] is None
