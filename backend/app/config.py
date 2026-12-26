@@ -192,6 +192,23 @@ class Settings(BaseSettings):
     #: Emails allowed to read/write the admin billing surface.
     admin_emails: list[str] = []
 
+    # --- Paystack (hosted checkout, USD international cards) --------------
+    # Secret key is server-side only. The public key is only needed by client
+    # inline integrations (not used here; hosted checkout only).
+    paystack_secret_key: str = ""
+    paystack_public_key: str = ""
+    #: Optional separate webhook secret; Paystack signs webhooks with the
+    #: secret key, so this falls back to paystack_secret_key when empty.
+    paystack_webhook_secret: str = ""
+    #: Optional callback URL appended to transaction initialization.
+    paystack_callback_url: str = ""
+    #: Default/expected currency for Paystack checkouts.
+    paystack_currency_default: str = "USD"
+    #: Minimum wallet top-up amount in whole USD.
+    wallet_minimum_topup_usd: int = 13
+    #: Trusted server-side top-up pricing (USD cents per hour of tutoring).
+    wallet_topup_usd_cents_per_hour: int = 1300
+
     # --- Paddle (website checkout + recurring billing) --------------------
     paddle_api_key: str = ""
     paddle_webhook_secret: str = ""
@@ -237,6 +254,15 @@ class Settings(BaseSettings):
         )
 
     @property
+    def paystack_configured(self) -> bool:
+        return bool(self.paystack_secret_key.strip())
+
+    @property
+    def effective_paystack_webhook_secret(self) -> str:
+        secret = (self.paystack_webhook_secret or "").strip()
+        return secret or (self.paystack_secret_key or "").strip()
+
+    @property
     def billing_enforced(self) -> bool:
         """Whether live tutoring consumes paid time.
 
@@ -247,6 +273,7 @@ class Settings(BaseSettings):
             self.billing_enforcement_enabled
             or self.paddle_configured
             or self.google_play_configured
+            or self.paystack_configured
             or self.payments_ready
         )
 

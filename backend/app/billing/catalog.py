@@ -102,6 +102,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "name": "Student",
         "description": "120 tutoring minutes every month.",
         "seconds": 120 * MINUTE,
+        "interval": "month",
         "sort_order": 110,
         "prices": (("USD", REGION_US, 1999), ("GBP", REGION_GB, 1599), ("EUR", REGION_EU, 1899)),
     },
@@ -111,6 +112,7 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "name": "Pro",
         "description": "240 tutoring minutes every month.",
         "seconds": 240 * MINUTE,
+        "interval": "month",
         "sort_order": 120,
         "prices": (("USD", REGION_US, 3999), ("GBP", REGION_GB, 2999), ("EUR", REGION_EU, 3499)),
     },
@@ -120,8 +122,40 @@ DEFAULT_CATALOG: tuple[dict[str, Any], ...] = (
         "name": "Premium",
         "description": "540 tutoring minutes every month.",
         "seconds": 540 * MINUTE,
+        "interval": "month",
         "sort_order": 130,
         "prices": (("USD", REGION_US, 7999), ("GBP", REGION_GB, 5999), ("EUR", REGION_EU, 6999)),
+    },
+    # --- yearly memberships (2 months free, billed annually) ------------
+    {
+        "code": "student_yearly",
+        "kind": "subscription",
+        "name": "Student",
+        "description": "120 tutoring minutes every month, billed yearly.",
+        "seconds": 120 * MINUTE * 12,
+        "interval": "year",
+        "sort_order": 115,
+        "prices": (("USD", REGION_US, 19990), ("GBP", REGION_GB, 15990), ("EUR", REGION_EU, 18990)),
+    },
+    {
+        "code": "pro_yearly",
+        "kind": "subscription",
+        "name": "Pro",
+        "description": "240 tutoring minutes every month, billed yearly.",
+        "seconds": 240 * MINUTE * 12,
+        "interval": "year",
+        "sort_order": 125,
+        "prices": (("USD", REGION_US, 39990), ("GBP", REGION_GB, 29990), ("EUR", REGION_EU, 34990)),
+    },
+    {
+        "code": "premium_yearly",
+        "kind": "subscription",
+        "name": "Premium",
+        "description": "540 tutoring minutes every month, billed yearly.",
+        "seconds": 540 * MINUTE * 12,
+        "interval": "year",
+        "sort_order": 135,
+        "prices": (("USD", REGION_US, 79990), ("GBP", REGION_GB, 59990), ("EUR", REGION_EU, 69990)),
     },
     # --- top-ups (90-day expiry) ---------------------------------------
     {
@@ -176,6 +210,7 @@ async def ensure_catalog(db: AsyncSession, settings: Settings | None = None) -> 
                 description=entry.get("description", ""),
                 allowance_seconds=int(entry["seconds"]),
                 validity_days=entry.get("validity_days"),
+                billing_interval=entry.get("interval"),
                 active=True,
                 sort_order=int(entry.get("sort_order", 0)),
                 detail={"seeded": utcnow().isoformat()},
@@ -183,6 +218,12 @@ async def ensure_catalog(db: AsyncSession, settings: Settings | None = None) -> 
             db.add(product)
             await db.flush()
             created += 1
+        else:
+            # Backfill interval for existing subscription products only when
+            # missing; never overwrite admin-edited catalog fields.
+            desired_interval = entry.get("interval")
+            if desired_interval and not getattr(product, "billing_interval", None) and product.kind == "subscription":
+                product.billing_interval = desired_interval
         for currency, region, amount in entry.get("prices", ()):  # type: ignore[union-attr]
             exists = (
                 await db.execute(
@@ -238,6 +279,7 @@ class CatalogItem:
     provider: str
     provider_price_id: str | None
     tax_inclusive: bool
+    billing_interval: str | None
     detail: dict[str, Any]
 
     @property
@@ -322,6 +364,7 @@ async def list_catalog(
                 provider=price.provider,
                 provider_price_id=price.provider_price_id,
                 tax_inclusive=bool(price.tax_inclusive),
+                billing_interval=getattr(product, "billing_interval", None),
                 detail=dict(product.detail or {}),
             )
         )

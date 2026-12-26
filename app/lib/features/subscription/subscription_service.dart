@@ -102,6 +102,7 @@ class TutoringProduct {
     this.validityDays,
     this.providerPriceId,
     this.provider = 'default',
+    this.billingInterval,
   });
 
   final String code;
@@ -114,6 +115,10 @@ class TutoringProduct {
   final int? validityDays;
   final String? providerPriceId;
   final String provider;
+  final String? billingInterval; // month | year | null
+
+  bool get isYearly => billingInterval == 'year';
+  bool get isMonthly => billingInterval == 'month';
 
   factory TutoringProduct.fromJson(Map<String, dynamic> json) =>
       TutoringProduct(
@@ -127,6 +132,7 @@ class TutoringProduct {
         validityDays: (json['validity_days'] as num?)?.toInt(),
         providerPriceId: json['provider_price_id'] as String?,
         provider: json['provider'] as String? ?? 'default',
+        billingInterval: json['billing_interval'] as String?,
       );
 }
 
@@ -347,6 +353,23 @@ class SubscriptionService {
     final body = _decodeObject(response);
     if (response.statusCode != 200) throw _errorFor(response, body);
     return BillingOverview.fromJson(body);
+  }
+
+  Future<CheckoutIntent> createWalletTopup(
+    double amountUsd, {
+    String currency = 'USD',
+  }) async {
+    final response = await _http.post(
+      config.apiUri('/billing/wallet/topup'),
+      headers: _headers,
+      body: jsonEncode(<String, dynamic>{
+        'amount_usd': amountUsd,
+        'currency': currency,
+      }),
+    );
+    final body = _decodeObject(response);
+    if (response.statusCode != 200) throw _errorFor(response, body);
+    return CheckoutIntent.fromJson(body);
   }
 
   Future<CheckoutIntent> createCheckout(

@@ -14,6 +14,8 @@ import '../../core/widgets/pwony_icons.dart';
 import 'store_billing.dart';
 import 'subscription_service.dart';
 
+const Color _kPricingAccent = Color(0xFFFF2D2D);
+
 /// Frosted-glass tutoring billing drawer.
 ///
 /// Layout follows the reference paywall: centered title, one frosted plan card
@@ -204,7 +206,25 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
   }
 
   List<TutoringProduct> _tabs(BillingOverview overview) {
-    final tabs = <TutoringProduct>[...overview.memberships];
+    // One tab per subscription tier (prefer monthly), then single-hour pack.
+    final byTier = <String, TutoringProduct>{};
+    for (final p in overview.memberships) {
+      final tier = _subscriptionTier(p.code);
+      final existing = byTier[tier];
+      if (existing == null || (p.isMonthly && !existing.isMonthly)) {
+        byTier[tier] = p;
+      }
+    }
+    // Preserve backend sort order by first appearance.
+    final seen = <String>{};
+    final tabs = <TutoringProduct>[];
+    for (final p in overview.memberships) {
+      final tier = _subscriptionTier(p.code);
+      if (seen.add(tier)) {
+        final chosen = byTier[tier];
+        if (chosen != null) tabs.add(chosen);
+      }
+    }
     final hourly = overview.creditPacks
         .where((product) => product.code == 'hour_single')
         .toList(growable: false);
@@ -221,23 +241,39 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     return tabs[_tab.clamp(0, tabs.length - 1)];
   }
 
-  /// The two footer choices: the selected product plus its best alternative.
+  String _subscriptionTier(String code) {
+    if (code.endsWith('_yearly')) return code.substring(0, code.length - 7);
+    if (code.endsWith('_monthly')) return code.substring(0, code.length - 8);
+    return code;
+  }
+
+  /// The two footer choices.
+  ///
+  /// For subscriptions: monthly and yearly options for the same tier (from
+  /// backend catalog). For credit packs: selected pack + best alternative.
   (TutoringProduct?, TutoringProduct?) get _cycleOptions {
     final overview = _overview;
     final selected = _selectedTab;
     if (overview == null || selected == null) return (null, null);
     if (selected.kind == 'subscription') {
-      final packs = overview.creditPacks;
-      TutoringProduct? alternative;
-      for (final code in <String>['hours_10', 'hours_5', 'hours_3', 'hour_single']) {
-        final match = packs.where((product) => product.code == code);
-        if (match.isNotEmpty) {
-          alternative = match.first;
-          break;
+      final tier = _subscriptionTier(selected.code);
+      final sameTier = overview.memberships
+          .where((p) => _subscriptionTier(p.code) == tier)
+          .toList(growable: false);
+      TutoringProduct? monthly;
+      TutoringProduct? yearly;
+      for (final p in sameTier) {
+        if (p.isYearly) {
+          yearly = p;
+        } else if (p.isMonthly || p.billingInterval == null) {
+          monthly = p;
         }
       }
-      alternative ??= packs.isEmpty ? null : packs.last;
-      return (selected, alternative);
+      // Fallback: if we couldn't classify, keep selected as monthly.
+      monthly ??= selected;
+      if (yearly != null) return (monthly, yearly);
+      // No yearly option from backend: keep a single monthly choice.
+      return (monthly, null);
     }
     final other = overview.creditPacks
         .where((product) => product.code != selected.code)
@@ -247,7 +283,19 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
 
   TutoringProduct? get _ctaProduct {
     final (first, second) = _cycleOptions;
-    return _cycle == 0 ? first : second;
+    return _cycle == 0 ? first : (second ?? first);
+  }
+
+  String? _yearlySavingsLabel(TutoringProduct monthly, TutoringProduct yearly) {
+    // Only show savings when both prices are real backend catalog prices in
+    // the same currency and yearly is cheaper than 12x monthly.
+    if (monthly.currency != yearly.currency) return null;
+    final yearlyTotal = yearly.priceMinor;
+    final monthlyYear = monthly.priceMinor * 12;
+    if (yearlyTotal <= 0 || monthlyYear <= 0 || yearlyTotal >= monthlyYear) return null;
+    final pct = (((monthlyYear - yearlyTotal) * 100) / monthlyYear).round();
+    if (pct <= 0) return null;
+    return 'Save $pct%';
   }
 
   Future<void> _purchase(TutoringProduct product) async {
@@ -825,6 +873,39 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     required TutoringProduct? cta,
   }) {
     final options = <TutoringProduct>[if (first != null) first, if (second != null) second];
+    final isSubscription = cta?.kind == 'subscription';
+    final monthly = (first != null && !first.isYearly) ? first : null;
+    final yearly = (second != null && second.isYearly) ? second : null;
+    final savings = (monthly != null && yearly != null) ? _yearlySavingsLabel(monthly, yearly) : null;
+
+    String subtitleFor(TutoringProduct product) {
+      if (product.kind != 'subscription') return 'one-time';
+      return product.isYearly ? 'yearly' : 'monthly';
+    }
+
+    String secondaryFor(TutoringProduct product) {
+      if (product.kind != 'subscription') {
+        return '${formatMoney(_perHour(product), product.currency)}/hour';
+      }
+      if (product.isYearly) {
+        final perMonth = (product.priceMinor / 12).round();
+        final label = '${formatMoney(perMonth, product.currency)}/month';
+        if (savings != null) return '$label · $savings';
+        return '$label · billed yearly';
+      }
+      return '${product.minutes} min each month';
+    }
+
+    String renewalLine(TutoringProduct product) {
+      if (product.kind != 'subscription') {
+        return 'One-time purchase · ${formatTime(product.minutes * 60)} added to your wallet';
+      }
+      if (product.isYearly) {
+        return 'Renews at ${formatMoney(product.priceMinor, product.currency)} a year, cancel anytime';
+      }
+      return 'Renews at ${formatMoney(product.priceMinor, product.currency)} a month, cancel anytime';
+    }
+
     return ClipRect(
       child: BackdropFilter(
         filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20, tileMode: TileMode.decal),
@@ -839,6 +920,19 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
+              if (isSubscription)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Text(
+                    'Billing cycle',
+                    style: TextStyle(
+                      color: const Color(0xFF111111).withValues(alpha: 0.72),
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.2,
+                    ),
+                  ),
+                ),
               if (options.isNotEmpty)
                 Row(
                   children: <Widget>[
@@ -848,11 +942,9 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                         child: _CycleCard(
                           product: options[index],
                           selected: _cycle == index,
-                          subtitle:
-                              options[index].kind == 'subscription' ? 'monthly' : 'one-time',
-                          secondary: options[index].kind == 'subscription'
-                              ? '${options[index].minutes} min each month'
-                              : '${formatMoney(_perHour(options[index]), options[index].currency)}/hour',
+                          subtitle: subtitleFor(options[index]),
+                          secondary: secondaryFor(options[index]),
+                          badge: (options[index].isYearly && savings != null) ? savings : null,
                           onTap: () => setState(() => _cycle = index),
                         ),
                       ),
@@ -861,11 +953,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 ),
               const SizedBox(height: 10),
               Text(
-                cta == null
-                    ? ''
-                    : cta.kind == 'subscription'
-                        ? 'Renews at ${formatMoney(cta.priceMinor, cta.currency)} a month, cancel anytime'
-                        : 'One-time purchase · ${formatTime(cta.minutes * 60)} added to your wallet',
+                cta == null ? '' : renewalLine(cta),
                 textAlign: TextAlign.center,
                 style: const TextStyle(color: Color(0xFF636366), fontSize: 11),
               ),
@@ -874,7 +962,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 label: cta == null
                     ? 'No package available'
                     : cta.kind == 'subscription'
-                        ? 'Start ${cta.name} membership'
+                        ? 'Start ${cta.name} ${cta.isYearly ? 'yearly' : 'monthly'}'
                         : 'Get ${cta.minutes} tutoring minutes',
                 loading: _busy,
                 onPressed: cta == null || _busy ? null : () => _purchase(cta),
@@ -1047,15 +1135,15 @@ class _Badge extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
       decoration: BoxDecoration(
-        color: AppColors.primary.withValues(alpha: 0.10),
+        color: _kPricingAccent.withValues(alpha: 0.10),
         borderRadius: BorderRadius.circular(999),
       ),
       child: Text(
         label,
         style: const TextStyle(
-          color: AppColors.primary,
+          color: _kPricingAccent,
           fontSize: 10.5,
-          fontWeight: FontWeight.w600,
+          fontWeight: FontWeight.w700,
         ),
       ),
     );
@@ -1143,6 +1231,7 @@ class _CycleCard extends StatelessWidget {
     required this.subtitle,
     required this.secondary,
     required this.onTap,
+    this.badge,
   });
 
   final TutoringProduct product;
@@ -1150,6 +1239,7 @@ class _CycleCard extends StatelessWidget {
   final String subtitle;
   final String secondary;
   final VoidCallback onTap;
+  final String? badge;
 
   @override
   Widget build(BuildContext context) {
@@ -1161,12 +1251,12 @@ class _CycleCard extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
         decoration: BoxDecoration(
           color: selected
-              ? AppColors.primary.withValues(alpha: 0.05)
+              ? _kPricingAccent.withValues(alpha: 0.05)
               : Colors.white.withValues(alpha: 0.6),
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: selected
-                ? AppColors.primary
+                ? _kPricingAccent
                 : Colors.black.withValues(alpha: 0.10),
             width: selected ? 2 : 1,
           ),
@@ -1175,18 +1265,42 @@ class _CycleCard extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
-            FittedBox(
-              fit: BoxFit.scaleDown,
-              alignment: Alignment.centerLeft,
-              child: Text(
-                formatMoney(product.priceMinor, product.currency),
-                style: const TextStyle(
-                  color: Color(0xFF111111),
-                  fontSize: 16,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.3,
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      formatMoney(product.priceMinor, product.currency),
+                      style: const TextStyle(
+                        color: Color(0xFF111111),
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
+                if (badge != null) ...<Widget>[
+                  const SizedBox(width: 6),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: _kPricingAccent.withValues(alpha: 0.10),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      badge!,
+                      style: const TextStyle(
+                        color: _kPricingAccent,
+                        fontSize: 9,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                ],
+              ],
             ),
             const SizedBox(height: 2),
             Text(
@@ -1199,7 +1313,7 @@ class _CycleCard extends StatelessWidget {
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: selected ? AppColors.primary : const Color(0xFF8E8E93),
+                color: selected ? _kPricingAccent : const Color(0xFF8E8E93),
                 fontSize: 10,
                 fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
                 height: 1.25,

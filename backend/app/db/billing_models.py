@@ -49,6 +49,8 @@ class BillingProduct(IdMixin, TimestampMixin, Base):
     allowance_seconds: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     # None = credits never expire; top-ups default to 90 days.
     validity_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # month | year | null (one-off packs/topups)
+    billing_interval: Mapped[str | None] = mapped_column(String(16), nullable=True)
     active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     #: Free-form catalog metadata (plan tier, feature flags, tax category…).

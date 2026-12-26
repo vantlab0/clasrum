@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from calendar import monthrange
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -32,12 +33,29 @@ PAYMENT_CANCELED = "canceled"
 PROVIDER_PADDLE = "paddle"
 PROVIDER_GOOGLE_PLAY = "google_play"
 PROVIDER_BACHS = "bachs"
+PROVIDER_PAYSTACK = "paystack"
 
 
 def _as_aware(value: datetime | None) -> datetime | None:
     if value is None:
         return None
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _add_months(dt: datetime, months: int) -> datetime:
+    month = dt.month - 1 + months
+    year = dt.year + month // 12
+    month = month % 12 + 1
+    day = min(dt.day, monthrange(year, month)[1])
+    return dt.replace(year=year, month=month, day=day)
+
+
+def _add_years(dt: datetime, years: int) -> datetime:
+    try:
+        return dt.replace(year=dt.year + years)
+    except ValueError:
+        # Feb 29 -> Feb 28
+        return dt.replace(month=2, day=28, year=dt.year + years)
 
 
 @dataclass
@@ -164,10 +182,52 @@ async def fulfill_payment(
         return Fulfillment(False, payment.id, payment.kind, reason="not_paid")
     product = await _resolve_product(db, payment)
     if product is None:
+        # Dynamic wallet top-up (no catalog product row): trusted server-side
+        # allowance is stored on the payment record detail at initialization.
+        if payment.kind == "topup" and payment.student_id:
+            seconds = int((payment.detail or {}).get("allowance_seconds") or 0)
+            if seconds <= 0:
+                logger.warning("paid topup without allowance_seconds id=%s", payment.id)
+                return Fulfillment(False, payment.id, payment.kind, reason="unknown_product")
+            expires_at = None
+            validity_days = (payment.detail or {}).get("validity_days")
+            if validity_days is None:
+                validity_days = int(settings.billing_topup_expiry_days)
+            if validity_days is not None and int(validity_days) > 0:
+                expires_at = utcnow() + timedelta(days=int(validity_days))
+            grant = await wallet.grant_seconds(
+                db,
+                payment.student_id,
+                seconds,
+                source=wallet.SOURCE_TOPUP,
+                idempotency_key=f"payment:{payment.id}",
+                expires_at=expires_at,
+                payment_id=payment.id,
+                detail={"provider": payment.provider, "dynamic_topup": True},
+            )
+            payment.detail = {**(payment.detail or {}), "fulfilled_at": utcnow().isoformat()}
+            await db.flush()
+            return Fulfillment(
+                grant.applied,
+                payment.id,
+                payment.kind,
+                seconds=grant.seconds if grant.applied else 0,
+                credit_id=grant.credit_id,
+                reason="ok" if grant.applied else "already_fulfilled",
+            )
         logger.warning("paid payment without a catalog product id=%s", payment.id)
         return Fulfillment(False, payment.id, payment.kind, reason="unknown_product")
 
     if product.kind == "subscription":
+        now = utcnow()
+        p_start = _as_aware(period_start) or now
+        p_end = _as_aware(period_end)
+        if p_end is None:
+            interval = getattr(product, "billing_interval", None) or "month"
+            if interval == "year":
+                p_end = _add_years(p_start, 1)
+            else:
+                p_end = _add_months(p_start, 1)
         sub = await subscriptions.upsert_subscription(
             db,
             provider=payment.provider,
@@ -177,15 +237,15 @@ async def fulfill_payment(
             student_id=payment.student_id or "",
             plan_code=product.code,
             status=subscriptions.STATUS_ACTIVE,
-            current_period_start=period_start,
-            current_period_end=period_end,
+            current_period_start=p_start,
+            current_period_end=p_end,
             price_minor=int(payment.amount_minor),
             currency=payment.currency,
             allowance_seconds=int(product.allowance_seconds),
             detail={"payment_id": payment.id},
         )
         grant = await subscriptions.grant_period_allowance(
-            db, sub, period_start=period_start, period_end=period_end
+            db, sub, period_start=p_start, period_end=p_end
         )
         payment.detail = {**(payment.detail or {}), "fulfilled_at": utcnow().isoformat()}
         await db.flush()

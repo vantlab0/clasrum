@@ -7,6 +7,7 @@ after provider signature/verification checks.
 """
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Literal
@@ -16,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.billing import catalog, engine, payments, subscriptions, usage_report, wallet
-from app.billing.providers import google_play, paddle
+from app.billing.providers import google_play, paddle, paystack
 from app.config import get_settings
 from app.core import errors
 from app.core.deps import AdminUser, CurrentStudent, DbSession
@@ -60,6 +61,7 @@ def _product_payload(item: catalog.CatalogItem) -> dict[str, Any]:
         "minutes": item.minutes,
         "allowance_seconds": item.allowance_seconds,
         "validity_days": item.validity_days,
+        "billing_interval": item.billing_interval,
         "price_minor": item.price_minor,
         "currency": item.currency,
         "region": item.region,
@@ -145,6 +147,7 @@ async def _overview(db, student_id: str, currency: str, region: str) -> dict[str
             "paddle": settings.paddle_configured,
             "google_play": settings.google_play_configured,
             "bachs": settings.bachs_configured,
+            "paystack": settings.paystack_configured,
         },
         "enforced": settings.billing_enforced,
         "currency": currency,
@@ -194,7 +197,7 @@ async def billing_products(
 
 class CheckoutRequest(BaseModel):
     product_code: str = Field(min_length=1, max_length=64)
-    provider: Literal["paddle", "google_play", "bachs"] | None = None
+    provider: Literal["paddle", "google_play", "bachs", "paystack"] | None = None
     currency: str | None = Field(default=None, max_length=3)
     region: str | None = Field(default=None, max_length=8)
     country: str | None = Field(default=None, max_length=2)
@@ -217,7 +220,9 @@ async def billing_checkout(
     currency = _currency_for(region, body.currency)
     provider = body.provider
     if provider is None:
-        if settings.paddle_configured:
+        if settings.paystack_configured:
+            provider = "paystack"
+        elif settings.paddle_configured:
             provider = "paddle"
         elif settings.google_play_configured:
             provider = "google_play"
@@ -260,6 +265,83 @@ async def billing_checkout(
             "allowance_seconds": int(product.allowance_seconds),
             "price_minor": int(price.price_minor),
             "currency": price.currency,
+        }
+
+    if provider == "paystack":
+        if not settings.paystack_configured:
+            raise errors.payments_unavailable("Paystack is not configured.")
+        # Paystack is configured for USD international checkout in this app.
+        ps_currency = (currency or settings.paystack_currency_default or "USD").upper()
+        if ps_currency != "USD":
+            raise errors.validation_error("Paystack checkout is currently supported in USD only.")
+        price = await catalog.effective_price(
+            db, product.id, currency=ps_currency, region=region, provider="paystack"
+        )
+        if price is None:
+            price = await catalog.effective_price(
+                db, product.id, currency=ps_currency, region=region, provider="default"
+            )
+        if price is None:
+            raise errors.payments_unavailable("This package is not available for Paystack checkout.")
+        amount_cents = int(price.price_minor)
+        if amount_cents <= 0:
+            raise errors.validation_error("Invalid package price.")
+        reference = _paystack_reference("pay", student.id)
+        payment = await payments.record_payment(
+            db,
+            provider=payments.PROVIDER_PAYSTACK,
+            provider_payment_id=reference,
+            student_id=student.id,
+            kind=product.kind,
+            amount_minor=amount_cents,
+            currency=ps_currency,
+            status=payments.PAYMENT_PENDING,
+            product_id=product.id,
+            plan_code=product.code,
+            checkout_reference=reference,
+            idempotency_key=f"paystack:init:{reference}",
+            detail={
+                "product_code": product.code,
+                "allowance_seconds": int(product.allowance_seconds),
+                "source": "catalog_checkout",
+            },
+        )
+        plan_code = (price.provider_price_id or "").strip() or None
+        try:
+            init = await paystack.initialize_transaction(
+                settings=settings,
+                email=student.email,
+                amount_minor=amount_cents,
+                currency=ps_currency,
+                reference=reference,
+                plan=plan_code,
+                metadata={
+                    "payment_id": payment.id,
+                    "student_id": student.id,
+                    "kind": product.kind,
+                    "product_id": product.id,
+                    "plan_code": product.code,
+                    "allowance_seconds": int(product.allowance_seconds),
+                    "amount_minor": amount_cents,
+                    "currency": ps_currency,
+                },
+            )
+        except paystack.PaystackError as exc:
+            await payments.apply_payment_status(db, payment, payments.PAYMENT_FAILED, detail={"error": str(exc)})
+            raise errors.payments_unavailable(str(exc)) from exc
+        payment.checkout_reference = reference
+        payment.detail = {**(payment.detail or {}), "paystack_access_code": init.get("access_code")}
+        await db.flush()
+        return {
+            "provider": "paystack",
+            "payment_id": payment.id,
+            "reference": reference,
+            "checkout_url": init["authorization_url"],
+            "amount_minor": amount_cents,
+            "currency": ps_currency,
+            "kind": product.kind,
+            "plan_code": product.code,
+            "allowance_seconds": int(product.allowance_seconds),
         }
 
     # Bachs checkout is USD-card recurring only in this integration.
@@ -349,6 +431,114 @@ async def google_play_verify(
         except google_play.GooglePlayError:
             logger.warning("Google Play acknowledgement failed", exc_info=True)
     return result
+
+
+def _paystack_reference(prefix: str, student_id: str) -> str:
+    import secrets
+    return f"{prefix}_{student_id[:8]}_{secrets.token_hex(10)}"
+
+
+class WalletTopupRequest(BaseModel):
+    amount_usd: float = Field(gt=0)
+    currency: str | None = Field(default="USD", max_length=3)
+
+
+def _normalize_usd_amount_cents(amount_usd: float) -> int:
+    # Accept decimal dollars, round to cents, reject invalid precision.
+    from decimal import Decimal, ROUND_HALF_UP
+    cents = int((Decimal(str(amount_usd)) * Decimal('100')).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+    return cents
+
+
+@router.post("/wallet/topup")
+async def wallet_topup_checkout(
+    body: WalletTopupRequest, student: CurrentStudent, db: DbSession
+) -> dict[str, Any]:
+    """Create a Paystack hosted checkout for a dynamic wallet top-up.
+
+    The backend validates the amount and computes tutoring seconds. The wallet
+    is credited only after verified Paystack confirmation (webhook/verify).
+    """
+    settings = get_settings()
+    if not settings.paystack_configured:
+        raise errors.payments_unavailable("Paystack is not configured.")
+    check_rate_limit("billing.wallet_topup", student.id, max_calls=10)
+
+    currency = (body.currency or settings.paystack_currency_default or "USD").upper()
+    if currency != "USD":
+        raise errors.validation_error("Wallet top-ups are currently supported in USD only.")
+
+    amount_cents = _normalize_usd_amount_cents(body.amount_usd)
+    min_cents = int(settings.wallet_minimum_topup_usd) * 100
+    if amount_cents < min_cents:
+        raise errors.validation_error(
+            f"Minimum top-up is ${settings.wallet_minimum_topup_usd} USD."
+        )
+    if amount_cents > 50000:  # $500 safety cap
+        raise errors.validation_error("Top-up amount is too large. Please contact support.")
+
+    # Trusted server-side pricing: seconds = amount_cents / cents_per_hour * 3600
+    cents_per_hour = max(1, int(settings.wallet_topup_usd_cents_per_hour))
+    allowance_seconds = int((amount_cents * 3600) / cents_per_hour)
+    if allowance_seconds <= 0:
+        raise errors.validation_error("Top-up amount is too small.")
+
+    reference = _paystack_reference("wtopup", student.id)
+    payment = await payments.record_payment(
+        db,
+        provider=payments.PROVIDER_PAYSTACK,
+        provider_payment_id=reference,
+        student_id=student.id,
+        kind="topup",
+        amount_minor=amount_cents,
+        currency=currency,
+        status=payments.PAYMENT_PENDING,
+        plan_code="wallet_topup_custom",
+        checkout_reference=reference,
+        idempotency_key=f"paystack:init:{reference}",
+        detail={
+            "allowance_seconds": allowance_seconds,
+            "amount_usd": amount_cents / 100.0,
+            "pricing_cents_per_hour": cents_per_hour,
+            "source": "wallet_topup",
+        },
+    )
+
+    try:
+        init = await paystack.initialize_transaction(
+            settings=settings,
+            email=student.email,
+            amount_minor=amount_cents,
+            currency=currency,
+            reference=reference,
+            metadata={
+                "payment_id": payment.id,
+                "student_id": student.id,
+                "kind": "topup",
+                "plan_code": "wallet_topup_custom",
+                "allowance_seconds": allowance_seconds,
+                "amount_minor": amount_cents,
+                "currency": currency,
+            },
+        )
+    except paystack.PaystackError as exc:
+        await payments.apply_payment_status(db, payment, payments.PAYMENT_FAILED, detail={"error": str(exc)})
+        raise errors.payments_unavailable(str(exc)) from exc
+
+    payment.checkout_reference = reference
+    payment.detail = {**(payment.detail or {}), "paystack_access_code": init.get("access_code")}
+    await db.flush()
+
+    return {
+        "provider": "paystack",
+        "payment_id": payment.id,
+        "reference": reference,
+        "checkout_url": init["authorization_url"],
+        "amount_minor": amount_cents,
+        "currency": currency,
+        "allowance_seconds": allowance_seconds,
+        "kind": "topup",
+    }
 
 
 @router.get("/history")
@@ -636,6 +826,210 @@ async def google_play_webhook(
     outcome = await google_play.handle_rtdn(db, notification, settings)
     logger.info("Google Play RTDN outcome=%s", outcome)
     return Response(status_code=200, content="ok")
+
+
+async def _paystack_payment_for_reference(db: DbSession, reference: str) -> BillingPayment | None:
+    if not reference:
+        return None
+    row = (
+        await db.execute(
+            select(BillingPayment).where(
+                BillingPayment.provider == payments.PROVIDER_PAYSTACK,
+                BillingPayment.provider_payment_id == reference,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is not None:
+        return row
+    return (
+        await db.execute(
+            select(BillingPayment).where(
+                BillingPayment.provider == payments.PROVIDER_PAYSTACK,
+                BillingPayment.checkout_reference == reference,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+@webhook_router.post("/paystack")
+async def paystack_webhook(request: Request, db: DbSession) -> Response:
+    settings = get_settings()
+    if not settings.paystack_configured:
+        return Response(status_code=503, content="Paystack is not configured")
+    raw = await request.body()
+    signature = request.headers.get("x-paystack-signature")
+    if not paystack.verify_webhook_signature(payload=raw, signature=signature, settings=settings):
+        return Response(status_code=400, content="invalid signature")
+    try:
+        event = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return Response(status_code=400, content="invalid JSON")
+    if not isinstance(event, dict):
+        return Response(status_code=400, content="invalid event")
+
+    event_type = str(event.get("event") or "").strip().lower()
+    event_key = paystack.event_id(event)
+    # Dedupe webhook deliveries.
+    from app.db.billing_models import BillingWebhookEvent
+    existing_event = (
+        await db.execute(
+            select(BillingWebhookEvent).where(
+                BillingWebhookEvent.provider == payments.PROVIDER_PAYSTACK,
+                BillingWebhookEvent.event_id == event_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing_event is not None and existing_event.processed:
+        return Response(status_code=200, content="ok")
+    if existing_event is None:
+        existing_event = BillingWebhookEvent(
+            provider=payments.PROVIDER_PAYSTACK,
+            event_id=event_key,
+            event_type=event_type,
+            processed=False,
+            payload=event if isinstance(event, dict) else {},
+        )
+        db.add(existing_event)
+        try:
+            await db.flush()
+        except Exception:
+            # Concurrent duplicate delivery.
+            await db.rollback()
+            return Response(status_code=200, content="ok")
+
+    outcome = "ignored"
+    try:
+        data = event.get("data") if isinstance(event.get("data"), dict) else {}
+        reference = paystack.extract_reference(event)
+
+        if event_type == "charge.success":
+            if not reference:
+                outcome = "missing_reference"
+            else:
+                payment = await _paystack_payment_for_reference(db, reference)
+                if payment is None:
+                    outcome = "unknown_reference"
+                else:
+                    # Verify with Paystack before granting anything.
+                    verified = await paystack.verify_transaction(settings=settings, reference=reference)
+                    v_status = str(verified.get("status") or "").lower()
+                    v_amount = paystack.amount_minor_from_data(verified)
+                    v_currency = paystack.currency_from_data(verified, default=payment.currency)
+                    if v_status != "success":
+                        await payments.apply_payment_status(db, payment, payments.PAYMENT_FAILED, detail={"paystack_status": v_status, "event": event_type})
+                        outcome = f"not_success:{v_status}"
+                    elif v_amount != int(payment.amount_minor) or v_currency.upper() != payment.currency.upper():
+                        await payments.apply_payment_status(db, payment, payments.PAYMENT_FAILED, detail={"reason": "amount_or_currency_mismatch", "verified_amount": v_amount, "verified_currency": v_currency})
+                        outcome = "mismatch"
+                    else:
+                        paid_at = None
+                        paid_at_raw = verified.get("paid_at") or verified.get("paidAt")
+                        if isinstance(paid_at_raw, str) and paid_at_raw:
+                            try:
+                                paid_at = datetime.fromisoformat(paid_at_raw.replace("Z", "+00:00"))
+                            except Exception:
+                                paid_at = None
+                        payment = await payments.record_payment(
+                            db,
+                            provider=payments.PROVIDER_PAYSTACK,
+                            provider_payment_id=reference,
+                            student_id=payment.student_id,
+                            kind=payment.kind,
+                            amount_minor=payment.amount_minor,
+                            currency=payment.currency,
+                            status=payments.PAYMENT_PAID,
+                            product_id=payment.product_id,
+                            plan_code=payment.plan_code,
+                            provider_subscription_id=str((data.get("subscription") or {}).get("subscription_code") or payment.provider_subscription_id or "") or None,
+                            checkout_reference=reference,
+                            paid_at=paid_at,
+                            detail={"verified": True, "event": event_type},
+                            idempotency_key=payment.idempotency_key,
+                        )
+                        fulfillment = await payments.fulfill_payment(db, payment, settings=settings)
+                        outcome = f"paid:{fulfillment.reason}"
+
+        elif event_type in {"charge.failed", "invoice.payment_failed"}:
+            if reference:
+                payment = await _paystack_payment_for_reference(db, reference)
+                if payment is not None and payment.status != payments.PAYMENT_PAID:
+                    await payments.apply_payment_status(db, payment, payments.PAYMENT_FAILED, detail={"event": event_type})
+                    outcome = "failed"
+            if event_type == "invoice.payment_failed":
+                # Also mark subscription past due if we can resolve it.
+                sub_code = None
+                if isinstance(data, dict):
+                    sub = data.get("subscription") or {}
+                    if isinstance(sub, dict):
+                        sub_code = sub.get("subscription_code") or sub.get("code")
+                if sub_code:
+                    sub_row = await subscriptions.get_by_provider_id(db, payments.PROVIDER_PAYSTACK, str(sub_code))
+                    if sub_row is not None:
+                        await subscriptions.mark_status(db, sub_row, subscriptions.STATUS_PAST_DUE)
+                        outcome = "subscription_past_due"
+
+        elif event_type == "subscription.create":
+            sub_code = str((data.get("subscription_code") or data.get("code") or "")).strip()
+            customer = data.get("customer") or {}
+            email = str((customer or {}).get("email") or "").strip().lower() if isinstance(customer, dict) else ""
+            plan = data.get("plan") or {}
+            plan_code = ""
+            if isinstance(plan, dict):
+                plan_code = str(plan.get("name") or plan.get("plan_code") or "").strip()
+            # Try to map to our payment/student via metadata/reference.
+            if sub_code and reference:
+                payment = await _paystack_payment_for_reference(db, reference)
+                if payment is not None and payment.student_id:
+                    sub_row = await subscriptions.upsert_subscription(
+                        db,
+                        provider=payments.PROVIDER_PAYSTACK,
+                        provider_subscription_id=sub_code,
+                        student_id=payment.student_id,
+                        plan_code=payment.plan_code or plan_code or "unknown",
+                        status=subscriptions.STATUS_ACTIVE,
+                        current_period_start=_parse_paystack_dt(data.get("createdAt") or data.get("created_at")),
+                        current_period_end=_parse_paystack_dt(data.get("next_payment_date") or data.get("nextPaymentDate")),
+                        price_minor=int(payment.amount_minor or 0),
+                        currency=payment.currency,
+                        allowance_seconds=int((payment.detail or {}).get("allowance_seconds") or 0) or None,
+                        detail={"email": email, "paystack_event": event_type},
+                    )
+                    payment.provider_subscription_id = sub_code
+                    outcome = f"subscription:{sub_row.status}"
+
+        elif event_type == "subscription.disable":
+            sub_code = str((data.get("subscription_code") or data.get("code") or "")).strip()
+            if sub_code:
+                sub_row = await subscriptions.get_by_provider_id(db, payments.PROVIDER_PAYSTACK, sub_code)
+                if sub_row is not None:
+                    await subscriptions.mark_status(db, sub_row, subscriptions.STATUS_CANCELED)
+                    outcome = "subscription_canceled"
+
+        elif event_type in {"invoice.create", "invoice.update"}:
+            outcome = "invoice_noted"
+
+        existing_event.processed = True
+        existing_event.error = None
+        existing_event.payload = event
+        await db.flush()
+    except Exception as exc:
+        existing_event.error = str(exc)[:500]
+        existing_event.payload = event
+        await db.flush()
+        logger.exception("Paystack webhook processing failed type=%s id=%s", event_type, event_key)
+        return Response(status_code=500, content="processing error")
+
+    logger.info("Paystack webhook type=%s outcome=%s reference=%s", event_type, outcome, paystack.extract_reference(event))
+    return Response(status_code=200, content="ok")
+
+
+def _parse_paystack_dt(value: Any):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception:
+        return None
 
 
 __all__ = ["router", "webhook_router"]
