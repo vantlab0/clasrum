@@ -45,8 +45,19 @@ class _RoomsScreenState extends State<RoomsScreen> {
 
   Future<Map<String, String>> _authHeaders() async {
     final token = widget.storage.token;
+    if (token == null || token.isEmpty) {
+      throw ApiException.fromEnvelope(
+        statusCode: 401,
+        body: const {
+          'error': {
+            'code': 'unauthorized',
+            'message': 'Please sign in to use rooms.',
+          }
+        },
+      );
+    }
     return <String, String>{
-      if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+      'Authorization': 'Bearer $token',
       'Content-Type': 'application/json',
     };
   }
