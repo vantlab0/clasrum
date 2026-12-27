@@ -305,19 +305,232 @@ class _LoginScreenState extends State<LoginScreen>
   }
 }
 
+class _AuthCollage extends StatelessWidget {
+  const _AuthCollage({required this.height, required this.entrance});
+
+  final double height;
+  final Animation<double> entrance;
+
+  static const List<String> _assets = <String>[
+    'assets/auth/card_far_left.svg',
+    'assets/auth/card_left.svg',
+    'assets/auth/card_center.svg',
+    'assets/auth/card_right.svg',
+    'assets/auth/card_far_right.svg',
+  ];
+
+  Animation<double> _interval(int index) {
+    const stagger = 0.10;
+    final start = 0.05 + index * stagger;
+    return CurvedAnimation(
+      parent: entrance,
+      curve: Interval(start, math.min(1.0, start + 0.55),
+          curve: Curves.easeOutCubic),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final w = constraints.maxWidth;
+        final h = height;
+        final radius = math.min(26.0, w * 0.06);
+        return SizedBox(
+          height: h,
+          child: ClipRect(
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: <Widget>[
+                _card(
+                  index: 0,
+                  asset: _assets[0],
+                  left: -w * 0.12,
+                  top: h * 0.20,
+                  width: w * 0.32,
+                  height: h * 0.64,
+                  rotation: -0.11,
+                  radius: radius,
+                ),
+                _card(
+                  index: 1,
+                  asset: _assets[1],
+                  left: w * 0.03,
+                  top: h * 0.10,
+                  width: w * 0.37,
+                  height: h * 0.78,
+                  rotation: -0.05,
+                  radius: radius,
+                ),
+                _card(
+                  index: 3,
+                  asset: _assets[3],
+                  right: w * 0.03,
+                  top: h * 0.12,
+                  width: w * 0.37,
+                  height: h * 0.76,
+                  rotation: 0.05,
+                  radius: radius,
+                ),
+                _card(
+                  index: 4,
+                  asset: _assets[4],
+                  right: -w * 0.12,
+                  top: h * 0.22,
+                  width: w * 0.32,
+                  height: h * 0.62,
+                  rotation: 0.11,
+                  radius: radius,
+                ),
+                _card(
+                  index: 2,
+                  asset: _assets[2],
+                  left: (w - w * 0.50) / 2,
+                  top: 0,
+                  width: w * 0.50,
+                  height: h * 0.96,
+                  rotation: 0,
+                  radius: radius + 4,
+                  emphasized: true,
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _card({
+    required int index,
+    required String asset,
+    double? left,
+    double? right,
+    required double top,
+    required double width,
+    required double height,
+    required double rotation,
+    required double radius,
+    bool emphasized = false,
+  }) {
+    final animation = _interval(index);
+    return Positioned(
+      left: left,
+      right: right,
+      top: top,
+      width: width,
+      height: height,
+      child: FadeTransition(
+        opacity: animation,
+        child: SlideTransition(
+          position: Tween<Offset>(
+            begin: Offset(0, 0.14 + index * 0.01),
+            end: Offset.zero,
+          ).animate(animation),
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(animation),
+            child: Transform.rotate(
+              angle: rotation,
+              child: _ImageCard(
+                asset: asset,
+                radius: radius,
+                emphasized: emphasized,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One rounded image card used by the collage. Reusable and asset-only (no
+/// network dependency).
+class _ImageCard extends StatelessWidget {
+  const _ImageCard({
+    required this.asset,
+    required this.radius,
+    this.emphasized = false,
+  });
+
+  final String asset;
+  final double radius;
+  final bool emphasized;
+
+  @override
+  Widget build(BuildContext context) {
+    final borderRadius = BorderRadius.circular(radius);
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        border: Border.all(
+          color: Colors.white.withValues(alpha: emphasized ? 0.22 : 0.12),
+          width: 1,
+        ),
+        boxShadow: <BoxShadow>[
+          BoxShadow(
+            color: Colors.black.withValues(alpha: emphasized ? 0.65 : 0.45),
+            blurRadius: emphasized ? 30 : 18,
+            offset: Offset(0, emphasized ? 14 : 8),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: borderRadius,
+        child: Stack(
+          fit: StackFit.expand,
+          children: <Widget>[
+            SvgPicture.asset(asset, fit: BoxFit.cover),
+            // Editorial depth: a soft dark vignette toward the bottom.
+            const DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: <Color>[Colors.transparent, Color(0x88000000)],
+                  stops: <double>[0.55, 1.0],
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Branding and controls
+// ---------------------------------------------------------------------------
+
 class _BrandLockup extends StatelessWidget {
   const _BrandLockup();
 
   @override
   Widget build(BuildContext context) {
-    return const Text(
-      'MingBai',
-      textAlign: TextAlign.center,
-      style: TextStyle(
-        color: Colors.white,
-        fontSize: 22,
-        fontWeight: FontWeight.w700,
-        letterSpacing: -0.4,
+    return FittedBox(
+      fit: BoxFit.scaleDown,
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Image.asset(
+            'assets/brand/clasrum_owl_white.png',
+            height: 34,
+            fit: BoxFit.contain,
+            filterQuality: FilterQuality.high,
+          ),
+          const SizedBox(width: 10),
+          const Text(
+            'MingBai',
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 22,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -0.4,
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -365,31 +578,31 @@ class _LoginField extends StatelessWidget {
         cursorColor: Colors.white,
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(color: Colors.white38),
           filled: true,
           fillColor: Colors.black,
+          hintStyle: const TextStyle(color: Colors.white54, fontSize: 15),
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+              const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           suffixIcon: suffix,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.white24),
-          ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.white24),
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.white54),
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.70)),
           ),
           errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.white38),
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: AppColors.primary),
           ),
           focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(14),
-            borderSide: const BorderSide(color: Colors.white54),
+            borderRadius: BorderRadius.circular(12),
+            borderSide: const BorderSide(color: AppColors.primary),
+          ),
+          disabledBorder: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(12),
+            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
           ),
         ),
       ),
@@ -411,16 +624,17 @@ class _RedButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: _fieldHeight,
+      height: 48,
       child: FilledButton(
         onPressed: loading ? null : onPressed,
         style: FilledButton.styleFrom(
-          backgroundColor: AppColors.accent,
+          backgroundColor: AppColors.primary,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: AppColors.accent.withValues(alpha: 0.75),
+          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.6),
           disabledForegroundColor: Colors.white,
+          elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: BorderRadius.circular(12),
           ),
         ),
         child: loading
@@ -434,57 +648,12 @@ class _RedButton extends StatelessWidget {
               )
             : Text(
                 label,
-                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-              ),
-      ),
-    );
-  }
-}
-
-class _AuthCollage extends StatelessWidget {
-  const _AuthCollage({required this.height, required this.entrance});
-
-  final double height;
-  final Animation<double> entrance;
-
-  @override
-  Widget build(BuildContext context) {
-    return SizedBox(
-      height: height,
-      width: double.infinity,
-      child: ClipRect(
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            DecoratedBox(
-              decoration: BoxDecoration(
-                color: Colors.black,
-                border: Border.all(color: Colors.white12),
-              ),
-            ),
-            Center(
-              child: Opacity(
-                opacity: 0.12,
-                child: SvgPicture.asset(
-                  'assets/auth/mingbai_auth_lineart.svg',
-                  fit: BoxFit.cover,
+                key: ValueKey<String>('label-$label'),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
                 ),
               ),
-            ),
-            // Keep a subtle animated accent without Supabase/remote assets.
-            Align(
-              alignment: Alignment.bottomCenter,
-              child: FadeTransition(
-                opacity: entrance,
-                child: Container(
-                  height: 1,
-                  margin: const EdgeInsets.symmetric(horizontal: 24),
-                  color: Colors.white24,
-                ),
-              ),
-            ),
-          ],
-        ),
       ),
     );
   }
