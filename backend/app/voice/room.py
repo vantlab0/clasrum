@@ -231,7 +231,7 @@ class RoomParticipantSession:
                                 image_base64=image,
                             )
                 elif "bytes" in message and message["bytes"] is not None:
-                    lease = self.hub.current_speaking_lease(self.room_id)
+                    lease = await self.hub.current_speaking_lease_async(self.room_id)
                     if lease is None or lease.participant_id != self.student_id or lease.connection_id != self.connection_id:
                         continue
                     await self.hub.forward_room_audio(
@@ -247,7 +247,7 @@ class RoomParticipantSession:
             logger.exception("room participant session crashed room=%s", self.room_id)
         finally:
             # Release lease if this connection owns it.
-            lease = self.hub.current_speaking_lease(self.room_id)
+            lease = await self.hub.current_speaking_lease_async(self.room_id)
             if lease is not None and lease.participant_id == self.student_id and lease.connection_id == self.connection_id:
                 try:
                     await self.hub.release_speaking(room_id=self.room_id, participant_id=self.student_id, lease_id=lease.lease_id)

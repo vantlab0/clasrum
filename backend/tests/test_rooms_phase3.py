@@ -181,3 +181,14 @@ async def test_room_board_snapshot_requires_active_session():
     hub = LessonVoiceHub()
     ok = await hub.submit_room_board_snapshot(room_id='nope', participant_id='u1', display_name='Alice', image_base64='abc')
     assert ok is False
+
+async def test_simultaneous_requests_concurrent_one_wins():
+    hub = LessonVoiceHub()
+    async def attempt(uid, cid):
+        return await hub.acquire_speaking(room_id='r1', participant_id=uid, display_name=uid, connection_id=cid)
+    results = await asyncio.gather(*(attempt(f'u{i}', f'c{i}') for i in range(5)))
+    winners = [r for r in results if r[0] is True]
+    denied = [r for r in results if r[0] is False]
+    assert len(winners) == 1
+    assert len(denied) == 4
+
