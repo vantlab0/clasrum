@@ -50,6 +50,22 @@ class RoomAccessMode:
     ALL = {INVITE_ONLY, LINK}
 
 
+class RoomMemberRole:
+    HOST = "host"
+    PARTICIPANT = "participant"
+
+    ALL = {HOST, PARTICIPANT}
+
+
+class RoomMemberStatus:
+    JOINED = "joined"
+    ONLINE = "online"
+    OFFLINE = "offline"
+    LEFT = "left"
+
+    ALL = {JOINED, ONLINE, OFFLINE, LEFT}
+
+
 class BoardEventSource:
     GROK_TOOL = "grok_tool"
     SYSTEM = "system"

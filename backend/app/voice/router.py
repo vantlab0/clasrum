@@ -17,6 +17,7 @@ from app.voice.lesson import (
     LessonVoiceHub,
     LessonVoiceSession,
 )
+from app.voice.room import RoomParticipantSession
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +59,17 @@ async def lessons_ws(
         hub=hub,
         settings=settings,
     )
+    await session.run()
+
+
+@router.websocket("/rooms/{room_id}")
+async def room_participant_ws(
+    room_id: str,
+    token: str | None = Query(default=None, description="JWT access token"),
+    websocket: WebSocket = None,  # type: ignore[assignment]
+) -> None:
+    hub = get_hub()
+    session = RoomParticipantSession(websocket=websocket, room_id=room_id, hub=hub)
     await session.run()
 
 

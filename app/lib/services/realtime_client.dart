@@ -252,7 +252,7 @@ class RealtimeClient extends ChangeNotifier {
   ///
   /// Throws [ApiException] on auth/transport failure so callers can show a
   /// friendly message and never leak stack traces.
-  Future<void> connect({required String lessonId}) async {
+  Future<void> connect({required String lessonId, Uri? uriOverride}) async {
     _disposed = false;
     _intentionallyDisconnected = false;
     _reconnectTimer?.cancel();
@@ -268,7 +268,7 @@ class RealtimeClient extends ChangeNotifier {
 
     _setState(ConnectionState.connecting);
 
-    final uri = config.lessonSocketUri(lessonId, token: token);
+    final uri = uriOverride ?? config.lessonSocketUri(lessonId, token: token);
     try {
       _channel = WebSocketChannel.connect(uri);
     } catch (e) {
@@ -821,6 +821,10 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.sessionInterrupted;
       case 'session.ended':
         return RealtimeMessageType.sessionEnded;
+      case 'room.ended':
+        return RealtimeMessageType.sessionEnded;
+      case 'room.connected':
+        return RealtimeMessageType.lessonState;
       case 'viewport.focus':
         return RealtimeMessageType.viewportFocus;
       case 'startup.status':

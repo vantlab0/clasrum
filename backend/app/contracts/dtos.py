@@ -911,6 +911,10 @@ class RoomSummary(WireModel):
     access_mode: str
     room_code: str
     status: str
+    lesson_id: str | None = None
+    started_at: OptUTCDateTime = None
+    ended_at: OptUTCDateTime = None
+    participant_count: int = 0
     created_at: UTCDateTime
     updated_at: UTCDateTime
 
@@ -922,6 +926,48 @@ class RoomDetail(RoomSummary):
 class RoomListResponse(WireModel):
     scheduled: list[RoomSummary] = Field(default_factory=list)
     recent: list[RoomSummary] = Field(default_factory=list)
+
+
+class JoinRoomRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    room_code: str = Field(min_length=4, max_length=32)
+
+    @field_validator("room_code")
+    @classmethod
+    def _trim_code(cls, value: str) -> str:
+        value = value.strip().upper()
+        if not value:
+            raise ValueError("room_code is required")
+        return value
+
+
+class RoomMemberSummary(WireModel):
+    student_id: str
+    role: str
+    status: str
+    display_name: str | None = None
+    joined_at: UTCDateTime
+    last_seen_at: OptUTCDateTime = None
+    left_at: OptUTCDateTime = None
+
+
+class RoomMembersResponse(WireModel):
+    room_id: str
+    members: list[RoomMemberSummary] = Field(default_factory=list)
+    participant_count: int = 0
+
+
+class RoomJoinResponse(WireModel):
+    room: RoomDetail
+    role: str
+    lesson_id: str | None = None
+
+
+class RoomStartResponse(WireModel):
+    room: RoomDetail
+    lesson_id: str
+    lesson: LessonDetail
 
 
 # ---------------------------------------------------------------------------

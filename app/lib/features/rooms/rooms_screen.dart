@@ -11,6 +11,7 @@ import '../../core/theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../core/widgets/premium_bottom_sheet.dart';
 import '../home/lesson_config_sheet.dart';
+import 'room_participant_screen.dart';
 
 /// Rooms bottom drawer: create and manage classroom rooms.
 class RoomsScreen extends StatefulWidget {
@@ -18,10 +19,12 @@ class RoomsScreen extends StatefulWidget {
     super.key,
     required this.config,
     required this.storage,
+    this.onStartLesson,
   });
 
   final AppConfig config;
   final AppStorage storage;
+  final void Function(String lessonId)? onStartLesson;
 
   @override
   State<RoomsScreen> createState() => _RoomsScreenState();
@@ -335,6 +338,158 @@ class _RoomsScreenState extends State<RoomsScreen> {
     }
   }
 
+  Future<void> _joinWithCode(String code) async {
+    final trimmed = code.trim();
+    if (trimmed.isEmpty) return;
+    try {
+      final response = await http.post(
+        widget.config.apiUri('/rooms/join'),
+        headers: await _authHeaders(),
+        body: convert.jsonEncode(<String, dynamic>{'room_code': trimmed}),
+      );
+      if (response.statusCode != 200) throw _apiError(response);
+      final data = _decodeBody(response);
+      final room = (data['room'] as Map?)?.cast<String, dynamic>() ??
+          <String, dynamic>{};
+      await _loadRooms();
+      if (!mounted) return;
+      await _openRoom(room);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyErrorMessage(e))));
+    }
+  }
+
+  Future<void> _startRoom(Map<String, dynamic> room) async {
+    final roomId = room['id'] as String? ?? '';
+    if (roomId.isEmpty) return;
+    try {
+      final response = await http.post(
+        widget.config.apiUri('/rooms/$roomId/start'),
+        headers: await _authHeaders(),
+      );
+      if (response.statusCode != 200) throw _apiError(response);
+      final data = _decodeBody(response);
+      final lessonId = (data['lesson_id'] as String?) ??
+          ((data['lesson'] as Map?)?['id'] as String?);
+      await _loadRooms();
+      if (lessonId != null && lessonId.isNotEmpty && mounted) {
+        widget.onStartLesson?.call(lessonId);
+      }
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyErrorMessage(e))));
+    }
+  }
+
+  Future<void> _endRoom(Map<String, dynamic> room) async {
+    final roomId = room['id'] as String? ?? '';
+    if (roomId.isEmpty) return;
+    try {
+      final response = await http.post(
+        widget.config.apiUri('/rooms/$roomId/end'),
+        headers: await _authHeaders(),
+      );
+      if (response.statusCode != 200) throw _apiError(response);
+      await _loadRooms();
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyErrorMessage(e))));
+    }
+  }
+
+  Future<void> _openRoom(Map<String, dynamic> room) async {
+    final status = (room['status'] as String? ?? '').trim();
+    final lessonId = (room['lesson_id'] as String? ?? '').trim();
+    final role = await _myRole(room);
+    if (!mounted) return;
+    if (status == 'live' && lessonId.isNotEmpty && role == 'host') {
+      widget.onStartLesson?.call(lessonId);
+      return;
+    }
+    if (status == 'live' && lessonId.isNotEmpty) {
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RoomParticipantScreen(
+            config: widget.config,
+            storage: widget.storage,
+            room: room,
+          ),
+        ),
+      );
+      await _loadRooms();
+      return;
+    }
+    await _showMembers(room);
+  }
+
+  Future<String?> _myRole(Map<String, dynamic> room) async {
+    try {
+      final me = await http.get(widget.config.apiUri('/me'),
+          headers: await _authHeaders());
+      if (me.statusCode != 200) return null;
+      final meData = _decodeBody(me);
+      final myId = meData['id'] as String?;
+      if (myId != null && myId == room['host_student_id']) return 'host';
+      if (myId != null) return 'participant';
+    } catch (_) {}
+    return null;
+  }
+
+  Future<void> _showMembers(Map<String, dynamic> room) async {
+    final roomId = room['id'] as String? ?? '';
+    if (roomId.isEmpty) return;
+    try {
+      final response = await http.get(
+          widget.config.apiUri('/rooms/$roomId/members'),
+          headers: await _authHeaders());
+      if (response.statusCode != 200) throw _apiError(response);
+      final data = _decodeBody(response);
+      final members = (data['members'] as List? ?? const <dynamic>[])
+          .whereType<Map<Object?, Object?>>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Participants'),
+          content: SizedBox(
+            width: 360,
+            child: members.isEmpty
+                ? const Text('No participants yet.')
+                : Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (final m in members)
+                        ListTile(
+                          dense: true,
+                          contentPadding: EdgeInsets.zero,
+                          title:
+                              Text((m['display_name'] as String?) ?? 'Student'),
+                          subtitle: Text(
+                              '${m['role'] ?? 'participant'} · ${m['status'] ?? ''}'),
+                        ),
+                    ],
+                  ),
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Close'))
+          ],
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(friendlyErrorMessage(e))));
+    }
+  }
+
   String _formatSchedule(Map<String, dynamic> room) {
     final raw = room['scheduled_start_at'] as String?;
     if (raw == null || raw.isEmpty) return 'Starts now';
@@ -394,6 +549,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
               style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
             ),
           ),
+          const SizedBox(height: 10),
+          _JoinRoomRow(onJoin: _joinWithCode),
           const SizedBox(height: 22),
           if (_loading)
             const Padding(
@@ -425,6 +582,9 @@ class _RoomsScreenState extends State<RoomsScreen> {
                   highlighted: room['id'] == _highlightRoomId,
                   onCopyInvite: () => _copyInvite(room),
                   onCancel: () => _cancelRoom(room),
+                  onStart: () => _startRoom(room),
+                  onOpen: () => _openRoom(room),
+                  onMembers: () => _showMembers(room),
                 ),
                 const SizedBox(height: 10),
               ],
@@ -443,6 +603,10 @@ class _RoomsScreenState extends State<RoomsScreen> {
                   highlighted: room['id'] == _highlightRoomId,
                   onCopyInvite: () => _copyInvite(room),
                   onCancel: null,
+                  onOpen:
+                      room['status'] == 'live' ? () => _openRoom(room) : null,
+                  onMembers: () => _showMembers(room),
+                  onEnd: room['status'] == 'live' ? () => _endRoom(room) : null,
                 ),
                 const SizedBox(height: 10),
               ],
@@ -546,6 +710,69 @@ class _ErrorBlock extends StatelessWidget {
   }
 }
 
+class _JoinRoomRow extends StatefulWidget {
+  const _JoinRoomRow({required this.onJoin});
+  final Future<void> Function(String code) onJoin;
+  @override
+  State<_JoinRoomRow> createState() => _JoinRoomRowState();
+}
+
+class _JoinRoomRowState extends State<_JoinRoomRow> {
+  final TextEditingController _controller = TextEditingController();
+  bool _joining = false;
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _controller,
+            textCapitalization: TextCapitalization.characters,
+            decoration: InputDecoration(
+              hintText: 'Enter room code',
+              filled: true,
+              fillColor: AppColors.softWhite,
+              contentPadding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.silver)),
+              enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: const BorderSide(color: AppColors.silver)),
+            ),
+          ),
+        ),
+        const SizedBox(width: 8),
+        FilledButton(
+          onPressed: _joining
+              ? null
+              : () async {
+                  setState(() => _joining = true);
+                  try {
+                    await widget.onJoin(_controller.text);
+                  } finally {
+                    if (mounted) setState(() => _joining = false);
+                  }
+                },
+          child: _joining
+              ? const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Text('Join'),
+        ),
+      ],
+    );
+  }
+}
+
 class _RoomCard extends StatelessWidget {
   const _RoomCard({
     required this.room,
@@ -553,6 +780,10 @@ class _RoomCard extends StatelessWidget {
     required this.highlighted,
     required this.onCopyInvite,
     required this.onCancel,
+    this.onStart,
+    this.onOpen,
+    this.onMembers,
+    this.onEnd,
   });
 
   final Map<String, dynamic> room;
@@ -560,6 +791,10 @@ class _RoomCard extends StatelessWidget {
   final bool highlighted;
   final VoidCallback onCopyInvite;
   final VoidCallback? onCancel;
+  final VoidCallback? onStart;
+  final VoidCallback? onOpen;
+  final VoidCallback? onMembers;
+  final VoidCallback? onEnd;
 
   @override
   Widget build(BuildContext context) {
@@ -617,33 +852,33 @@ class _RoomCard extends StatelessWidget {
                 color: AppColors.mediumGraphite, fontSize: 12, height: 1.35),
           ),
           const SizedBox(height: 10),
-          Row(
-            children: <Widget>[
-              Expanded(
-                child: Text(
-                  'Code: $code',
-                  style: const TextStyle(
-                      color: AppColors.ink,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: 0.4),
-                ),
-              ),
-              IconButton(
-                onPressed: onCopyInvite,
-                icon: const Icon(Icons.copy_outlined, size: 18),
-                color: AppColors.primary,
-                tooltip: 'Copy invite',
-                visualDensity: VisualDensity.compact,
-              ),
+          Text(
+            'Code: $code',
+            style: const TextStyle(
+                color: AppColors.ink,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                letterSpacing: 0.4),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (onStart != null)
+                OutlinedButton(onPressed: onStart, child: const Text('Start')),
+              if (onOpen != null)
+                OutlinedButton(onPressed: onOpen, child: const Text('Open')),
+              if (onMembers != null)
+                OutlinedButton(
+                    onPressed: onMembers, child: const Text('Participants')),
+              OutlinedButton(
+                  onPressed: onCopyInvite, child: const Text('Copy invite')),
+              if (onEnd != null)
+                OutlinedButton(onPressed: onEnd, child: const Text('End')),
               if (onCancel != null)
-                IconButton(
-                  onPressed: onCancel,
-                  icon: const Icon(Icons.close, size: 18),
-                  color: AppColors.mediumGraphite,
-                  tooltip: 'Cancel room',
-                  visualDensity: VisualDensity.compact,
-                ),
+                OutlinedButton(
+                    onPressed: onCancel, child: const Text('Cancel')),
             ],
           ),
         ],

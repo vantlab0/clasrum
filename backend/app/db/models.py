@@ -429,10 +429,14 @@ class Room(IdMixin, TimestampMixin, Base):
         Index("ix_room_host_status", "host_student_id", "status"),
         Index("ix_room_host_created", "host_student_id", "created_at"),
         UniqueConstraint("room_code", name="uq_room_room_code"),
+        UniqueConstraint("lesson_id", name="uq_room_lesson_id"),
     )
 
     host_student_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    lesson_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("lessons.id", ondelete="SET NULL"), nullable=True
     )
     topic: Mapped[str] = mapped_column(String(500), nullable=False)
     subject_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
@@ -448,8 +452,38 @@ class Room(IdMixin, TimestampMixin, Base):
     access_mode: Mapped[str] = mapped_column(String(32), default="invite_only", nullable=False)
     room_code: Mapped[str] = mapped_column(String(16), nullable=False)
     status: Mapped[str] = mapped_column(String(24), default="scheduled", nullable=False)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     host: Mapped[User] = relationship("User")
+    lesson: Mapped["Lesson | None"] = relationship("Lesson")
+    members: Mapped[list["RoomMember"]] = relationship(
+        back_populates="room", cascade="all, delete-orphan"
+    )
+
+
+class RoomMember(IdMixin, TimestampMixin, Base):
+    __tablename__ = "room_members"
+    __table_args__ = (
+        UniqueConstraint("room_id", "student_id", name="uq_room_member_room_student"),
+        Index("ix_room_member_room", "room_id"),
+        Index("ix_room_member_student", "student_id"),
+    )
+
+    room_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False
+    )
+    student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    left_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    room: Mapped[Room] = relationship(back_populates="members")
+    student: Mapped[User] = relationship("User")
 
 
 class Course(IdMixin, TimestampMixin, Base):

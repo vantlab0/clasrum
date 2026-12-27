@@ -1016,10 +1016,9 @@ class LessonVoiceSession:
             await self._on_speech_started(event)
         elif etype == "input_audio_buffer.speech_stopped":
             self._student_turn_open = False
-            await _send_json(
-                self.websocket,
-                {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
-            )
+            payload = {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False}
+            await _send_json(self.websocket, payload)
+            await self._broadcast_to_room(payload)
         elif etype == "response.created":
             for task in list(self.continuation_watchdogs.values()):
                 task.cancel()
@@ -1028,10 +1027,9 @@ class LessonVoiceSession:
             response_id = str((response or {}).get("id") or event.get("response_id") or "")
             if response_id:
                 self.active_response_id = response_id
-            await _send_json(
-                self.websocket,
-                {MSG_TYPE: MSG_TEACHER_STATE, "speaking": True, "listening": False, "thinking": False},
-            )
+            payload = {MSG_TYPE: MSG_TEACHER_STATE, "speaking": True, "listening": False, "thinking": False}
+            await _send_json(self.websocket, payload)
+            await self._broadcast_to_room(payload)
         elif etype == "response.output_item.added":
             self._register_call_item(event)
         elif etype == "response.function_call_arguments.delta":
@@ -1055,16 +1053,15 @@ class LessonVoiceSession:
         if not isinstance(delta, str) or not delta:
             return
         self.audio_sequence += 1
-        await _send_json(
-            self.websocket,
-            {
-                MSG_TYPE: MSG_AUDIO_DELTA,
-                "data": delta,
-                "sample_rate": self.settings.grok_live_output_sample_rate,
-                "sequence": self.audio_sequence,
-                "response_id": event.get("response_id") or self.active_response_id,
-            },
-        )
+        payload = {
+            MSG_TYPE: MSG_AUDIO_DELTA,
+            "data": delta,
+            "sample_rate": self.settings.grok_live_output_sample_rate,
+            "sequence": self.audio_sequence,
+            "response_id": event.get("response_id") or self.active_response_id,
+        }
+        await _send_json(self.websocket, payload)
+        await self._broadcast_to_room(payload)
 
     async def _forward_tutor_transcript(self, event: dict[str, Any], *, final: bool) -> None:
         response_id = str(event.get("response_id") or self.active_response_id or "")
@@ -1108,7 +1105,9 @@ class LessonVoiceSession:
             "response_id": response_id or None,
             "is_final": final,
         }
-        await _send_json(self.websocket, {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
+        payload = {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry}
+        await _send_json(self.websocket, payload)
+        await self._broadcast_to_room(payload)
         if final:
             await self._persist_transcript("tutor", text)
 
@@ -1129,7 +1128,9 @@ class LessonVoiceSession:
             "response_id": None,
             "is_final": final,
         }
-        await _send_json(self.websocket, {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry})
+        payload = {MSG_TYPE: MSG_TRANSCRIPT_ENTRY, "entry": entry}
+        await _send_json(self.websocket, payload)
+        await self._broadcast_to_room(payload)
         if final:
             self._last_tutor_text_was_question = False
             await self._persist_transcript("student", text)
@@ -1485,14 +1486,12 @@ class LessonVoiceSession:
                     }
                 )
         await self._count_usage(event, response_id)
-        await _send_json(
-            self.websocket,
-            {MSG_TYPE: MSG_AUDIO_DONE, "response_id": response_id},
-        )
-        await _send_json(
-            self.websocket,
-            {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False},
-        )
+        done_payload = {MSG_TYPE: MSG_AUDIO_DONE, "response_id": response_id}
+        state_payload = {MSG_TYPE: MSG_TEACHER_STATE, "speaking": False, "listening": True, "thinking": False}
+        await _send_json(self.websocket, done_payload)
+        await self._broadcast_to_room(done_payload)
+        await _send_json(self.websocket, state_payload)
+        await self._broadcast_to_room(state_payload)
         if response_id == self.active_response_id:
             self.active_response_id = None
         # A response whose tools were all settled may still need one
@@ -1506,10 +1505,9 @@ class LessonVoiceSession:
             self.interrupted_responses.add(response_id)
         if response_id == self.active_response_id:
             self.active_response_id = None
-        await _send_json(
-            self.websocket,
-            {MSG_TYPE: MSG_AUDIO_TRUNCATED, "response_id": response_id, "reason": "cancelled"},
-        )
+        payload = {MSG_TYPE: MSG_AUDIO_TRUNCATED, "response_id": response_id, "reason": "cancelled"}
+        await _send_json(self.websocket, payload)
+        await self._broadcast_to_room(payload)
 
     # -- board tools -------------------------------------------------------
     def _tools(self) -> BoardTools:
@@ -1825,16 +1823,15 @@ class LessonVoiceSession:
                 board_envelope = _jsonable(
                     await get_board_snapshot(db, lesson, include_events=True)
                 )
-            await _send_json(
-                self.websocket,
-                {
-                    MSG_TYPE: MSG_SESSION_ENDED,
-                    "reason": reason,
-                    "needs_notes_prompt": True,
-                    "lesson": detail,
-                    "board": board_envelope,
-                },
-            )
+            payload = {
+                MSG_TYPE: MSG_SESSION_ENDED,
+                "reason": reason,
+                "needs_notes_prompt": True,
+                "lesson": detail,
+                "board": board_envelope,
+            }
+            await _send_json(self.websocket, payload)
+            await self._broadcast_to_room(payload)
         except Exception:  # pragma: no cover
             logger.exception("end lesson failed lesson=%s", self.lesson_id)
             await _send_error(self.websocket, "internal_error", "could not end lesson")
@@ -1874,6 +1871,12 @@ class LessonVoiceSession:
         except Exception:  # pragma: no cover
             pass
 
+    async def _broadcast_to_room(self, payload: dict[str, Any]) -> None:
+        try:
+            await self.hub.broadcast_to_room_for_lesson(self.lesson_id, payload)
+        except Exception:
+            logger.debug("room broadcast failed lesson=%s type=%s", self.lesson_id, payload.get(MSG_TYPE), exc_info=True)
+
     # -- publisher interface ----------------------------------------------
     async def send_board_event(self, event: dict[str, Any]) -> None:
         await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_EVENT, "event": event})
@@ -1893,6 +1896,9 @@ class LessonVoiceHub:
     def __init__(self) -> None:
         self.sockets: dict[str, LessonVoiceSession] = {}
         self.voice_sockets: dict[str, Any] = {}
+        # room_id -> connection_id -> RoomParticipantSession
+        self.room_participants: dict[str, dict[str, Any]] = {}
+        self.lesson_room_cache: dict[str, str | None] = {}
         self.lock = asyncio.Lock()
         self.board = BoardService(publisher=self)
 
@@ -1900,39 +1906,110 @@ class LessonVoiceHub:
         self.board = board
         board.set_publisher(self)
 
+    async def room_id_for_lesson(self, lesson_id: str) -> str | None:
+        cached = self.lesson_room_cache.get(lesson_id)
+        if cached is not None or lesson_id in self.lesson_room_cache:
+            return cached
+        try:
+            from app.db.models import Room as _Room
+
+            async with session_scope() as db:
+                result = await db.execute(select(_Room.id).where(_Room.lesson_id == lesson_id))
+                room_id = result.scalar_one_or_none()
+        except Exception:
+            room_id = None
+        self.lesson_room_cache[lesson_id] = room_id
+        return room_id
+
+    async def register_room_participant(self, room_id: str, session: Any) -> None:
+        async with self.lock:
+            self.room_participants.setdefault(room_id, {})[session.connection_id] = session
+
+    async def unregister_room_participant(self, room_id: str, connection_id: str) -> None:
+        async with self.lock:
+            members = self.room_participants.get(room_id)
+            if not members:
+                return
+            members.pop(connection_id, None)
+            if not members:
+                self.room_participants.pop(room_id, None)
+
+    async def broadcast_room_event(self, room_id: str, payload: dict[str, Any]) -> None:
+        members = list((self.room_participants.get(room_id) or {}).values())
+        if not members:
+            return
+        stale: list[str] = []
+        for participant in members:
+            try:
+                await participant.send_json(payload)
+            except Exception:
+                stale.append(getattr(participant, "connection_id", ""))
+        for connection_id in stale:
+            if connection_id:
+                await self.unregister_room_participant(room_id, connection_id)
+
+    async def broadcast_to_room_for_lesson(self, lesson_id: str, payload: dict[str, Any]) -> None:
+        room_id = await self.room_id_for_lesson(lesson_id)
+        if not room_id:
+            return
+        await self.broadcast_room_event(room_id, payload)
+
+    async def close_room_participants(self, room_id: str, *, reason: str = "room_ended") -> None:
+        members = list((self.room_participants.get(room_id) or {}).values())
+        for participant in members:
+            try:
+                await participant.close(reason=reason)
+            except Exception:
+                pass
+        async with self.lock:
+            self.room_participants.pop(room_id, None)
+
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
-        if session is None:
-            return
+        if session is not None:
+            if event.get("transient"):
+                # Progressive-drawing lifecycle signals are not board mutations;
+                # keep them on the dedicated client channel.
+                await _send_json(
+                    session.websocket,
+                    {"type": "drawing.lifecycle", "event": event},
+                )
+            else:
+                await session.send_board_event(event)
+        # Fan out to room participants (separate sockets, no host duplication).
         if event.get("transient"):
-            # Progressive-drawing lifecycle signals are not board mutations;
-            # keep them on the dedicated client channel.
-            await _send_json(
-                session.websocket,
-                {"type": "drawing.lifecycle", "event": event},
+            await self.broadcast_to_room_for_lesson(
+                lesson_id, {"type": "drawing.lifecycle", "event": event}
             )
-            return
-        await session.send_board_event(event)
+        else:
+            await self.broadcast_to_room_for_lesson(
+                lesson_id, {MSG_TYPE: MSG_BOARD_EVENT, "event": event}
+            )
 
     async def publish_board_snapshot(self, lesson_id: str, envelope: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
         if session is not None:
             await session.send_board_snapshot(envelope)
+        await self.broadcast_to_room_for_lesson(
+            lesson_id, {MSG_TYPE: MSG_BOARD_SNAPSHOT, "board": envelope}
+        )
 
     async def publish_lesson_state(self, lesson_id: str, lesson_state: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
         if session is not None:
             await session.send_lesson_state(lesson_state)
+        await self.broadcast_to_room_for_lesson(
+            lesson_id, {MSG_TYPE: MSG_LESSON_STATE, "lesson": lesson_state}
+        )
 
     async def publish_lesson_event(
         self, lesson_id: str, event_type: str, payload: dict[str, Any]
     ) -> None:
+        msg = {MSG_TYPE: "lesson.event", "event_type": event_type, "payload": payload}
         session = self.sockets.get(lesson_id)
         if session is not None:
-            await _send_json(
-                session.websocket,
-                {MSG_TYPE: "lesson.event", "event_type": event_type, "payload": payload},
-            )
+            await _send_json(session.websocket, msg)
+        await self.broadcast_to_room_for_lesson(lesson_id, msg)
 
 
 __all__ = [

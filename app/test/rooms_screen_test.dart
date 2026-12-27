@@ -194,7 +194,7 @@ void main() {
 
       // Step 1: topic required.
       expect(find.text('What do you want to learn?'), findsOneWidget);
-      await tester.enterText(find.byType(TextField).first, 'Algebra foundations');
+      await tester.enterText(find.byType(TextField).last, 'Algebra foundations');
       await tester.pump();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
@@ -306,7 +306,7 @@ void main() {
       await tester.tap(find.text('Create Room').first);
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextField).first, 'Physics class');
+      await tester.enterText(find.byType(TextField).last, 'Physics class');
       await tester.pump();
       await tester.tap(find.text('Continue'));
       await tester.pumpAndSettle();
