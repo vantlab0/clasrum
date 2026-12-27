@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../blackboard/blackboard.dart';
@@ -40,6 +41,12 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
   String? _lessonId;
   bool _ended = false;
   bool _playerReady = false;
+  final AudioRecorder _recorder = AudioRecorder();
+  StreamSubscription<Uint8List>? _micSub;
+  bool _micActive = false;
+  bool _requestingMic = false;
+  String? _leaseId;
+  String _speakingStatus = 'Microphone available';
 
   @override
   void initState() {
@@ -88,6 +95,23 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
           _lessonId = msg['lesson_id'] as String? ?? _lessonId;
           _participantCount =
               (msg['participant_count'] as num?)?.toInt() ?? _participantCount;
+        });
+        break;
+      case 'room.speaking_state':
+        final active = msg['active'] == true;
+        final name = msg['display_name'] as String?;
+        setState(() {
+          _speakingStatus = active ? '${name ?? "Someone"} is currently speaking' : 'Microphone available';
+        });
+        break;
+      case 'room.speaking_granted':
+        _leaseId = msg['lease_id'] as String? ?? _leaseId;
+        await _startMic();
+        break;
+      case 'room.speaking_denied':
+        setState(() {
+          _requestingMic = false;
+          _speakingStatus = (msg['message'] as String?) ?? 'Microphone is busy';
         });
         break;
       case 'board.snapshot':
@@ -178,7 +202,48 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
     }
   }
 
+  Future<void> _requestMic() async {
+    if (_micActive || _requestingMic) {
+      await _releaseMic();
+      return;
+    }
+    setState(() => _requestingMic = true);
+    _channel?.sink.add(jsonEncode({'type': 'speaking.request'}));
+  }
+
+  Future<void> _startMic() async {
+    try {
+      final ok = await _recorder.hasPermission();
+      if (!ok) {
+        setState(() { _requestingMic = false; _speakingStatus = 'Microphone permission denied'; });
+        return;
+      }
+      final stream = await _recorder.startStream(const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1));
+      _micSub = stream.listen((data) {
+        if (_leaseId != null) {
+          _channel?.sink.add(data);
+        }
+      });
+      setState(() { _micActive = true; _requestingMic = false; _speakingStatus = 'You are speaking'; });
+    } catch (e) {
+      setState(() { _requestingMic = false; _speakingStatus = 'Could not start microphone'; });
+    }
+  }
+
+  Future<void> _releaseMic() async {
+    try { await _micSub?.cancel(); } catch (_) {}
+    _micSub = null;
+    try { if (await _recorder.isRecording()) await _recorder.stop(); } catch (_) {}
+    final leaseId = _leaseId;
+    _leaseId = null;
+    if (leaseId != null) {
+      _channel?.sink.add(jsonEncode({'type': 'speaking.release', 'lease_id': leaseId}));
+    }
+    if (mounted) setState(() { _micActive = false; _requestingMic = false; });
+  }
+
   Future<void> _leave() async {
+    await _releaseMic();
     try {
       _channel?.sink.add(jsonEncode({'type': 'room.leave'}));
     } catch (_) {}
@@ -192,6 +257,8 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
 
   @override
   void dispose() {
+    _micSub?.cancel();
+    _recorder.dispose();
     _sub?.cancel();
     _channel?.sink.close();
     _player.release();
@@ -228,11 +295,26 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
               ],
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+            child: Row(
+              children: [
+                Expanded(child: Text(_speakingStatus, style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12))),
+                FilledButton.icon(
+                  onPressed: _ended ? null : _requestMic,
+                  icon: Icon(_micActive ? Icons.mic_off : Icons.mic),
+                  label: Text(_micActive ? 'Release mic' : (_requestingMic ? 'Requesting...' : 'Speak')),
+                ),
+              ],
+            ),
+          ),
           if (_ended)
             const Padding(
               padding: EdgeInsets.all(12),
-              child: Text('This classroom has ended.',
-                  style: TextStyle(color: AppColors.darkGraphite)),
+              child: Text(
+                'This classroom has ended.',
+                style: TextStyle(color: AppColors.darkGraphite),
+              ),
             ),
           Expanded(
             child: Padding(

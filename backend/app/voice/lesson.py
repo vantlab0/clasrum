@@ -27,7 +27,7 @@ import math
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from fastapi import WebSocket, WebSocketDisconnect
@@ -1877,6 +1877,19 @@ class LessonVoiceSession:
         except Exception:
             logger.debug("room broadcast failed lesson=%s type=%s", self.lesson_id, payload.get(MSG_TYPE), exc_info=True)
 
+    async def ingest_room_audio(self, pcm_bytes: bytes) -> bool:
+        if self.closed.is_set() or self.grok is None or not self.grok.is_connected:
+            return False
+        try:
+            await self.grok.append_audio(pcm_bytes)
+            return True
+        except Exception:
+            logger.debug("room audio ingest failed lesson=%s", self.lesson_id, exc_info=True)
+            return False
+
+    async def note_room_speaker(self, *, participant_id: str, display_name: str, turn_id: str) -> None:
+        self.active_room_speaker = {"participant_id": participant_id, "display_name": display_name, "turn_id": turn_id}
+
     # -- publisher interface ----------------------------------------------
     async def send_board_event(self, event: dict[str, Any]) -> None:
         await _send_json(self.websocket, {MSG_TYPE: MSG_BOARD_EVENT, "event": event})
@@ -1890,6 +1903,18 @@ class LessonVoiceSession:
         await _send_json(self.websocket, {MSG_TYPE: MSG_LESSON_STATE, "lesson": state})
 
 
+@dataclass
+class SpeakingLease:
+    room_id: str
+    participant_id: str
+    display_name: str
+    connection_id: str
+    turn_id: str
+    lease_id: str
+    acquired_at: datetime
+    expires_at: datetime
+
+
 class LessonVoiceHub:
     """Process-wide registry of live lesson sockets + board publish sink."""
 
@@ -1899,6 +1924,7 @@ class LessonVoiceHub:
         # room_id -> connection_id -> RoomParticipantSession
         self.room_participants: dict[str, dict[str, Any]] = {}
         self.lesson_room_cache: dict[str, str | None] = {}
+        self.speaking_leases: dict[str, SpeakingLease] = {}
         self.lock = asyncio.Lock()
         self.board = BoardService(publisher=self)
 
@@ -1963,6 +1989,137 @@ class LessonVoiceHub:
                 pass
         async with self.lock:
             self.room_participants.pop(room_id, None)
+            self.speaking_leases.pop(room_id, None)
+
+    def _speaking_state(self, room_id: str) -> dict[str, Any]:
+        lease = self.speaking_leases.get(room_id)
+        if lease is None:
+            return {"type": "room.speaking_state", "room_id": room_id, "active": False}
+        return {
+            "type": "room.speaking_state",
+            "room_id": room_id,
+            "active": True,
+            "participant_id": lease.participant_id,
+            "display_name": lease.display_name,
+            "turn_id": lease.turn_id,
+            "lease_id": lease.lease_id,
+            "expires_at": lease.expires_at.isoformat(),
+        }
+
+    async def broadcast_speaking_state(self, room_id: str) -> None:
+        await self.broadcast_room_event(room_id, self._speaking_state(room_id))
+        # also notify host session if any
+        lesson_room = None
+        for lesson_id, rid in self.lesson_room_cache.items():
+            if rid == room_id:
+                lesson_room = lesson_id
+                break
+        if lesson_room:
+            session = self.sockets.get(lesson_room)
+            if session is not None:
+                try:
+                    await _send_json(session.websocket, self._speaking_state(room_id))
+                except Exception:
+                    pass
+
+    async def acquire_speaking(self, *, room_id: str, participant_id: str, display_name: str, connection_id: str, ttl_seconds: int = 20) -> tuple[bool, dict[str, Any]]:
+        now = datetime.now(timezone.utc)
+        async with self.lock:
+            current = self.speaking_leases.get(room_id)
+            if current is not None and current.expires_at > now:
+                if current.participant_id == participant_id and current.connection_id == connection_id:
+                    current.expires_at = now + timedelta(seconds=ttl_seconds)
+                    lease = current
+                    state = self._speaking_state(room_id)
+                    return True, state
+                return False, {
+                    "type": "room.speaking_denied",
+                    "room_id": room_id,
+                    "reason": "busy",
+                    "owner_participant_id": current.participant_id,
+                    "owner_display_name": current.display_name,
+                    "message": f"{current.display_name} is currently speaking. Please wait until the microphone becomes available.",
+                }
+            lease = SpeakingLease(
+                room_id=room_id,
+                participant_id=participant_id,
+                display_name=display_name,
+                connection_id=connection_id,
+                turn_id=uuid.uuid4().hex,
+                lease_id=uuid.uuid4().hex,
+                acquired_at=now,
+                expires_at=now + timedelta(seconds=ttl_seconds),
+            )
+            self.speaking_leases[room_id] = lease
+            state = self._speaking_state(room_id)
+        await self.broadcast_speaking_state(room_id)
+        return True, state
+
+    async def renew_speaking(self, *, room_id: str, participant_id: str, lease_id: str, ttl_seconds: int = 20) -> bool:
+        now = datetime.now(timezone.utc)
+        async with self.lock:
+            current = self.speaking_leases.get(room_id)
+            if current is None or current.lease_id != lease_id or current.participant_id != participant_id:
+                return False
+            if current.expires_at <= now:
+                self.speaking_leases.pop(room_id, None)
+                return False
+            current.expires_at = now + timedelta(seconds=ttl_seconds)
+        return True
+
+    async def release_speaking(self, *, room_id: str, participant_id: str, lease_id: str | None = None) -> bool:
+        async with self.lock:
+            current = self.speaking_leases.get(room_id)
+            if current is None:
+                return False
+            if current.participant_id != participant_id:
+                return False
+            if lease_id and current.lease_id != lease_id:
+                return False
+            self.speaking_leases.pop(room_id, None)
+        await self.broadcast_speaking_state(room_id)
+        return True
+
+    async def expire_speaking_if_needed(self, room_id: str) -> None:
+        now = datetime.now(timezone.utc)
+        expired = False
+        async with self.lock:
+            current = self.speaking_leases.get(room_id)
+            if current is not None and current.expires_at <= now:
+                self.speaking_leases.pop(room_id, None)
+                expired = True
+        if expired:
+            await self.broadcast_speaking_state(room_id)
+
+    def current_speaking_lease(self, room_id: str) -> SpeakingLease | None:
+        lease = self.speaking_leases.get(room_id)
+        if lease is None:
+            return None
+        if lease.expires_at <= datetime.now(timezone.utc):
+            return None
+        return lease
+
+    async def lesson_id_for_room(self, room_id: str) -> str | None:
+        try:
+            from app.db.models import Room as _Room
+            async with session_scope() as db:
+                res = await db.execute(select(_Room.lesson_id).where(_Room.id == room_id))
+                return res.scalar_one_or_none()
+        except Exception:
+            return None
+
+    async def forward_room_audio(self, *, room_id: str, participant_id: str, display_name: str, turn_id: str, pcm_bytes: bytes) -> bool:
+        lease = self.current_speaking_lease(room_id)
+        if lease is None or lease.participant_id != participant_id or lease.turn_id != turn_id:
+            return False
+        lesson_id = await self.lesson_id_for_room(room_id)
+        if not lesson_id:
+            return False
+        session = self.sockets.get(lesson_id)
+        if session is None:
+            return False
+        await session.note_room_speaker(participant_id=participant_id, display_name=display_name, turn_id=turn_id)
+        return await session.ingest_room_audio(pcm_bytes)
 
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)

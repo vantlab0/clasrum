@@ -170,6 +170,8 @@ class _LiveScreenState extends State<LiveScreen>
   late final BlackboardController _boardController;
   late final BoardViewportController _viewportController;
   late final StudentBoardController _studentBoard;
+  bool _pendingBoardSubmission = false;
+  bool _submittingBoard = false;
   final GlobalKey _boardCaptureKey = GlobalKey();
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
@@ -2588,28 +2590,46 @@ class _LiveScreenState extends State<LiveScreen>
     controller.dispose();
     if (text != null && text.trim().isNotEmpty) {
       _studentBoard.sendText(at, text);
-      unawaited(_sendStudentBoardSnapshot());
+      if (mounted) setState(() => _pendingBoardSubmission = true);
     }
   }
 
 
-  Future<void> _sendStudentBoardSnapshot() async {
+  Future<void> _submitBoardWriting() async {
+    if (_submittingBoard || !_pendingBoardSubmission) return;
+    if (mounted) setState(() => _submittingBoard = true);
+    final ok = await _sendStudentBoardSnapshot();
+    if (!mounted) return;
+    setState(() {
+      _submittingBoard = false;
+      if (ok) _pendingBoardSubmission = false;
+    });
+    if (!ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not submit board writing. Please try again.')),
+      );
+    }
+  }
+
+  Future<bool> _sendStudentBoardSnapshot() async {
     try {
       final boundary = _boardCaptureKey.currentContext?.findRenderObject()
           as RenderRepaintBoundary?;
-      if (boundary == null) return;
+      if (boundary == null) return false;
       // Small delay so the latest stroke is painted.
       await Future<void>.delayed(const Duration(milliseconds: 120));
       final image = await boundary.toImage(pixelRatio: 1.0);
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-      if (byteData == null) return;
+      if (byteData == null) return false;
       final bytes = byteData.buffer.asUint8List();
       // Keep payload bounded.
-      if (bytes.length > 1500000) return;
+      if (bytes.length > 1500000) return false;
       final b64 = base64Encode(bytes);
       await widget.client.sendStudentBoardSnapshot(b64);
+      return true;
     } catch (e) {
       debugPrint('[LiveScreen] board snapshot send failed: $e');
+      return false;
     }
   }
   @override
@@ -2697,7 +2717,7 @@ class _LiveScreenState extends State<LiveScreen>
                 if (at != null) {
                   unawaited(_promptStudentText(at));
                 } else if (tool != StudentTool.text) {
-                  unawaited(_sendStudentBoardSnapshot());
+                  if (mounted) setState(() => _pendingBoardSubmission = true);
                 }
               },
               onPanCancel: () {
@@ -2788,6 +2808,9 @@ class _LiveScreenState extends State<LiveScreen>
                   _studentBoard.setTool(StudentTool.move);
                   setState(() => _drawingToolbarUnlocked = false);
                 },
+                canSubmitBoard: _pendingBoardSubmission,
+                submittingBoard: _submittingBoard,
+                onSubmitBoard: () => unawaited(_submitBoardWriting()),
                 micListening: _micPhase == _MicPhase.listening,
                 micBusy: _micPhase == _MicPhase.starting || _micPhase == _MicPhase.submitting,
                 onMicTap: () {

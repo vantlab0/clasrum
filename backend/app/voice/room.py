@@ -188,6 +188,7 @@ class RoomParticipantSession:
                 return
             await self.hub.register_room_participant(self.room_id, self)
             await self._send_initial_state()
+            await _send_json(self.websocket, self.hub._speaking_state(self.room_id))
             while True:
                 message = await self.websocket.receive()
                 if message.get("type") == "websocket.disconnect":
@@ -202,12 +203,46 @@ class RoomParticipantSession:
                         await _send_json(self.websocket, {"type": "pong"})
                     elif msg_type == "room.leave":
                         break
-                    # Participants are listeners/viewers in Phase Two.
-                # Ignore binary audio from participants (no mic mixing).
+                    elif msg_type == "speaking.request":
+                        ok, state = await self.hub.acquire_speaking(
+                            room_id=self.room_id,
+                            participant_id=self.student_id,
+                            display_name=self.display_name or "Participant",
+                            connection_id=self.connection_id,
+                        )
+                        await _send_json(self.websocket, {"type": "room.speaking_granted" if ok else "room.speaking_denied", **({k:v for k,v in state.items() if k!='type'})})
+                        if not ok:
+                            await _send_json(self.websocket, state)
+                    elif msg_type == "speaking.release":
+                        lease_id = str((payload or {}).get("lease_id") or "")
+                        await self.hub.release_speaking(room_id=self.room_id, participant_id=self.student_id, lease_id=lease_id or None)
+                    elif msg_type == "speaking.renew":
+                        lease_id = str((payload or {}).get("lease_id") or "")
+                        ok = await self.hub.renew_speaking(room_id=self.room_id, participant_id=self.student_id, lease_id=lease_id)
+                        if not ok:
+                            await _send_json(self.websocket, {"type": "room.speaking_denied", "room_id": self.room_id, "reason": "expired", "message": "Microphone lease expired."})
+                elif "bytes" in message and message["bytes"] is not None:
+                    lease = self.hub.current_speaking_lease(self.room_id)
+                    if lease is None or lease.participant_id != self.student_id or lease.connection_id != self.connection_id:
+                        continue
+                    await self.hub.forward_room_audio(
+                        room_id=self.room_id,
+                        participant_id=self.student_id,
+                        display_name=self.display_name or "Participant",
+                        turn_id=lease.turn_id,
+                        pcm_bytes=message["bytes"],
+                    )
         except WebSocketDisconnect:
             pass
         except Exception:
             logger.exception("room participant session crashed room=%s", self.room_id)
         finally:
+            # Release lease if this connection owns it.
+            lease = self.hub.current_speaking_lease(self.room_id)
+            if lease is not None and lease.participant_id == self.student_id and lease.connection_id == self.connection_id:
+                try:
+                    await self.hub.release_speaking(room_id=self.room_id, participant_id=self.student_id, lease_id=lease.lease_id)
+                except Exception:
+                    pass
             await self.hub.unregister_room_participant(self.room_id, self.connection_id)
             await self._mark_offline()

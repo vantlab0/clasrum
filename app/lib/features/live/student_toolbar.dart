@@ -24,6 +24,9 @@ class StudentToolbar extends StatelessWidget {
     this.onMicLongPress,
     this.micWaveLevels = const <double>[],
     this.micPulse,
+    this.canSubmitBoard = false,
+    this.submittingBoard = false,
+    this.onSubmitBoard,
   });
 
   final StudentBoardController controller;
@@ -40,6 +43,11 @@ class StudentToolbar extends StatelessWidget {
   final VoidCallback? onMicLongPress;
   final List<double> micWaveLevels;
   final Animation<double>? micPulse;
+
+  /// Explicit board submission (no auto-send).
+  final bool canSubmitBoard;
+  final bool submittingBoard;
+  final VoidCallback? onSubmitBoard;
 
   static const List<(StudentTool, IconData, String)> _tools = <(StudentTool, IconData, String)>[
     (StudentTool.pen, Icons.edit_outlined, 'Pen'),
@@ -109,6 +117,8 @@ class StudentToolbar extends StatelessWidget {
                               selected: controller.tool == tool.$1,
                               onTap: () => controller.setTool(tool.$1),
                             ),
+                          _divider(),
+                          _submitButton(),
                           _divider(),
                           _iconButton(
                             icon: Icons.palette_outlined,
@@ -220,6 +230,37 @@ class StudentToolbar extends StatelessWidget {
       return AnimatedBuilder(animation: pulse!, builder: (context, _) => bars);
     }
     return bars;
+  }
+
+  Widget _submitButton() {
+    final active = canSubmitBoard && !submittingBoard;
+    final color = active ? const Color(0xFF2E9B57) : Colors.white.withValues(alpha: 0.28);
+    return Tooltip(
+      message: submittingBoard
+          ? 'Submitting...'
+          : (canSubmitBoard ? 'Submit writing to AI' : 'Write something to submit'),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 1),
+        child: Material(
+          color: active ? const Color(0xFF2E9B57) : Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            customBorder: const CircleBorder(),
+            onTap: active ? onSubmitBoard : null,
+            child: SizedBox(
+              width: 34,
+              height: 34,
+              child: submittingBoard
+                  ? const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                    )
+                  : Icon(Icons.check, size: 18, color: active ? Colors.white : color),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _iconButton({
