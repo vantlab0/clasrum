@@ -39,6 +39,9 @@ enum RealtimeMessageType {
   billingExhausted,
   sessionRecovering,
   sessionRestored,
+  roomSpeakingState,
+  roomSpeakingGranted,
+  roomSpeakingDenied,
   unknown,
 }
 
@@ -508,6 +511,22 @@ class RealtimeClient extends ChangeNotifier {
     _send(<String, dynamic>{'type': 'mic.diag', 'event': event, ...extra});
   }
 
+  Future<void> sendSpeakingRequest() async {
+    await _send(const {'type': 'speaking.request'});
+  }
+
+  Future<void> sendSpeakingRelease({String? leaseId}) async {
+    await _send({'type': 'speaking.release', if (leaseId != null) 'lease_id': leaseId});
+  }
+
+  Future<void> sendSpeakingRenew({required String leaseId}) async {
+    await _send({'type': 'speaking.renew', 'lease_id': leaseId});
+  }
+
+  Future<void> sendJson(Map<String, dynamic> message) async {
+    await _send(message);
+  }
+
   Future<void> _send(Map<String, dynamic> message) async {
     if (_channel == null || _disposed) return;
     try {
@@ -825,6 +844,12 @@ class RealtimeClient extends ChangeNotifier {
         return RealtimeMessageType.sessionEnded;
       case 'room.connected':
         return RealtimeMessageType.lessonState;
+      case 'room.speaking_state':
+        return RealtimeMessageType.roomSpeakingState;
+      case 'room.speaking_granted':
+        return RealtimeMessageType.roomSpeakingGranted;
+      case 'room.speaking_denied':
+        return RealtimeMessageType.roomSpeakingDenied;
       case 'viewport.focus':
         return RealtimeMessageType.viewportFocus;
       case 'startup.status':

@@ -230,6 +230,7 @@ class LessonTranscriptEntry(IdMixin, Base):
     attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSON, nullable=True)
 
     transcript: Mapped[LessonTranscript] = relationship(back_populates="entries")
 
@@ -485,6 +486,20 @@ class RoomMember(IdMixin, TimestampMixin, Base):
     room: Mapped[Room] = relationship(back_populates="members")
     student: Mapped[User] = relationship("User")
 
+
+
+class RoomSpeakingLease(Base):
+    __tablename__ = "room_speaking_leases"
+
+    room_id: Mapped[str] = mapped_column(String(36), ForeignKey("rooms.id", ondelete="CASCADE"), primary_key=True)
+    participant_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    connection_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    turn_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    lease_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
 class Course(IdMixin, TimestampMixin, Base):
     """A student's learning course (topic library root). Owned by one student."""
