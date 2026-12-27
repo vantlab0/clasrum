@@ -115,9 +115,8 @@ class _LiveScreenState extends State<LiveScreen>
   /// Hands-free mode: the microphone is always open and turns are opened
   /// automatically, so there is no on-screen mic button.
   bool _autoMicEnabled = true;
-  // Hands-free mode keeps drawing tools locked so accidental touches do not
-  // create freehand input; tap the toolbar to unlock intentionally.
-  bool _drawingToolbarUnlocked = false;
+  // Keep drawing tools available by default; user can lock manually if wanted.
+  bool _drawingToolbarUnlocked = true;
 
   /// Browsers require a real user gesture before audio capture can start.
   /// One tap enables the always-on mic; after that there is no mic button.
@@ -1747,12 +1746,37 @@ class _LiveScreenState extends State<LiveScreen>
   }) async {
     if (!mounted || requestId.isEmpty) return;
     if (_connecting || _submittingTurn || _lessonId == null) return;
+    if (serverVad != null) _serverVadEnabled = serverVad;
     if (_micPhase == _MicPhase.listening ||
-        _micPhase == _MicPhase.submitting ||
         _micPhase == _MicPhase.starting) {
+      // Already capturing (often a passive/barge-in listen). Upgrade the
+      // current listen to this question-answer window so the teacher's
+      // question turn is bound to the expected request id.
+      _micUnlockedForQuestion = true;
+      _micBargeInTurn = false;
+      _activeMicRequestId = requestId;
+      _ptt.unlock(requestId);
+      _ptt.activate();
+      _micGate.unlock();
+      _logMic('Microphone question window updated', extra: reason);
+      if (mounted) {
+        setState(() {
+          _error = null;
+          _waitingForTutor = false;
+          if (reason != null && reason.isNotEmpty) {
+            _startupStatusMessage = reason;
+          }
+        });
+      }
+      // Rebind backend turn to this question request without restarting audio.
+      unawaited(
+        widget.client.audioStart(requestId: requestId, reason: reason ?? 'question'),
+      );
       return;
     }
-    if (serverVad != null) _serverVadEnabled = serverVad;
+    if (_micPhase == _MicPhase.submitting) {
+      return;
+    }
     _micUnlockedForQuestion = true;
     _micBargeInTurn = false;
     _activeMicRequestId = requestId;
