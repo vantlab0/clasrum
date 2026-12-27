@@ -321,9 +321,17 @@ class _LiveScreenState extends State<LiveScreen>
           case ConnectionState.connecting:
             break;
           case ConnectionState.interrupted:
-            _error = 'Another device took over this lesson.';
+            _error = null;
+            _waitingForTutor = false;
+            _showToast('Connection interrupted. Reconnecting...');
+            break;
           case ConnectionState.error:
           case ConnectionState.disconnected:
+            // Keep board visible; show a small toast instead of blocking retry UI.
+            _error = null;
+            if (state == ConnectionState.error || state == ConnectionState.disconnected) {
+              _showToast('Connection issue. Reconnecting...');
+            }
             break;
         }
       });
@@ -342,6 +350,19 @@ class _LiveScreenState extends State<LiveScreen>
           _waitingForTutor = true;
           // Do not show a scary centered error for startup delays.
           _error = null;
+        });
+        return;
+      }
+      final isReconnectish = lower.contains('reconnect') ||
+          lower.contains('interrupted') ||
+          lower.contains('connection') ||
+          lower.contains('temporar') ||
+          lower.contains('timed out');
+      if (isReconnectish) {
+        _showToast(message.isNotEmpty ? message : 'Connection interrupted. Reconnecting...');
+        setState(() {
+          _error = null;
+          _waitingForTutor = false;
         });
         return;
       }
@@ -427,6 +448,20 @@ class _LiveScreenState extends State<LiveScreen>
       _viewportController.onViewportSizeChanged(size);
       _scheduleBoardBoundsSync(follow: true);
     });
+  }
+
+  void _showToast(String message) {
+    if (!mounted) return;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    messenger?.hideCurrentSnackBar();
+    messenger?.showSnackBar(
+      SnackBar(
+        content: Text(message),
+        duration: const Duration(seconds: 2),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      ),
+    );
   }
 
   bool get _canRetryConnection {
@@ -967,7 +1002,18 @@ class _LiveScreenState extends State<LiveScreen>
     // modal immediately. Do NOT open the recorder here: browsers keep the
     // audio context suspended until a real user gesture, so background
     // startStream() silently yields zero frames. The modal tap starts it.
-    if (mounted) setState(() => _showMicEnableModal = true);
+    // On reconnect, keep teaching continuity (no modal/reset flash).
+    final isReconnectReady = _receivedTeachingContent || _receivedBoardContent || _firstAiResponseReceived;
+    if (mounted && !isReconnectReady) {
+      setState(() => _showMicEnableModal = true);
+    } else if (mounted && isReconnectReady) {
+      // Quiet background recovery: keep board as-is and continue.
+      _showToast('Reconnected. Continuing lesson...');
+      setState(() {
+        _waitingForTutor = false;
+        _error = null;
+      });
+    }
   }
 
   void _applyBoardSnapshot(Map<String, dynamic> payload) {
@@ -2825,6 +2871,50 @@ class _LiveScreenState extends State<LiveScreen>
                             viewportSize,
                             cameraX: _viewportController.cameraX,
                           ),
+                        ),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: AnimatedBuilder(
+                          animation: _boardController,
+                          builder: (context, _) {
+                            final transform = BoardTransform.fromSize(
+                              viewportSize,
+                              cameraX: _viewportController.cameraX,
+                            );
+                            final labels = <Widget>[];
+                            final seen = <String>{};
+                            for (final element in _boardController.document.elements.values) {
+                              if (!element.isVisible || !element.isStudentOwned) continue;
+                              final name = element.authorDisplayName;
+                              final authorId = element.authorId ?? name;
+                              if (name == null || name.isEmpty) continue;
+                              if (authorId != null && !seen.add(authorId)) continue;
+                              final pos = element.position;
+                              if (pos == null) continue;
+                              final screen = transform.toPixels(pos);
+                              final dx = screen.dx.clamp(0.0, viewportSize.width - 90.0);
+                              final dy = (screen.dy - 18).clamp(0.0, viewportSize.height - 18.0);
+                              labels.add(Positioned(
+                                left: dx,
+                                top: dy,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black54,
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(color: Colors.white24),
+                                  ),
+                                  child: Text(
+                                    name,
+                                    style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                              ));
+                            }
+                            return Stack(children: labels);
+                          },
                         ),
                       ),
                     ),

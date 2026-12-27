@@ -51,6 +51,13 @@ class StudentBoardController extends ChangeNotifier {
   final Map<String, _StudentAction> _bindings = <String, _StudentAction>{};
   int _opCounter = 0;
 
+  // Realtime ink chunking.
+  String? _activeStrokeId;
+  DateTime _lastInkFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _inkSentPointCount = 0;
+  static const int _inkChunkMinPoints = 6;
+  static const Duration _inkChunkMinInterval = Duration(milliseconds: 70);
+
   StudentTool get tool => _tool;
   Color get color => _color;
   double get width => _width;
@@ -106,6 +113,9 @@ class StudentBoardController extends ChangeNotifier {
       default:
         _drawing = true;
         _start = world;
+        _activeStrokeId = _nextOpId('stroke');
+        _lastInkFlushAt = DateTime.fromMillisecondsSinceEpoch(0);
+        _inkSentPointCount = 0;
         _points
           ..clear()
           ..add(world);
@@ -118,6 +128,7 @@ class StudentBoardController extends ChangeNotifier {
     if (_tool == StudentTool.pen || _tool == StudentTool.highlighter) {
       if (_points.isEmpty || (world - _points.last).distance > 0.0015) {
         _points.add(world);
+        _maybeFlushInkChunk(force: false);
       }
     } else if (_tool == StudentTool.eraser) {
       _points.add(world);
@@ -133,6 +144,62 @@ class StudentBoardController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _maybeFlushInkChunk({required bool force}) {
+    if (!(_tool == StudentTool.pen || _tool == StudentTool.highlighter)) return;
+    final unsent = _points.length - _inkSentPointCount;
+    if (unsent < 2) return;
+    final now = DateTime.now();
+    if (!force) {
+      if (unsent < _inkChunkMinPoints) return;
+      if (now.difference(_lastInkFlushAt) < _inkChunkMinInterval) return;
+    }
+    final start = _inkSentPointCount == 0 ? 0 : (_inkSentPointCount - 1);
+    final chunk = List<Offset>.of(_points.sublist(start));
+    if (chunk.length < 2) return;
+    _sendInkChunk(chunk);
+    _inkSentPointCount = _points.length;
+    _lastInkFlushAt = now;
+  }
+
+  void _sendInkChunk(List<Offset> points, {bool finalChunk = false}) {
+    if (points.length < 2) return;
+    final strokeId = _activeStrokeId ?? _nextOpId('stroke');
+    final opId = _nextOpId('ink');
+    final op = <String, dynamic>{
+      'op': 'ink',
+      'op_id': opId,
+      'tool': _tool == StudentTool.highlighter ? 'highlighter' : 'pen',
+      'points': <Map<String, double>>[
+        for (final point in points) {'x': point.dx, 'y': point.dy},
+      ],
+      'color': _hex(_color),
+      'width': _width,
+    };
+    // stroke_id is not in the wire schema; keep local grouping by action only.
+    sendOp(op);
+    _pushInkChunk(op, strokeId: strokeId);
+  }
+
+  void _pushInkChunk(Map<String, dynamic> op, {required String strokeId}) {
+    // Group chunks for same active stroke into one undo action.
+    if (_undo.isNotEmpty) {
+      final last = _undo.last;
+      if (last.kind == _ActionKind.create && last.strokeId == strokeId) {
+        last.chunkOps.add(op);
+        _registerActionOp(op, last);
+        notifyListeners();
+        return;
+      }
+    }
+    final action = _StudentAction(kind: _ActionKind.create, createOp: op, strokeId: strokeId)
+      ..chunkOps.add(op);
+    _undo.add(action);
+    _redo.clear();
+    _register(action);
+    if (_undo.length > 60) _undo.removeAt(0);
+    notifyListeners();
+  }
+
   /// Finishes the gesture. Returns a text position when the text tool is
   /// active, so the caller can show its editor.
   Offset? pointerUp() {
@@ -145,7 +212,18 @@ class StudentBoardController extends ChangeNotifier {
     switch (_tool) {
       case StudentTool.pen:
       case StudentTool.highlighter:
-        if (points.length >= 2) _createInk(points);
+        final sent = _inkSentPointCount;
+        if (points.length >= 2) {
+          if (sent == 0) {
+            _sendInkChunk(points, finalChunk: true);
+          } else if (points.length - sent >= 1) {
+            final start = (sent - 1).clamp(0, points.length - 1);
+            final tail = List<Offset>.of(points.sublist(start));
+            if (tail.length >= 2) _sendInkChunk(tail, finalChunk: true);
+          }
+        }
+        _activeStrokeId = null;
+        _inkSentPointCount = 0;
       case StudentTool.line:
       case StudentTool.rectangle:
       case StudentTool.ellipse:
@@ -277,10 +355,15 @@ class StudentBoardController extends ChangeNotifier {
     for (final op in <Map<String, dynamic>?>[
       action.createOp,
       ...action.restoreOps,
+      ...action.chunkOps,
     ]) {
-      final id = op?['op_id']?.toString();
-      if (id != null) _bindings[id] = action;
+      _registerActionOp(op, action);
     }
+  }
+
+  void _registerActionOp(Map<String, dynamic>? op, _StudentAction action) {
+    final id = op?['op_id']?.toString();
+    if (id != null) _bindings[id] = action;
   }
 
   /// Binds a server-created element id to the action that produced it.
@@ -327,12 +410,24 @@ class StudentBoardController extends ChangeNotifier {
     final action = _redo.removeLast();
     switch (action.kind) {
       case _ActionKind.create:
-        final original = action.createOp;
-        if (original == null) return;
-        final op = Map<String, dynamic>.of(original)
-          ..['op_id'] = _nextOpId('redo');
-        sendOp(op);
-        action.createOp = op;
+        if (action.chunkOps.isNotEmpty) {
+          final newChunks = <Map<String, dynamic>>[];
+          for (final original in action.chunkOps) {
+            final op = Map<String, dynamic>.of(original)..['op_id'] = _nextOpId('redo');
+            newChunks.add(op);
+            sendOp(op);
+          }
+          action.chunkOps
+            ..clear()
+            ..addAll(newChunks);
+          action.createOp = newChunks.isNotEmpty ? newChunks.last : action.createOp;
+        } else {
+          final original = action.createOp;
+          if (original == null) return;
+          final op = Map<String, dynamic>.of(original)..['op_id'] = _nextOpId('redo');
+          sendOp(op);
+          action.createOp = op;
+        }
       case _ActionKind.erase:
         if (action.elementIds.isEmpty) return;
         sendOp(<String, dynamic>{
@@ -459,6 +554,7 @@ class _StudentAction {
     this.elementId,
     this.from,
     this.to,
+    this.strokeId,
   }) : elementIds = elementIds ?? <String>[];
 
   final _ActionKind kind;
@@ -468,4 +564,6 @@ class _StudentAction {
   final String? elementId;
   final Offset? from;
   final Offset? to;
+  final String? strokeId;
+  final List<Map<String, dynamic>> chunkOps = <Map<String, dynamic>>[];
 }

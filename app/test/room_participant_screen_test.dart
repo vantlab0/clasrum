@@ -31,9 +31,8 @@ void main() {
     await tester.pump();
 
     expect(find.text('Algebra'), findsOneWidget);
-    expect(find.text('Draw'), findsOneWidget);
-    expect(find.text('Submit'), findsOneWidget);
-    expect(find.text('Speak'), findsOneWidget);
-    expect(find.text('Leave'), findsOneWidget);
+    // Full-screen classroom UI: leave control and participant status visible.
+    expect(find.byIcon(Icons.arrow_back), findsOneWidget);
+    expect(find.textContaining('participants'), findsOneWidget);
   });
 }

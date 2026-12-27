@@ -230,6 +230,36 @@ class RoomParticipantSession:
                                 display_name=self.display_name or "Participant",
                                 image_base64=image,
                             )
+                    elif msg_type == "board.student_op":
+                        op = (payload or {}).get("operation")
+                        if isinstance(op, dict):
+                            ok, err = await self.hub.submit_room_board_student_op(
+                                room_id=self.room_id,
+                                participant_id=self.student_id,
+                                display_name=self.display_name or "Participant",
+                                operation=op,
+                                author_role="participant",
+                            )
+                            if not ok:
+                                await _send_json(self.websocket, {"type": "error", "code": "board_op_rejected", "message": err or "Annotation could not be saved"})
+                    elif msg_type == "board.request_snapshot":
+                        if self.lesson_id:
+                            async with session_scope() as db:
+                                lesson = await db.get(Lesson, self.lesson_id)
+                                if lesson is not None:
+                                    board = await get_board_snapshot(db, lesson, include_events=True)
+                                    await _send_json(self.websocket, {"type": "board.snapshot", "board": board})
+                    elif msg_type == "board.backfill":
+                        if self.lesson_id:
+                            after = int((payload or {}).get("after_sequence") or 0)
+                            async with session_scope() as db:
+                                events = await self.hub.board.get_events(db, self.lesson_id, after_sequence=after)
+                            await _send_json(self.websocket, {
+                                "type": "board.events",
+                                "events": [e.to_envelope() for e in events],
+                                "from_sequence": after + 1,
+                                "to_sequence": events[-1].sequence if events else after,
+                            })
                 elif "bytes" in message and message["bytes"] is not None:
                     lease = await self.hub.current_speaking_lease_async(self.room_id)
                     if lease is None or lease.participant_id != self.student_id or lease.connection_id != self.connection_id:

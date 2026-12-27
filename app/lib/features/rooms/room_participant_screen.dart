@@ -9,11 +9,14 @@ import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../blackboard/blackboard.dart';
+import '../../blackboard/model/board_transform.dart';
+import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../core/config.dart';
 import '../../core/storage.dart';
-import '../../core/theme.dart';
 import '../live/ai_pcm_player.dart';
 import '../live/student_board_controller.dart';
+import '../live/student_toolbar.dart';
+import '../live/widgets/tutor_avatar_overlay.dart';
 
 class RoomParticipantScreen extends StatefulWidget {
   const RoomParticipantScreen({
@@ -31,11 +34,13 @@ class RoomParticipantScreen extends StatefulWidget {
   State<RoomParticipantScreen> createState() => _RoomParticipantScreenState();
 }
 
-class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
+class _RoomParticipantScreenState extends State<RoomParticipantScreen>
+    with TickerProviderStateMixin {
   WebSocketChannel? _channel;
   StreamSubscription<dynamic>? _sub;
   final BlackboardController _board = BlackboardController();
   late final StudentBoardController _studentBoard;
+  late final BoardViewportController _viewportController;
   final GlobalKey _boardCaptureKey = GlobalKey();
   final AiPcmPlayer _player = AiPcmPlayer();
   String _status = 'Connecting...';
@@ -56,19 +61,41 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
   bool _drawMode = false;
   bool _pendingBoardSubmission = false;
   bool _submittingBoard = false;
-  final List<List<Offset>> _localStrokes = <List<Offset>>[];
+  Size _lastViewportSize = const Size(1280, 720);
+  int _lastSequence = 0;
+  bool _manualLeave = false;
+  Timer? _reconnectTimer;
+  int _reconnectAttempts = 0;
 
   @override
   void initState() {
     super.initState();
+    _viewportController = BoardViewportController(tickerProvider: this);
     _studentBoard = StudentBoardController(
-      sendOp: (_) {},
+      sendOp: _sendStudentOp,
       document: () => _board.document,
     );
+    _studentBoard.addListener(_onStudentBoardChanged);
     _participantCount = (widget.room['participant_count'] as num?)?.toInt() ?? 0;
     _roomStatus = widget.room['status'] as String?;
     _lessonId = widget.room['lesson_id'] as String?;
     _connect();
+  }
+
+  void _onStudentBoardChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _sendStudentOp(Map<String, dynamic> operation) {
+    _send({'type': 'board.student_op', 'operation': operation});
+  }
+
+  void _send(Map<String, dynamic> message) {
+    final channel = _channel;
+    if (channel == null) return;
+    try {
+      channel.sink.add(jsonEncode(message));
+    } catch (_) {}
   }
 
   Future<void> _ensurePlayer(int sampleRate) async {
@@ -88,8 +115,27 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
     _channel = WebSocketChannel.connect(uri);
     _sub = _channel!.stream.listen(_onData, onError: (_) {
       if (mounted && !_ended) setState(() => _status = 'Connection error');
+      _scheduleReconnect();
     }, onDone: () {
       if (mounted && !_ended) setState(() => _status = 'Disconnected');
+      _scheduleReconnect();
+    });
+  }
+
+  void _scheduleReconnect() {
+    if (_manualLeave || _ended) return;
+    _reconnectTimer?.cancel();
+    final delay = Duration(seconds: (2 + _reconnectAttempts).clamp(2, 8));
+    _reconnectAttempts = (_reconnectAttempts + 1).clamp(0, 10);
+    _reconnectTimer = Timer(delay, () {
+      if (_manualLeave || _ended || !mounted) return;
+      try { _sub?.cancel(); } catch (_) {}
+      try { _channel?.sink.close(); } catch (_) {}
+      _connect();
+      Future<void>.delayed(const Duration(milliseconds: 600), () {
+        if (_manualLeave || _ended) return;
+        _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
+      });
     });
   }
 
@@ -135,19 +181,28 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
           if (snap is Map) {
             doc = BoardDocument.fromJson(snap.cast<String, dynamic>());
           }
-          final events = (b['events'] as List?) ?? const [];
+          final events = (b['board_events'] as List?) ?? (b['events'] as List?) ?? const [];
           final parsed = <BoardEvent>[];
           for (final e in events) {
-            if (e is Map) parsed.add(BoardEvent.fromJson(e.cast<String, dynamic>()));
+            if (e is Map) {
+              final ev = BoardEvent.fromJson(e.cast<String, dynamic>());
+              parsed.add(ev);
+              if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
+            }
           }
           _board.loadSnapshot(doc);
           if (parsed.isNotEmpty) _board.enqueueAll(parsed);
+          final ls = (b['last_sequence'] as num?)?.toInt();
+          if (ls != null && ls > _lastSequence) _lastSequence = ls;
         }
         break;
       case 'board.event':
         final event = msg['event'];
         if (event is Map) {
-          _board.enqueue(BoardEvent.fromJson(event.cast<String, dynamic>()));
+          final ev = BoardEvent.fromJson(event.cast<String, dynamic>());
+          _studentBoard.onBoardEvent(ev);
+          _board.enqueue(ev);
+          if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
         }
         break;
       case 'board.events':
@@ -155,7 +210,12 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
         if (events is List) {
           final parsed = <BoardEvent>[];
           for (final e in events) {
-            if (e is Map) parsed.add(BoardEvent.fromJson(e.cast<String, dynamic>()));
+            if (e is Map) {
+              final ev = BoardEvent.fromJson(e.cast<String, dynamic>());
+              _studentBoard.onBoardEvent(ev);
+              parsed.add(ev);
+              if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
+            }
           }
           if (parsed.isNotEmpty) _board.enqueueAll(parsed);
         }
@@ -166,10 +226,10 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
           final sampleRate = (msg['sample_rate'] as num?)?.toInt() ?? 24000;
           await _ensurePlayer(sampleRate);
           final bytes = base64Decode(b64);
-          final data = bytes.buffer.asByteData();
+          final dataBytes = bytes.buffer.asByteData();
           final samples = Int16List(bytes.length ~/ 2);
           for (var i = 0; i < samples.length; i++) {
-            samples[i] = data.getInt16(i * 2, Endian.little);
+            samples[i] = dataBytes.getInt16(i * 2, Endian.little);
           }
           await _player.feed(samples);
         }
@@ -211,7 +271,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
       return;
     }
     setState(() => _requestingMic = true);
-    _channel?.sink.add(jsonEncode({'type': 'speaking.request'}));
+    _send({'type': 'speaking.request'});
   }
 
   Future<void> _startMic() async {
@@ -238,7 +298,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
     _leaseRenewTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       final id = _leaseId;
       if (id == null) return;
-      _channel?.sink.add(jsonEncode({'type': 'speaking.renew', 'lease_id': id}));
+      _send({'type': 'speaking.renew', 'lease_id': id});
     });
   }
 
@@ -251,13 +311,16 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
     final leaseId = _leaseId;
     _leaseId = null;
     if (leaseId != null) {
-      _channel?.sink.add(jsonEncode({'type': 'speaking.release', 'lease_id': leaseId}));
+      _send({'type': 'speaking.release', 'lease_id': leaseId});
     }
     if (mounted) setState(() { _micActive = false; _requestingMic = false; });
   }
 
   Offset _worldOf(Offset local) {
-    return local; // simplified; board is rendered in view coordinates
+    final size = _lastViewportSize;
+    final transform = BoardTransform.fromSize(size, cameraX: _viewportController.cameraX);
+    final point = transform.toWorld(local);
+    return Offset(point.x, point.y);
   }
 
   Future<void> _submitBoardWriting() async {
@@ -273,7 +336,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
       final bytes = byteData.buffer.asUint8List();
       if (bytes.length > 1500000) throw Exception('too large');
       final b64 = base64Encode(bytes);
-      _channel?.sink.add(jsonEncode({'type': 'board.student_snapshot', 'image_base64': b64}));
+      _send({'type': 'board.student_snapshot', 'image_base64': b64});
       if (!mounted) return;
       setState(() { _submittingBoard = false; _pendingBoardSubmission = false; });
     } catch (_) {
@@ -284,8 +347,10 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
   }
 
   Future<void> _leave() async {
+    _manualLeave = true;
+    _reconnectTimer?.cancel();
     await _releaseMic();
-    try { _channel?.sink.add(jsonEncode({'type': 'room.leave'})); } catch (_) {}
+    try { _send({'type': 'room.leave'}); } catch (_) {}
     await _sub?.cancel();
     await _channel?.sink.close();
     try { await _player.release(); } catch (_) {}
@@ -294,13 +359,17 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
 
   @override
   void dispose() {
+    _manualLeave = true;
+    _reconnectTimer?.cancel();
     _leaseRenewTimer?.cancel();
     _micSub?.cancel();
     _recorder.dispose();
     _sub?.cancel();
     _channel?.sink.close();
     _player.release();
+    _studentBoard.removeListener(_onStudentBoardChanged);
     _studentBoard.dispose();
+    _viewportController.dispose();
     _board.dispose();
     super.dispose();
   }
@@ -309,137 +378,239 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen> {
   Widget build(BuildContext context) {
     final topic = (widget.room['topic'] as String?) ?? 'Classroom';
     return Scaffold(
-      backgroundColor: AppColors.background,
-      appBar: AppBar(
-        title: Text(topic, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: [TextButton(onPressed: _leave, child: const Text('Leave'))],
-      ),
-      body: Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Row(
-              children: [
-                Expanded(child: Text(_status, style: const TextStyle(color: AppColors.mediumGraphite))),
-                Text(
-                  '${_speaking ? "Tutor speaking" : (_listening ? "Listening" : "Live")} · $_participantCount participants',
-                  style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                Expanded(child: Text(_speakingStatus, style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12))),
-                FilledButton.icon(
-                  onPressed: _ended ? null : _requestMic,
-                  icon: Icon(_micActive ? Icons.mic_off : Icons.mic),
-                  label: Text(_micActive ? 'Release mic' : (_requestingMic ? 'Requesting...' : 'Speak')),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-            child: Row(
-              children: [
-                OutlinedButton.icon(
-                  onPressed: _ended ? null : () => setState(() => _drawMode = !_drawMode),
-                  icon: Icon(_drawMode ? Icons.edit_off : Icons.edit),
-                  label: Text(_drawMode ? 'Drawing on' : 'Draw'),
-                ),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: (!_drawMode || _ended || !_pendingBoardSubmission || _submittingBoard) ? null : _submitBoardWriting,
-                  icon: _submittingBoard
-                      ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                      : const Icon(Icons.check, color: Colors.white),
-                  label: Text(_submittingBoard ? 'Submitting...' : 'Submit'),
-                ),
-                const SizedBox(width: 8),
-                if (_drawMode)
-                  const Expanded(child: Text('Draw, then tap check to submit to AI.', style: TextStyle(fontSize: 12, color: AppColors.mediumGraphite))),
-              ],
-            ),
-          ),
-          if (_ended)
-            const Padding(
-              padding: EdgeInsets.all(12),
-              child: Text('This classroom has ended.', style: TextStyle(color: AppColors.darkGraphite)),
-            ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
-                child: ColoredBox(
-                  color: Colors.white,
-                  child: RepaintBoundary(
-                    key: _boardCaptureKey,
-                    child: GestureDetector(
-                      onPanStart: _drawMode ? (d) {
-                        _studentBoard.pointerDown(_worldOf(d.localPosition));
-                      } : null,
-                      onPanUpdate: _drawMode ? (d) {
-                        _studentBoard.pointerMove(_worldOf(d.localPosition));
-                      } : null,
-                      onPanEnd: _drawMode ? (_) {
-                        final pts = List<Offset>.from(_studentBoard.pendingPoints);
-                        _studentBoard.pointerUp();
-                        if (pts.length > 1) _localStrokes.add(pts);
-                        setState(() => _pendingBoardSubmission = true);
-                      } : null,
-                      child: Stack(
-                        children: [
-                          BlackboardView(controller: _board),
-                          Positioned.fill(
-                            child: IgnorePointer(
-                              ignoring: !_drawMode,
-                              child: CustomPaint(painter: _StrokePainter(_studentBoard, _localStrokes)),
+      backgroundColor: const Color(0xFF0F1115),
+      body: SafeArea(
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: LayoutBuilder(builder: (context, constraints) {
+                _lastViewportSize = Size(constraints.maxWidth, constraints.maxHeight);
+                return RepaintBoundary(
+                  key: _boardCaptureKey,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onPanStart: _drawMode ? (d) {
+                      final world = _worldOf(d.localPosition);
+                      if (_studentBoard.tool == StudentTool.text) {
+                        _promptStudentText(world);
+                        return;
+                      }
+                      _studentBoard.pointerDown(world);
+                    } : null,
+                    onPanUpdate: _drawMode ? (d) {
+                      if (_studentBoard.tool == StudentTool.text) return;
+                      _studentBoard.pointerMove(_worldOf(d.localPosition));
+                    } : null,
+                    onPanEnd: _drawMode ? (_) {
+                      if (_studentBoard.tool == StudentTool.text) return;
+                      _studentBoard.pointerUp();
+                      setState(() => _pendingBoardSubmission = true);
+                    } : null,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        BlackboardView(controller: _board, viewportController: _viewportController),
+                        IgnorePointer(
+                          child: CustomPaint(
+                            painter: _PendingStrokePainter(
+                              controller: _studentBoard,
+                              viewport: _lastViewportSize,
+                              cameraX: _viewportController.cameraX,
                             ),
                           ),
+                        ),
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: _AuthorLabelOverlay(
+                              controller: _board,
+                              viewport: _lastViewportSize,
+                              cameraX: _viewportController.cameraX,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              }),
+            ),
+            Positioned(
+              top: 10,
+              left: 12,
+              right: 12,
+              child: Row(
+                children: [
+                  IconButton(
+                    onPressed: _leave,
+                    icon: const Icon(Icons.arrow_back, color: Colors.white),
+                  ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(topic, maxLines: 1, overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w600)),
+                        Text(
+                          '${_ended ? "Class ended" : (_speaking ? "Tutor speaking" : "Live")} · $_participantCount participants · $_status',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white70, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(color: Colors.black45, borderRadius: BorderRadius.circular(999)),
+                    child: Text(_speakingStatus, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+                  ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: 72,
+              right: 16,
+              child: TutorAvatarOverlay(level: _speaking ? 0.7 : 0.0, speaking: _speaking, size: 120),
+            ),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 8,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (_drawMode)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Wrap(
+                        spacing: 8,
+                        children: [
+                          ChoiceChip(label: const Text('Pen'), selected: _studentBoard.tool == StudentTool.pen, onSelected: (_) => _studentBoard.setTool(StudentTool.pen)),
+                          ChoiceChip(label: const Text('Eraser'), selected: _studentBoard.tool == StudentTool.eraser, onSelected: (_) => _studentBoard.setTool(StudentTool.eraser)),
+                          ChoiceChip(label: const Text('Text'), selected: _studentBoard.tool == StudentTool.text, onSelected: (_) => _studentBoard.setTool(StudentTool.text)),
+                          ActionChip(label: const Text('Undo'), onPressed: _studentBoard.canUndo ? () => _studentBoard.undo() : null),
                         ],
                       ),
                     ),
+                  StudentToolbar(
+                    controller: _studentBoard,
+                    locked: !_drawMode,
+                    onUnlock: () => setState(() => _drawMode = true),
+                    onLock: () => setState(() => _drawMode = false),
+                    micListening: _micActive,
+                    micBusy: _requestingMic,
+                    onMicTap: _ended ? null : _requestMic,
+                    canSubmitBoard: _drawMode && _pendingBoardSubmission && !_submittingBoard && !_ended,
+                    submittingBoard: _submittingBoard,
+                    onSubmitBoard: _submitBoardWriting,
                   ),
-                ),
+                ],
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
+
+  Future<void> _promptStudentText(Offset at) async {
+    final controller = TextEditingController();
+    final text = await showDialog<String>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Add text'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Write a note'),
+          onSubmitted: (value) => Navigator.of(dialogContext).pop(value),
+        ),
+        actions: <Widget>[
+          TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(dialogContext).pop(controller.text), child: const Text('Add')),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (text != null && text.trim().isNotEmpty) {
+      _studentBoard.sendText(at, text);
+      if (mounted) setState(() => _pendingBoardSubmission = true);
+    }
+  }
 }
 
-
-class _StrokePainter extends CustomPainter {
-  _StrokePainter(this.controller, this.committed) : super(repaint: controller);
+class _PendingStrokePainter extends CustomPainter {
+  _PendingStrokePainter({required this.controller, required this.viewport, required this.cameraX}) : super(repaint: controller);
   final StudentBoardController controller;
-  final List<List<Offset>> committed;
+  final Size viewport;
+  final double cameraX;
+
   @override
   void paint(Canvas canvas, Size size) {
+    final pts = controller.pendingPoints;
+    if (pts.length < 2) return;
+    final transform = BoardTransform.fromSize(viewport, cameraX: cameraX);
     final paint = Paint()
       ..color = controller.color
       ..style = PaintingStyle.stroke
       ..strokeWidth = controller.width
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
-    for (final stroke in committed) {
-      if (stroke.length < 2) continue;
-      final path = Path()..moveTo(stroke.first.dx, stroke.first.dy);
-      for (final p in stroke.skip(1)) { path.lineTo(p.dx, p.dy); }
-      canvas.drawPath(path, paint);
+    final path = Path()..moveTo(transform.toPixels(BoardPoint(pts.first.dx, pts.first.dy)).dx, transform.toPixels(BoardPoint(pts.first.dx, pts.first.dy)).dy);
+    for (final p in pts.skip(1)) {
+      final sp = transform.toPixels(BoardPoint(p.dx, p.dy));
+      path.lineTo(sp.dx, sp.dy);
     }
-    final pts = controller.pendingPoints;
-    if (pts.length > 1) {
-      final path = Path()..moveTo(pts.first.dx, pts.first.dy);
-      for (final p in pts.skip(1)) { path.lineTo(p.dx, p.dy); }
-      canvas.drawPath(path, paint);
-    }
+    canvas.drawPath(path, paint);
   }
+
   @override
-  bool shouldRepaint(covariant _StrokePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _PendingStrokePainter oldDelegate) =>
+      oldDelegate.viewport != viewport || oldDelegate.cameraX != cameraX;
+}
+
+class _AuthorLabelOverlay extends StatelessWidget {
+  const _AuthorLabelOverlay({required this.controller, required this.viewport, required this.cameraX});
+  final BlackboardController controller;
+  final Size viewport;
+  final double cameraX;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: controller,
+      builder: (context, _) {
+        final transform = BoardTransform.fromSize(viewport, cameraX: cameraX);
+        final labels = <Widget>[];
+        final seen = <String>{};
+        for (final element in controller.document.elements.values) {
+          if (!element.isVisible || !element.isStudentOwned) continue;
+          final name = element.authorDisplayName;
+          final authorId = element.authorId ?? name;
+          if (name == null || name.isEmpty) continue;
+          if (authorId != null && !seen.add(authorId)) continue;
+          final pos = element.position;
+          if (pos == null) continue;
+          final screen = transform.toPixels(pos);
+          final dx = screen.dx.clamp(0.0, viewport.width - 80.0);
+          final dy = (screen.dy - 18).clamp(0.0, viewport.height - 18.0);
+          labels.add(Positioned(
+            left: dx,
+            top: dy,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: Colors.black54,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: Colors.white24),
+              ),
+              child: Text(name, style: const TextStyle(color: Colors.white70, fontSize: 10, fontWeight: FontWeight.w600)),
+            ),
+          ));
+        }
+        return Stack(children: labels);
+      },
+    );
+  }
 }
