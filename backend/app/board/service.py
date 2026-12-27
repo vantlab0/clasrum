@@ -332,7 +332,11 @@ class BoardEventRecord:
         )
 
     def to_envelope(self) -> dict[str, Any]:
-        return {
+        payload = self.payload if isinstance(self.payload, dict) else {}
+        author_id = payload.get("author_id")
+        author_name = payload.get("author_display_name")
+        room_id = payload.get("room_id")
+        env = {
             "event_id": self.event_id,
             "session_id": self.session_id,
             "sequence": self.sequence,
@@ -344,8 +348,16 @@ class BoardEventRecord:
             "depends_on": list(self.depends_on),
             "source": self.source,
             "animate": self.animate,
-            **({"sync": dict(self.sync)} if self.sync else {}),
         }
+        if author_id:
+            env["author_id"] = str(author_id)
+        if author_name:
+            env["author_display_name"] = str(author_name)
+        if room_id:
+            env["room_id"] = str(room_id)
+        if self.sync:
+            env["sync"] = dict(self.sync)
+        return env
 
     def to_tool_result(self) -> dict[str, Any]:
         return {

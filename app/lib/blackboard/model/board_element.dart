@@ -106,6 +106,27 @@ class BoardElement {
   /// Student-authored annotation (the backend stamps this; it is not visual).
   bool get isStudentOwned => payload['owner'] == 'student';
 
+  String? get authorId {
+    final raw = payload['author_id'] ?? payload['authorId'];
+    if (raw == null) return null;
+    final v = raw.toString().trim();
+    return v.isEmpty ? null : v;
+  }
+
+  String? get authorDisplayName {
+    final raw = payload['author_display_name'] ?? payload['authorDisplayName'] ?? payload['author_name'];
+    if (raw == null) return null;
+    final v = raw.toString().trim();
+    return v.isEmpty ? null : v;
+  }
+
+  String? get roomId {
+    final raw = payload['room_id'] ?? payload['roomId'];
+    if (raw == null) return null;
+    final v = raw.toString().trim();
+    return v.isEmpty ? null : v;
+  }
+
   /// Optional animation metadata from the backend (e.g. `duration_ms`).
   final Map<String, dynamic> animation;
 

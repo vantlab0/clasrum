@@ -164,6 +164,37 @@ def is_student_owned(element: dict[str, Any]) -> bool:
     return payload.get("owner") == "student" or element.get("owner") == "student"
 
 
+def author_id_of(element: dict[str, Any]) -> str | None:
+    payload = element.get("payload") or {}
+    raw = payload.get("author_id") or element.get("author_id")
+    if raw is None:
+        return None
+    value = str(raw).strip()
+    return value or None
+
+
+def is_owned_by(element: dict[str, Any], author_id: str | None) -> bool:
+    """True when *element* is a student annotation owned by *author_id*.
+
+    Legacy student elements (no author_id) are treated as owned by the generic
+    student role only when no explicit author_id is being enforced by a caller
+    that passes None; callers enforcing a specific author should pass that
+    author's id and will not match legacy anonymous elements.
+    """
+    if not is_student_owned(element):
+        return False
+    owner = author_id_of(element)
+    if author_id is None:
+        # No specific author context: any student-owned element qualifies.
+        return True
+    if owner is None:
+        # Legacy anonymous student element: do not allow another participant to
+        # claim/mutate it implicitly except explicit host moderation paths (none
+        # here). Returning False is the safe default.
+        return False
+    return owner == str(author_id)
+
+
 def finite_point(point: Point) -> bool:
     return math.isfinite(point.x) and math.isfinite(point.y)
 
@@ -177,7 +208,9 @@ __all__ = [
     "StudentOp",
     "StudentOpEnvelope",
     "TextOp",
+    "author_id_of",
     "ink_payload",
+    "is_owned_by",
     "is_student_owned",
     "shape_event",
     "text_payload",

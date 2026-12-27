@@ -237,6 +237,156 @@ class _ToolCall:
     task: asyncio.Task[None] | None = None
 
 
+def _scoped_student_event_id(lesson_id: str, author_id: str, op_id: str, suffix: str = "") -> str:
+    import hashlib
+    raw = f"{lesson_id}:{author_id}:{op_id}:{suffix}".encode("utf-8", errors="ignore")
+    return "evt_s_" + hashlib.sha1(raw).hexdigest()[:40]
+
+
+async def apply_student_board_operation(
+    *,
+    board: BoardService,
+    lesson_id: str,
+    operation: Any,
+    author_id: str,
+    author_display_name: str,
+    author_role: str = "participant",
+    room_id: str | None = None,
+    grok_session: Any = None,
+) -> tuple[bool, str | None]:
+    """Validate, stamp ownership, persist and broadcast one student board op.
+
+    The server is the source of truth for author identity. Client-provided
+    identity fields inside the operation are ignored/overwritten.
+    """
+    from pydantic import ValidationError
+
+    from app.board import student_ops as sop
+    from app.db.constants import BoardEventSource
+
+    try:
+        envelope = sop.StudentOpEnvelope.model_validate(operation)
+    except ValidationError as exc:
+        return False, f"invalid student operation: {exc.errors()[0].get('msg', 'invalid')}"
+    op = envelope.root
+    author_name = (author_display_name or "Participant").strip()[:80] or "Participant"
+    author_id = str(author_id or "").strip()
+    if not author_id:
+        return False, "missing author identity"
+
+    def stamp(payload: dict[str, Any]) -> dict[str, Any]:
+        out = dict(payload)
+        out["author_id"] = author_id
+        out["author_display_name"] = author_name
+        out["author_role"] = author_role
+        if room_id:
+            out["room_id"] = room_id
+        out["owner"] = "student"
+        return out
+
+    try:
+        async with layout.board_layout_lock(lesson_id):
+            async with session_scope() as db:
+                document = await board.reconstruct_document(db, lesson_id)
+                index = {
+                    str(e.get("element_id")): e
+                    for e in document.get("elements", [])
+                    if isinstance(e, Mapping)
+                }
+                event_id = _scoped_student_event_id(lesson_id, author_id, op.op_id)
+
+                async def append(event_type: str, payload: dict[str, Any], *, element_id: str | None = None, key: str = event_id) -> None:
+                    await board.append_event(
+                        db, lesson_id, event_type, stamp(payload),
+                        element_id=element_id,
+                        source=BoardEventSource.STUDENT,
+                        animate=False,
+                        event_id=key,
+                    )
+
+                student_note: str | None = None
+                if isinstance(op, sop.InkOp):
+                    payload = sop.ink_payload(op)
+                    await append("draw_path", payload)
+                    pts = payload.get("points") if isinstance(payload.get("points"), list) else []
+                    student_note = f"[Student {author_name} drew on the board]: freehand ink stroke ({len(pts)} points)."
+                elif isinstance(op, sop.ShapeOp):
+                    event_type, payload = sop.shape_event(op)
+                    await append(event_type, payload)
+                    shape = payload.get("shape") or event_type.replace("draw_", "")
+                    student_note = f"[Student {author_name} drew on the board]: {shape}."
+                elif isinstance(op, sop.TextOp):
+                    payload = sop.text_payload(op)
+                    await append("write_text", payload)
+                    student_text = str(payload.get("text") or "").strip()
+                    if student_text:
+                        student_note = f"[Student {author_name} wrote on the board]: {student_text}"
+                elif isinstance(op, sop.EraseOp):
+                    erased_any = False
+                    for target in op.element_ids:
+                        element = index.get(target)
+                        if element is None or element.get("removed_at_sequence") is not None:
+                            continue
+                        if not sop.is_student_owned(element):
+                            return False, "Teacher content cannot be erased."
+                        if not sop.is_owned_by(element, author_id):
+                            return False, "You can only erase your own annotations."
+                        await append(
+                            "erase_element", {"author_id": author_id, "author_display_name": author_name, "owner": "student"}, element_id=target,
+                            key=_scoped_student_event_id(lesson_id, author_id, op.op_id, target),
+                        )
+                        erased_any = True
+                    if not erased_any:
+                        pass
+                elif isinstance(op, sop.MoveOp):
+                    element = index.get(op.element_id)
+                    if element is None:
+                        return False, "Annotation not found."
+                    if not sop.is_student_owned(element):
+                        return False, "Teacher content cannot be moved."
+                    if not sop.is_owned_by(element, author_id):
+                        return False, "You can only move your own annotations."
+                    await append(
+                        "move_element",
+                        {"position": {"x": round(op.position.x, 4), "y": round(op.position.y, 4)}},
+                        element_id=op.element_id,
+                    )
+                elif isinstance(op, sop.ClearOp):
+                    cleared = 0
+                    for element in document.get("elements", []):
+                        if not isinstance(element, Mapping):
+                            continue
+                        if element.get("removed_at_sequence") is not None:
+                            continue
+                        if not sop.is_owned_by(element, author_id):
+                            continue
+                        target = str(element.get("element_id") or "")
+                        if not target:
+                            continue
+                        await append(
+                            "erase_element",
+                            {"author_id": author_id, "author_display_name": author_name, "owner": "student", "reason": "self_clear"},
+                            element_id=target,
+                            key=_scoped_student_event_id(lesson_id, author_id, op.op_id, target),
+                        )
+                        cleared += 1
+                    if cleared > 0:
+                        student_note = f"[Student {author_name} action]: cleared their own board annotations ({cleared})."
+
+                if student_note and grok_session is not None and getattr(grok_session, "is_connected", False):
+                    try:
+                        await grok_session.send_text(
+                            student_note + "\n(If this is not important, briefly acknowledge and continue teaching.)",
+                            role="user",
+                        )
+                    except Exception:
+                        logger.warning("student board notify failed lesson=%s", lesson_id, exc_info=True)
+        return True, None
+    except Exception:
+        logger.exception("student board op failed lesson=%s author=%s", lesson_id, author_id)
+        return False, "The annotation could not be saved."
+
+
 @dataclass(eq=False)
 class LessonVoiceSession:
     """One live lesson socket bound to one Grok realtime session."""
@@ -839,114 +989,28 @@ class LessonVoiceSession:
             logger.warning("measured bounds persist failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _handle_student_op(self, message: Mapping[str, Any]) -> None:
-        """Persist one validated student annotation operation.
+        """Persist one validated student/host annotation operation.
 
-        Ownership is stamped server-side; erase/move targets are checked so a
-        student can never mutate teacher content, and deterministic event ids
-        make retries idempotent.
+        Identity is stamped server-side (never trusted from client). The shared
+        helper enforces author ownership so participants cannot erase/move each
+        other's work.
         """
-        from pydantic import ValidationError
+        room_id = await self.hub.room_id_for_lesson(self.lesson_id)
+        ok, err = await apply_student_board_operation(
+            board=self.hub.board,
+            lesson_id=self.lesson_id,
+            operation=message.get("operation"),
+            author_id=self.student_id,
+            author_display_name=self.student_display_name or "Host",
+            author_role="host" if room_id else "student",
+            room_id=room_id,
+            grok_session=self.grok,
+        )
+        if not ok:
+            msg = err or "The annotation could not be saved."
+            code = "forbidden" if "cannot" in msg.lower() or "only" in msg.lower() else "invalid_arguments"
+            await _send_error(self.websocket, code, msg, retryable=code != "forbidden")
 
-        from app.board import student_ops as sop
-        from app.db.constants import BoardEventSource
-
-        try:
-            envelope = sop.StudentOpEnvelope.model_validate(message.get("operation"))
-        except ValidationError as exc:
-            await _send_error(
-                self.websocket, "invalid_arguments",
-                f"invalid student operation: {exc.errors()[0].get('msg', 'invalid')}",
-                retryable=True,
-            )
-            return
-        op = envelope.root
-        board = self.hub.board
-        try:
-            async with layout.board_layout_lock(self.lesson_id):
-                async with session_scope() as db:
-                    document = await board.reconstruct_document(db, self.lesson_id)
-                    index = {
-                        str(e.get("element_id")): e
-                        for e in document.get("elements", [])
-                        if isinstance(e, Mapping)
-                    }
-                    event_id = f"evt_student_{op.op_id}"
-
-                    async def append(event_type: str, payload: dict[str, Any], *, element_id: str | None = None, key: str = event_id) -> None:
-                        await board.append_event(
-                            db, self.lesson_id, event_type, payload,
-                            element_id=element_id,
-                            source=BoardEventSource.STUDENT,
-                            animate=False,
-                            event_id=key,
-                        )
-
-                    student_note: str | None = None
-                    if isinstance(op, sop.InkOp):
-                        payload = sop.ink_payload(op)
-                        await append("draw_path", payload)
-                        pts = payload.get("points") if isinstance(payload.get("points"), list) else []
-                        student_note = f"[Student drew on the board]: freehand ink stroke ({len(pts)} points)."
-                    elif isinstance(op, sop.ShapeOp):
-                        event_type, payload = sop.shape_event(op)
-                        await append(event_type, payload)
-                        shape = payload.get("shape") or event_type.replace("draw_", "")
-                        student_note = f"[Student drew on the board]: {shape}."
-                    elif isinstance(op, sop.TextOp):
-                        payload = sop.text_payload(op)
-                        await append("write_text", payload)
-                        student_text = str(payload.get("text") or "").strip()
-                        if student_text:
-                            student_note = "[Student wrote on the board]: " + student_text
-                    elif isinstance(op, sop.EraseOp):
-                        for target in op.element_ids:
-                            element = index.get(target)
-                            if element is None or element.get("removed_at_sequence") is not None:
-                                continue
-                            if not sop.is_student_owned(element):
-                                await _send_error(
-                                    self.websocket, "forbidden",
-                                    "Teacher content cannot be erased.", retryable=False,
-                                )
-                                continue
-                            await append(
-                                "erase_element", {}, element_id=target,
-                                key=f"{event_id}_{target}",
-                            )
-                    elif isinstance(op, sop.MoveOp):
-                        element = index.get(op.element_id)
-                        if element is None:
-                            await _send_error(self.websocket, "not_found", "Annotation not found.")
-                        elif not sop.is_student_owned(element):
-                            await _send_error(
-                                self.websocket, "forbidden",
-                                "Teacher content cannot be moved.", retryable=False,
-                            )
-                        else:
-                            await append(
-                                "move_element",
-                                {"position": {"x": round(op.position.x, 4), "y": round(op.position.y, 4)}},
-                                element_id=op.element_id,
-                            )
-                    elif isinstance(op, sop.ClearOp):
-                        await append("student_clear", {})
-                        student_note = "[Student action]: cleared their board annotations."
-
-                    # Notify the tutor so it can react (or briefly continue).
-                    if student_note and self.grok is not None and self.grok.is_connected:
-                        try:
-                            await self.grok.send_text(
-                                student_note + "\n(If this is not important, briefly acknowledge and continue teaching.)",
-                                role="user",
-                            )
-                        except Exception:
-                            logger.warning("student board notify failed lesson=%s", self.lesson_id, exc_info=True)
-        except Exception:  # pragma: no cover - socket must survive a bad op
-            logger.exception("student board op failed lesson=%s", self.lesson_id)
-            await _send_error(
-                self.websocket, "internal_error",
-                "The annotation could not be saved.", retryable=True,
-            )
 
 
     async def handle_room_board_snapshot(self, *, participant_id: str, display_name: str, image_base64: str) -> None:
@@ -2380,6 +2444,34 @@ class LessonVoiceHub:
             return False
         await session.handle_room_board_snapshot(participant_id=participant_id, display_name=display_name, image_base64=image_base64)
         return True
+
+    async def submit_room_board_student_op(
+        self,
+        *,
+        room_id: str,
+        participant_id: str,
+        display_name: str,
+        operation: dict[str, Any],
+        author_role: str = "participant",
+    ) -> tuple[bool, str | None]:
+        """Validate and append a participant board op to the room's lesson board.
+
+        Returns (ok, error_message). Authentication/room membership must already
+        be verified by the caller.
+        """
+        lesson_id = await self.lesson_id_for_room(room_id)
+        if not lesson_id:
+            return False, "Room lesson not found"
+        return await apply_student_board_operation(
+            board=self.board,
+            lesson_id=lesson_id,
+            operation=operation,
+            author_id=participant_id,
+            author_display_name=display_name,
+            author_role=author_role,
+            room_id=room_id,
+            grok_session=None,
+        )
 
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)
