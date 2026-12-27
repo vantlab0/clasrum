@@ -230,6 +230,7 @@ class LessonTranscriptEntry(IdMixin, Base):
     attachments: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    metadata_json: Mapped[dict[str, Any] | None] = mapped_column("metadata", JSON, nullable=True)
 
     transcript: Mapped[LessonTranscript] = relationship(back_populates="entries")
 

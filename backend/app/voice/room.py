@@ -221,6 +221,15 @@ class RoomParticipantSession:
                         ok = await self.hub.renew_speaking(room_id=self.room_id, participant_id=self.student_id, lease_id=lease_id)
                         if not ok:
                             await _send_json(self.websocket, {"type": "room.speaking_denied", "room_id": self.room_id, "reason": "expired", "message": "Microphone lease expired."})
+                    elif msg_type == "board.student_snapshot":
+                        image = str((payload or {}).get("image_base64") or "")
+                        if image:
+                            await self.hub.submit_room_board_snapshot(
+                                room_id=self.room_id,
+                                participant_id=self.student_id,
+                                display_name=self.display_name or "Participant",
+                                image_base64=image,
+                            )
                 elif "bytes" in message and message["bytes"] is not None:
                     lease = self.hub.current_speaking_lease(self.room_id)
                     if lease is None or lease.participant_id != self.student_id or lease.connection_id != self.connection_id:

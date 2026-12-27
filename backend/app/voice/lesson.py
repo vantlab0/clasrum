@@ -949,6 +949,16 @@ class LessonVoiceSession:
             )
 
 
+    async def handle_room_board_snapshot(self, *, participant_id: str, display_name: str, image_base64: str) -> None:
+        role = "host" if participant_id == self.student_id else "participant"
+        self.active_room_speaker = {
+            "participant_id": participant_id,
+            "display_name": display_name,
+            "turn_id": uuid.uuid4().hex,
+            "speaker_type": role,
+        }
+        await self._handle_student_snapshot({"image_base64": image_base64})
+
     async def _handle_student_snapshot(self, message: Mapping[str, Any]) -> None:
         """Describe a student board snapshot and inject it into the live tutor."""
         if self.grok is None or not self.grok.is_connected:
@@ -981,13 +991,20 @@ class LessonVoiceSession:
             description = await describe_images_detailed([data_url], self.settings)
             description = str(description or "").strip()
             if not description:
-                description = "A student drawing/annotation is visible on the board (no readable text detected)."
-            await self.grok.send_text(
-                "[Student board snapshot (what the student drew/wrote)]: "
-                + description
-                + "\n(Use this to understand the student's drawing. If it needs correction, explain gently; if not important, briefly acknowledge and continue teaching.)",
-                role="user",
+                description = "A drawing/annotation is visible on the board (no readable text detected)."
+            room_id = await self._ensure_room_id()
+            speaker = getattr(self, 'active_room_speaker', None) or {}
+            who = str(speaker.get('display_name') or self.student_display_name or 'Student')
+            role = str(speaker.get('speaker_type') or ('host' if room_id else 'student'))
+            prompt = (
+                f"[Classroom board submission by {who} (role={role})]\n"
+                f"What they wrote/drew: {description}\n"
+                "Interpret this in the context of the current lesson. "
+                f"If it is meaningful, respond naturally and address {who} by name when appropriate. "
+                "If it is unclear or not relevant to the lesson, politely say so and ask them to clarify. "
+                "Do not invent details that are not visible."
             )
+            await self.grok.send_text(prompt, role="user")
         except Exception:
             logger.warning("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
     async def _clear_board(self) -> None:
@@ -1140,11 +1157,17 @@ class LessonVoiceSession:
                         "turn_detection": "manual",
                     },
                 )
+        room_id = await self._ensure_room_id()
         entry = {
             "id": uuid.uuid4().hex,
             "session_id": self.lesson_id,
             "sequence": 0,
             "speaker": "tutor",
+            "speaker_type": "tutor",
+            "speaker_id": None,
+            "speaker_name": "MingBai",
+            "turn_id": None,
+            "room_id": room_id,
             "text": text,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "ended_at": datetime.now(timezone.utc).isoformat(),
@@ -1155,7 +1178,7 @@ class LessonVoiceSession:
         await _send_json(self.websocket, payload)
         await self._broadcast_to_room(payload)
         if final:
-            await self._persist_transcript("tutor", text)
+            await self._persist_transcript("tutor", text, speaker_meta=entry)
 
     async def _forward_student_transcript(self, event: dict[str, Any]) -> None:
         etype = str(event.get("type") or "")
@@ -1163,11 +1186,22 @@ class LessonVoiceSession:
         text = str(event.get("transcript") or event.get("text") or event.get("delta") or "").strip()
         if not text:
             return
+        speaker_meta = dict(getattr(self, "active_room_speaker", None) or {})
+        speaker_type = str(speaker_meta.get("speaker_type") or "host")
+        speaker_name = str(speaker_meta.get("display_name") or self.student_display_name or "Student")
+        speaker_id = str(speaker_meta.get("participant_id") or self.student_id or "")
+        turn_id = str(speaker_meta.get("turn_id") or "")
+        room_id = await self._ensure_room_id()
         entry = {
             "id": uuid.uuid4().hex,
             "session_id": self.lesson_id,
             "sequence": 0,
             "speaker": "student",
+            "speaker_type": speaker_type,
+            "speaker_id": speaker_id,
+            "speaker_name": speaker_name,
+            "turn_id": turn_id or None,
+            "room_id": room_id,
             "text": text,
             "started_at": datetime.now(timezone.utc).isoformat(),
             "ended_at": datetime.now(timezone.utc).isoformat(),
@@ -1179,14 +1213,23 @@ class LessonVoiceSession:
         await self._broadcast_to_room(payload)
         if final:
             self._last_tutor_text_was_question = False
-            await self._persist_transcript("student", text)
+            await self._persist_transcript("student", text, speaker_meta=entry)
 
-    async def _persist_transcript(self, speaker: str, text: str) -> None:
+    async def _persist_transcript(self, speaker: str, text: str, *, speaker_meta: dict[str, Any] | None = None) -> None:
         try:
             now = datetime.now(timezone.utc)
             async with session_scope() as db:
+                metadata = None
+                if speaker_meta:
+                    metadata = {
+                        "speaker_type": speaker_meta.get("speaker_type"),
+                        "speaker_id": speaker_meta.get("speaker_id"),
+                        "speaker_name": speaker_meta.get("speaker_name"),
+                        "turn_id": speaker_meta.get("turn_id"),
+                        "room_id": speaker_meta.get("room_id"),
+                    }
                 await append_transcript_entry(
-                    db, self.lesson_id, speaker, text, started_at=now, ended_at=now
+                    db, self.lesson_id, speaker, text, started_at=now, ended_at=now, metadata=metadata
                 )
         except Exception:  # pragma: no cover - transcripts never block audio
             logger.warning("transcript persist failed lesson=%s", self.lesson_id, exc_info=True)
@@ -1942,7 +1985,24 @@ class LessonVoiceSession:
             return False
 
     async def note_room_speaker(self, *, participant_id: str, display_name: str, turn_id: str) -> None:
-        self.active_room_speaker = {"participant_id": participant_id, "display_name": display_name, "turn_id": turn_id}
+        speaker_type = "host" if participant_id == self.student_id else "participant"
+        self.active_room_speaker = {
+            "participant_id": participant_id,
+            "display_name": display_name,
+            "turn_id": turn_id,
+            "speaker_type": speaker_type,
+        }
+        if turn_id and getattr(self, '_announced_speaker_turn_id', None) != turn_id:
+            self._announced_speaker_turn_id = turn_id
+            if self.grok is not None and self.grok.is_connected:
+                try:
+                    await self.grok.send_text(
+                        f"[Classroom speaker turn] The current speaker is {display_name} ({speaker_type}, participant_id={participant_id}). "
+                        f"Address {display_name} by name when replying to this turn. Do not confuse them with other participants.",
+                        role="user",
+                    )
+                except Exception:
+                    logger.debug("speaker context inject failed lesson=%s", self.lesson_id, exc_info=True)
 
     # -- publisher interface ----------------------------------------------
     async def send_board_event(self, event: dict[str, Any]) -> None:
@@ -1970,7 +2030,12 @@ class SpeakingLease:
 
 
 class LessonVoiceHub:
-    """Process-wide registry of live lesson sockets + board publish sink."""
+    """Process-wide registry of live lesson sockets + board publish sink.
+
+    Speaking leases are in-memory only (single-process). Multi-worker deployments
+    would need shared coordination (DB/Redis) to enforce a single active speaker
+    across workers.
+    """
 
     def __init__(self) -> None:
         self.sockets: dict[str, LessonVoiceSession] = {}
@@ -1981,6 +2046,30 @@ class LessonVoiceHub:
         self.speaking_leases: dict[str, SpeakingLease] = {}
         self.lock = asyncio.Lock()
         self.board = BoardService(publisher=self)
+        self._lease_sweeper_task: asyncio.Task[None] | None = None
+
+    def _ensure_lease_sweeper(self) -> None:
+        if self._lease_sweeper_task is None or self._lease_sweeper_task.done():
+            self._lease_sweeper_task = asyncio.create_task(self._sweep_expired_leases_loop(), name="speaking-lease-sweeper")
+
+    async def _sweep_expired_leases_loop(self) -> None:
+        while True:
+            await asyncio.sleep(2)
+            try:
+                await self.expire_all_stale_leases()
+            except Exception:
+                logger.debug("lease sweeper tick failed", exc_info=True)
+
+    async def expire_all_stale_leases(self) -> None:
+        now = datetime.now(timezone.utc)
+        expired: list[str] = []
+        async with self.lock:
+            for room_id, lease in list(self.speaking_leases.items()):
+                if lease.expires_at <= now:
+                    self.speaking_leases.pop(room_id, None)
+                    expired.append(room_id)
+        for room_id in expired:
+            await self.broadcast_speaking_state(room_id)
 
     def bind_board(self, board: BoardService) -> None:
         self.board = board
@@ -2077,6 +2166,7 @@ class LessonVoiceHub:
                     pass
 
     async def acquire_speaking(self, *, room_id: str, participant_id: str, display_name: str, connection_id: str, ttl_seconds: int = 20) -> tuple[bool, dict[str, Any]]:
+        self._ensure_lease_sweeper()
         now = datetime.now(timezone.utc)
         async with self.lock:
             current = self.speaking_leases.get(room_id)
@@ -2174,6 +2264,16 @@ class LessonVoiceHub:
             return False
         await session.note_room_speaker(participant_id=participant_id, display_name=display_name, turn_id=turn_id)
         return await session.ingest_room_audio(pcm_bytes)
+
+    async def submit_room_board_snapshot(self, *, room_id: str, participant_id: str, display_name: str, image_base64: str) -> bool:
+        lesson_id = await self.lesson_id_for_room(room_id)
+        if not lesson_id:
+            return False
+        session = self.sockets.get(lesson_id)
+        if session is None:
+            return False
+        await session.handle_room_board_snapshot(participant_id=participant_id, display_name=display_name, image_base64=image_base64)
+        return True
 
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)

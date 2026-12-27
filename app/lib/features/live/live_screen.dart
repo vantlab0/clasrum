@@ -172,6 +172,9 @@ class _LiveScreenState extends State<LiveScreen>
   late final StudentBoardController _studentBoard;
   bool _pendingBoardSubmission = false;
   bool _submittingBoard = false;
+  String? _roomSpeakingLeaseId;
+  Completer<bool>? _roomSpeakingLeaseCompleter;
+  Timer? _roomSpeakingLeaseRenewTimer;
   final GlobalKey _boardCaptureKey = GlobalKey();
   late final AnimationController _pulseController;
   late final AiAudioPlaybackController _audioPlayback;
@@ -356,6 +359,7 @@ class _LiveScreenState extends State<LiveScreen>
     WidgetsBinding.instance.removeObserver(this);
     _vadTimer?.cancel();
     _autoMicRestartTimer?.cancel();
+    _roomSpeakingLeaseRenewTimer?.cancel();
     if (_sessionEndCompleter != null && !_sessionEndCompleter!.isCompleted) {
       _sessionEndCompleter!.complete();
     }
@@ -803,6 +807,24 @@ class _LiveScreenState extends State<LiveScreen>
         } else {
           unawaited(_lockMicLocally());
         }
+        break;
+      case RealtimeMessageType.roomSpeakingGranted:
+        _roomSpeakingLeaseId = message.payload['lease_id'] as String? ?? _roomSpeakingLeaseId;
+        _roomSpeakingLeaseCompleter?.complete(true);
+        _roomSpeakingLeaseCompleter = null;
+        _startRoomLeaseRenewal();
+        break;
+      case RealtimeMessageType.roomSpeakingDenied:
+        _roomSpeakingLeaseCompleter?.complete(false);
+        _roomSpeakingLeaseCompleter = null;
+        _roomSpeakingLeaseId = null;
+        if (mounted) {
+          final msg = message.payload['message'] as String? ?? 'Microphone is currently unavailable.';
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        }
+        break;
+      case RealtimeMessageType.roomSpeakingState:
+        // Informational; UI can stay simple.
         break;
       case RealtimeMessageType.billingTick:
         final remaining = message.billingRemainingSeconds;
@@ -1471,6 +1493,52 @@ class _LiveScreenState extends State<LiveScreen>
 
   /// One-time user gesture that unlocks browser audio capture. The mic then
   /// stays on for the whole lesson; no persistent mic control is shown.
+  Future<bool> _acquireRoomSpeakingLease() async {
+    _roomSpeakingLeaseCompleter?.complete(false);
+    _roomSpeakingLeaseCompleter = Completer<bool>();
+    try {
+      await widget.client.sendSpeakingRequest();
+    } catch (_) {
+      _roomSpeakingLeaseCompleter?.complete(false);
+      _roomSpeakingLeaseCompleter = null;
+      return false;
+    }
+    try {
+      return await _roomSpeakingLeaseCompleter!.future.timeout(const Duration(seconds: 5));
+    } catch (_) {
+      return false;
+    } finally {
+      if (_roomSpeakingLeaseCompleter != null && !_roomSpeakingLeaseCompleter!.isCompleted) {
+        _roomSpeakingLeaseCompleter!.complete(false);
+      }
+      _roomSpeakingLeaseCompleter = null;
+    }
+  }
+
+  void _startRoomLeaseRenewal() {
+    _roomSpeakingLeaseRenewTimer?.cancel();
+    final leaseId = _roomSpeakingLeaseId;
+    if (leaseId == null || leaseId.isEmpty) return;
+    _roomSpeakingLeaseRenewTimer = Timer.periodic(const Duration(seconds: 8), (_) async {
+      final id = _roomSpeakingLeaseId;
+      if (id == null || id.isEmpty) return;
+      try {
+        await widget.client.sendSpeakingRenew(leaseId: id);
+      } catch (_) {}
+    });
+  }
+
+  Future<void> _releaseRoomSpeakingLease() async {
+    _roomSpeakingLeaseRenewTimer?.cancel();
+    _roomSpeakingLeaseRenewTimer = null;
+    final leaseId = _roomSpeakingLeaseId;
+    _roomSpeakingLeaseId = null;
+    if (leaseId == null || leaseId.isEmpty) return;
+    try {
+      await widget.client.sendSpeakingRelease(leaseId: leaseId);
+    } catch (_) {}
+  }
+
   Future<void> _enableMicFromGesture() async {
     _diag('gesture');
     _micGestureEnabled = true;
@@ -1838,6 +1906,15 @@ class _LiveScreenState extends State<LiveScreen>
           });
           return;
         }
+      }
+
+      // Acquire room speaking lease (no-op for normal lessons; server grants).
+      final leaseOk = await _acquireRoomSpeakingLease();
+      if (!leaseOk) {
+        _ptt.cancelTurn();
+        _pendingSubmitOnListening = false;
+        if (mounted) setState(() => _micPhase = _MicPhase.idle);
+        return;
       }
 
       // --- Anti-self-listening gate ---------------------------------------
@@ -2308,6 +2385,7 @@ class _LiveScreenState extends State<LiveScreen>
       _ptt.cancelTurn();
       _logMic('Empty press discarded');
       await _stopMic(discard: true, silent: true);
+      await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
       return;
     }
@@ -2319,6 +2397,7 @@ class _LiveScreenState extends State<LiveScreen>
       _ptt.cancelTurn();
       _logMic('Silent release discarded');
       await _stopMic(discard: true, silent: true);
+      await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
       return;
     }
@@ -2334,6 +2413,7 @@ class _LiveScreenState extends State<LiveScreen>
       _micUnlockedForQuestion = false;
       _micBargeInTurn = false;
       _activeMicRequestId = null;
+      await _releaseRoomSpeakingLease();
       if (mounted) {
         setState(() {
           _micPhase = _MicPhase.idle;
