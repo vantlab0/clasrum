@@ -351,8 +351,15 @@ class _RoomsScreenState extends State<RoomsScreen> {
       final data = _decodeBody(response);
       final room = (data['room'] as Map?)?.cast<String, dynamic>() ??
           <String, dynamic>{};
-      await _loadRooms();
+      try {
+        await _loadRooms();
+      } catch (_) {
+        // non-fatal: we can still open the joined room
+      }
       if (!mounted) return;
+      if (room.isEmpty || (room['id'] as String? ?? '').isEmpty) {
+        throw Exception('Joined room but no room details were returned.');
+      }
       await _openRoom(room);
     } catch (e) {
       if (!mounted) return;
@@ -734,8 +741,10 @@ class _JoinRoomRowState extends State<_JoinRoomRow> {
           child: TextField(
             controller: _controller,
             textCapitalization: TextCapitalization.characters,
+            style: const TextStyle(color: AppColors.ink),
             decoration: InputDecoration(
               hintText: 'Enter room code',
+              hintStyle: const TextStyle(color: AppColors.mediumGraphite),
               filled: true,
               fillColor: AppColors.softWhite,
               contentPadding:
