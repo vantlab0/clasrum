@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 enum PwonyIconKind {
   home,
   notes,
+  room,
   profile,
   back,
   search,
@@ -116,6 +117,9 @@ class _PwonyIconPainter extends CustomPainter {
       case PwonyIconKind.notes:
         canvas.translate(0.2, 0);
         break;
+      case PwonyIconKind.room:
+        canvas.translate(0, 0.2);
+        break;
       case PwonyIconKind.profile:
         canvas.translate(0, 0.2);
         break;
@@ -144,6 +148,9 @@ class _PwonyIconPainter extends CustomPainter {
         break;
       case PwonyIconKind.notes:
         _notes(canvas, s, stroke);
+        break;
+      case PwonyIconKind.room:
+        _room(canvas, s, stroke);
         break;
       case PwonyIconKind.profile:
         _profile(canvas, s, stroke);
@@ -297,10 +304,27 @@ class _PwonyIconPainter extends CustomPainter {
     canvas.drawPath(path, p);
   }
 
+  void _room(Canvas canvas, double s, Paint p) {
+    // Two-person classroom/group icon.
+    canvas.drawCircle(Offset(s * 0.38, s * 0.36), s * 0.1, p);
+    final left = Path()
+      ..moveTo(s * 0.18, s * 0.76)
+      ..cubicTo(s * 0.22, s * 0.6, s * 0.3, s * 0.54, s * 0.38, s * 0.54)
+      ..cubicTo(s * 0.46, s * 0.54, s * 0.54, s * 0.6, s * 0.58, s * 0.76);
+    canvas.drawPath(left, p);
+    canvas.drawCircle(Offset(s * 0.66, s * 0.4), s * 0.08, p);
+    final right = Path()
+      ..moveTo(s * 0.54, s * 0.76)
+      ..cubicTo(s * 0.56, s * 0.64, s * 0.6, s * 0.58, s * 0.66, s * 0.58)
+      ..cubicTo(s * 0.72, s * 0.58, s * 0.78, s * 0.64, s * 0.82, s * 0.76);
+    canvas.drawPath(right, p);
+  }
+
   void _course(Canvas canvas, double s, Paint p) {
     // Mortarboard cap
     canvas.drawArc(
-      Rect.fromCenter(center: Offset(s * 0.5, s * 0.5), width: s * 0.8, height: s * 0.4),
+      Rect.fromCenter(
+          center: Offset(s * 0.5, s * 0.5), width: s * 0.8, height: s * 0.4),
       45,
       90,
       false,

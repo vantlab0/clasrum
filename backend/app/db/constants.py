@@ -31,6 +31,25 @@ class ConceptStatus:
     COMPLETED = "completed"
 
 
+class RoomStatus:
+    SCHEDULED = "scheduled"
+    WAITING = "waiting"
+    LIVE = "live"
+    COMPLETED = "completed"
+    CANCELLED = "cancelled"
+
+    ALL = {SCHEDULED, WAITING, LIVE, COMPLETED, CANCELLED}
+    # Phase-one management lifecycle only.
+    CREATABLE = {SCHEDULED, WAITING}
+
+
+class RoomAccessMode:
+    INVITE_ONLY = "invite_only"
+    LINK = "link"
+
+    ALL = {INVITE_ONLY, LINK}
+
+
 class BoardEventSource:
     GROK_TOOL = "grok_tool"
     SYSTEM = "system"

@@ -423,6 +423,35 @@ class VideoSearchCache(IdMixin, TimestampMixin, Base):
     cached_data: Mapped[str] = mapped_column(Text, nullable=False)
     cached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
 
+class Room(IdMixin, TimestampMixin, Base):
+    __tablename__ = "rooms"
+    __table_args__ = (
+        Index("ix_room_host_status", "host_student_id", "status"),
+        Index("ix_room_host_created", "host_student_id", "created_at"),
+        UniqueConstraint("room_code", name="uq_room_room_code"),
+    )
+
+    host_student_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    topic: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    learning_level: Mapped[str] = mapped_column(String(32), default="high_school", nullable=False)
+    teaching_methodology: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    lesson_objective: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    objective_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    teaching_mode: Mapped[str] = mapped_column(String(32), default="detailed", nullable=False)
+    learning_description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    member_capacity: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    scheduled_start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    access_mode: Mapped[str] = mapped_column(String(32), default="invite_only", nullable=False)
+    room_code: Mapped[str] = mapped_column(String(16), nullable=False)
+    status: Mapped[str] = mapped_column(String(24), default="scheduled", nullable=False)
+
+    host: Mapped[User] = relationship("User")
+
+
 class Course(IdMixin, TimestampMixin, Base):
     """A student's learning course (topic library root). Owned by one student."""
 

@@ -11,6 +11,7 @@ import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
 import 'features/notes/notes_screen.dart';
 import 'features/profile/profile_screen.dart';
+import 'features/rooms/rooms_screen.dart';
 import 'services/realtime_client.dart';
 
 /// App shell: Home stays embedded behind a frosted liquid-glass pill dock.
@@ -91,6 +92,16 @@ class _AppShellState extends State<AppShell> {
     if (mounted) setState(() {});
   }
 
+  Future<void> _showRoomSheet() {
+    return _showSheet(
+      title: 'Rooms',
+      builder: (_) => RoomsScreen(
+        config: widget.config,
+        storage: widget.storage,
+      ),
+    );
+  }
+
   Future<void> _showProfileSheet() {
     return _showSheet(
       title: 'Profile',
@@ -101,13 +112,16 @@ class _AppShellState extends State<AppShell> {
     );
   }
 
-  /// Home is embedded; Notes and Profile open as sheets over it.
+  /// Home is embedded; secondary destinations open as sheets/pages over it.
   void _onTabChanged(int value) {
     switch (value) {
       case 1:
         _showNotesPage();
         return;
       case 2:
+        _showRoomSheet();
+        return;
+      case 3:
         _showProfileSheet();
         return;
     }
@@ -148,7 +162,6 @@ class _AppShellState extends State<AppShell> {
       ),
     );
   }
-
 }
 
 /// Data model for each navigation tab in the liquid glass dock.
@@ -172,6 +185,7 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
       LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
+      LiquidNavItem(label: 'Room', icon: PwonyIconKind.room),
       LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
     ],
   });

@@ -826,6 +826,105 @@ class ResumeResponse(WireModel):
 
 
 # ---------------------------------------------------------------------------
+# rooms
+# ---------------------------------------------------------------------------
+
+ROOM_MEMBER_CAPACITIES = (2, 5, 10, 15, 20, 30)
+ROOM_DURATIONS_MINUTES = (15, 30, 45, 60, 90, 120)
+
+
+class CreateRoomRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    topic: str = Field(min_length=2, max_length=500)
+    subject_category: str = Field(min_length=1, max_length=64)
+    learning_level: str = Field(default="high_school", min_length=1, max_length=32)
+    teaching_methodology: str = Field(min_length=1, max_length=64)
+    lesson_objective: str = Field(min_length=1, max_length=32)
+    objective_mode: str | None = Field(default=None, max_length=32)
+    teaching_mode: Literal["solution_only", "detailed"] = "detailed"
+    learning_description: str | None = Field(default=None, max_length=8000)
+    member_capacity: Literal[2, 5, 10, 15, 20, 30] = 5
+    duration_minutes: Literal[15, 30, 45, 60, 90, 120] = 30
+    scheduled_start_at: OptUTCDateTime = None
+    access_mode: Literal["invite_only", "link"] = "invite_only"
+
+    @field_validator("topic")
+    @classmethod
+    def _trim_topic(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("topic must be at least 2 characters")
+        return value
+
+    @field_validator("subject_category", "teaching_methodology", "lesson_objective")
+    @classmethod
+    def _trim_required(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be empty")
+        return value
+
+    @field_validator("learning_description")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("objective_mode")
+    @classmethod
+    def _trim_objective_mode(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @model_validator(mode="after")
+    def _validate_schedule_and_objective(self) -> "CreateRoomRequest":
+        if self.lesson_objective == "solve_question" and not self.objective_mode:
+            raise ValueError("objective_mode is required for solve_question")
+        if self.scheduled_start_at is not None:
+            start = self.scheduled_start_at
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=timezone.utc)
+            if start <= datetime.now(timezone.utc):
+                raise ValueError("scheduled_start_at must be in the future")
+            self.scheduled_start_at = start.astimezone(timezone.utc)
+        return self
+
+
+class RoomSummary(WireModel):
+    id: str
+    topic: str
+    subject_category: str | None = None
+    learning_level: str
+    teaching_methodology: str | None = None
+    lesson_objective: str | None = None
+    objective_mode: str | None = None
+    teaching_mode: str
+    learning_description: str | None = None
+    member_capacity: int
+    duration_minutes: int
+    scheduled_start_at: OptUTCDateTime = None
+    access_mode: str
+    room_code: str
+    status: str
+    created_at: UTCDateTime
+    updated_at: UTCDateTime
+
+
+class RoomDetail(RoomSummary):
+    pass
+
+
+class RoomListResponse(WireModel):
+    scheduled: list[RoomSummary] = Field(default_factory=list)
+    recent: list[RoomSummary] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
 # Bachs subscription (MingBai Unlimited)
 # ---------------------------------------------------------------------------
 
