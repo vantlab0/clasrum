@@ -66,11 +66,10 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   Exception _apiError(http.Response response) {
-    final api = ApiException.fromEnvelope(
+    return ApiException.fromEnvelope(
       statusCode: response.statusCode,
       body: _decodeBody(response),
     );
-    return Exception(api.friendlyMessage);
   }
 
   List<Map<String, dynamic>> _roomList(dynamic value) {
@@ -198,7 +197,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
       );
       if (response.statusCode != 200) {
         final err = _apiError(response);
-        return err.toString().replaceFirst('Exception: ', '');
+        return friendlyErrorMessage(err);
       }
       final data = _decodeBody(response);
       if (mounted) {
