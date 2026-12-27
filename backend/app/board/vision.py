@@ -39,13 +39,14 @@ async def describe_board_snapshot(
 
     topic = (lesson_topic or "the current lesson").strip()
     prompt = (
-        "You are helping a live tutor understand a student's whiteboard. "
-        "Look at this board snapshot and describe ONLY what the student drew or wrote. "
-        "If there is handwriting, transcribe it as accurately as you can. "
-        "If there are drawings/shapes/diagrams, describe them clearly and simply. "
-        "If the board is empty or unclear, say so briefly. "
+        "You are helping a live tutor understand a student's whiteboard submission. "
         f"Lesson topic: {topic}. "
-        "Return a concise plain-text description (max 120 words)."
+        "Decide if the snapshot contains meaningful student work relevant to the lesson "
+        "(writing, math, diagram, answer, annotation). "
+        "If NOT relevant (empty, random scribble, accidental tap, unrelated content, or unreadable noise), "
+        "return exactly this JSON and nothing else: {\"relevant\":false}. "
+        "If relevant, return exactly this JSON: {\"relevant\":true,\"description\":\"<concise plain-text description, max 120 words>\"}. "
+        "Transcribe handwriting when visible. Do not invent details."
     )
 
     payload: dict[str, Any] = {
@@ -62,8 +63,9 @@ async def describe_board_snapshot(
                 ],
             }
         ],
-        "max_tokens": int(settings.board_vision_max_tokens),
-        "temperature": 0.1,
+        "max_tokens": min(int(settings.board_vision_max_tokens), 220),
+        "temperature": 0.0,
+        "extra_body": {"enable_thinking": False},
     }
 
     headers = {
@@ -94,7 +96,30 @@ async def describe_board_snapshot(
             text = "".join(parts).strip()
         else:
             text = ""
-        return text or None
+        if not text:
+            return None
+        # Prefer structured relevance JSON for fast silent skipping.
+        import json as _json
+        cleaned = text.strip()
+        if cleaned.startswith("```"):
+            cleaned = cleaned.strip("`")
+            if cleaned.lower().startswith("json"):
+                cleaned = cleaned[4:].strip()
+        try:
+            obj = _json.loads(cleaned)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            if obj.get("relevant") is False:
+                logger.info("board vision: submission not relevant (skipped) topic=%s", topic)
+                return "__IRRELEVANT__"
+            desc = str(obj.get("description") or "").strip()
+            if obj.get("relevant") is True:
+                return desc or None
+            # Unknown shape but has description; use it.
+            return desc or None
+        # Backward compat: plain text description.
+        return text
     except Exception:
         logger.exception("board vision parse failed model=%s", model)
         return None

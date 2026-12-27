@@ -358,12 +358,19 @@ class _LiveScreenState extends State<LiveScreen>
           lower.contains('connection') ||
           lower.contains('temporar') ||
           lower.contains('timed out');
+      final isBenignTutor = lower.contains('no active response') ||
+          lower.contains('cancellation failed');
       if (isReconnectish) {
         _showToast(message.isNotEmpty ? message : 'Connection interrupted. Reconnecting...');
         setState(() {
           _error = null;
           _waitingForTutor = false;
         });
+        return;
+      }
+      if (isBenignTutor) {
+        // Benign race (e.g. cancel when no active response). Keep UI smooth.
+        debugPrint('[LiveScreen] benign tutor error suppressed: $message');
         return;
       }
       setState(() => _error = message);

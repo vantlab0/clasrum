@@ -866,19 +866,34 @@ class _RoomCard extends StatelessWidget {
             runSpacing: 8,
             children: [
               if (onStart != null)
-                OutlinedButton(onPressed: onStart, child: const Text('Start')),
+                FilledButton(
+                    onPressed: onStart,
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                    child: const Text('Start')),
               if (onOpen != null)
-                OutlinedButton(onPressed: onOpen, child: const Text('Open')),
+                FilledButton(
+                    onPressed: onOpen,
+                    style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
+                    child: const Text('Open')),
               if (onMembers != null)
                 OutlinedButton(
-                    onPressed: onMembers, child: const Text('Participants')),
+                    onPressed: onMembers,
+                    style: OutlinedButton.styleFrom(foregroundColor: AppColors.primary, side: const BorderSide(color: AppColors.primary)),
+                    child: const Text('Participants')),
               OutlinedButton(
-                  onPressed: onCopyInvite, child: const Text('Copy invite')),
+                  onPressed: onCopyInvite,
+                  style: OutlinedButton.styleFrom(foregroundColor: AppColors.primary, side: const BorderSide(color: AppColors.primary)),
+                  child: const Text('Copy invite')),
               if (onEnd != null)
-                OutlinedButton(onPressed: onEnd, child: const Text('End')),
+                OutlinedButton(
+                    onPressed: onEnd,
+                    style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFB24A4A), side: const BorderSide(color: Color(0xFFB24A4A))),
+                    child: const Text('End')),
               if (onCancel != null)
                 OutlinedButton(
-                    onPressed: onCancel, child: const Text('Cancel')),
+                    onPressed: onCancel,
+                    style: OutlinedButton.styleFrom(foregroundColor: const Color(0xFFB24A4A), side: const BorderSide(color: Color(0xFFB24A4A))),
+                    child: const Text('Cancel')),
             ],
           ),
         ],

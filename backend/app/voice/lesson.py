@@ -888,26 +888,29 @@ class LessonVoiceSession:
                     desc = None
                     logger.debug("board vision failed lesson=%s", self.lesson_id, exc_info=True)
 
-                if desc:
-                    text = (
-                        "[Student board snapshot after drawing/writing]\n"
-                        f"Vision description: {desc}\n"
-                        "Respond to what the student wrote/drew. If it needs correction, guide them kindly."
-                    )
+                if desc == "__IRRELEVANT__":
+                    logger.info("student board snapshot skipped (not relevant) lesson=%s", self.lesson_id)
                 else:
-                    text = (
-                        "[Student updated the board drawing/writing. A snapshot was captured but vision description was unavailable.] "
-                        "Ask the student to explain what they wrote/drew."
-                    )
-                try:
-                    await self.grok.send_text(text, role="user")
-                    await self.grok.request_response()
-                    logger.info(
-                        "student board snapshot processed lesson=%s bytes=%s described=%s",
-                        self.lesson_id, len(image), bool(desc),
-                    )
-                except Exception:
-                    logger.debug("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
+                    if desc:
+                        text = (
+                            "[Student board snapshot after drawing/writing]\n"
+                            f"Vision description: {desc}\n"
+                            "Respond to what the student wrote/drew. If it needs correction, guide them kindly."
+                        )
+                    else:
+                        text = (
+                            "[Student updated the board drawing/writing. A snapshot was captured but vision description was unavailable.] "
+                            "Ask the student to explain what they wrote/drew."
+                        )
+                    try:
+                        await self.grok.send_text(text, role="user")
+                        await self.grok.request_response()
+                        logger.info(
+                            "student board snapshot processed lesson=%s bytes=%s described=%s",
+                            self.lesson_id, len(image), bool(desc),
+                        )
+                    except Exception:
+                        logger.debug("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "speaking.request":
             room_id = await self._ensure_room_id()
             if not room_id:
@@ -1045,17 +1048,21 @@ class LessonVoiceSession:
         self._last_student_snapshot_at = now
 
         try:
-            import base64
-            from app.learning_context.service import describe_images_detailed
+            from app.board.vision import describe_board_snapshot
 
-            image_bytes = base64.b64decode(image_b64, validate=False)
-            if len(image_bytes) < 100:
+            description = await describe_board_snapshot(
+                self.settings,
+                image_base64=image_b64,
+                lesson_topic=getattr(self, "lesson_title", None),
+            )
+            if description == "__IRRELEVANT__":
+                logger.info("board snapshot skipped (not relevant) lesson=%s", self.lesson_id)
                 return
-            data_url = "data:image/png;base64," + base64.b64encode(image_bytes).decode("ascii")
-            description = await describe_images_detailed([data_url], self.settings)
             description = str(description or "").strip()
             if not description:
-                description = "A drawing/annotation is visible on the board (no readable text detected)."
+                # Vision unavailable: skip silently rather than spamming the tutor.
+                logger.info("board snapshot skipped (no description) lesson=%s", self.lesson_id)
+                return
             room_id = await self._ensure_room_id()
             speaker = getattr(self, 'active_room_speaker', None) or {}
             who = str(speaker.get('display_name') or self.student_display_name or 'Student')
@@ -1065,10 +1072,10 @@ class LessonVoiceSession:
                 f"What they wrote/drew: {description}\n"
                 "Interpret this in the context of the current lesson. "
                 f"If it is meaningful, respond naturally and address {who} by name when appropriate. "
-                "If it is unclear or not relevant to the lesson, politely say so and ask them to clarify. "
                 "Do not invent details that are not visible."
             )
             await self.grok.send_text(prompt, role="user")
+            await self.grok.request_response()
         except Exception:
             logger.warning("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
     async def _clear_board(self) -> None:
@@ -1171,7 +1178,13 @@ class LessonVoiceSession:
             error = event.get("error")
             message = str((error or {}).get("message") if isinstance(error, dict) else error or "Grok error")
             logger.warning("Grok error lesson=%s message=%s", self.lesson_id, message[:300])
-            await _send_error(self.websocket, "tutor_error", message[:300], retryable=True)
+            lower = message.lower()
+            benign = (
+                "cancellation failed: no active response found" in lower
+                or ("no active response" in lower and "cancel" in lower)
+            )
+            if not benign:
+                await _send_error(self.websocket, "tutor_error", message[:300], retryable=True)
         else:
             logger.debug("Grok event lesson=%s type=%s", self.lesson_id, etype)
 
@@ -1371,8 +1384,14 @@ class LessonVoiceSession:
                 "reason": reason,
             },
         )
-        if self.grok is not None:
+        # Only ask Grok to cancel when there is/was an active response.
+        # Cancelling with no active response produces a benign Grok error that
+        # should not surface to the client as a scary failure.
+        if self.grok is not None and (rid or self.active_response_id):
             await self.grok.cancel_response()
+        elif reason == "manual_barge_in":
+            # No active tutor response: nothing to cancel; keep session smooth.
+            pass
 
     def _register_call_item(self, event: dict[str, Any]) -> None:
         item = event.get("item")
