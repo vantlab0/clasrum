@@ -74,17 +74,7 @@ class Settings(BaseSettings):
     bachs_checkout_success_url: str = ""
     bachs_checkout_cancel_url: str = ""
 
-    # --- Supabase (optional compatibility auth) ---------------------------
-    # When configured, backend can accept Supabase-issued access tokens and
-    # map them to local users for existing ownership/data flows.
-    supabase_url: str = ""
-    supabase_publishable_key: str = ""
-    supabase_anon_key: str = ""
-    supabase_secret_key: str = ""  # server-side only; never expose to clients
-    supabase_jwt_secret: str = ""  # Project JWT secret (legacy HS256 verification)
-    supabase_jwks_url: str = ""  # Preferred for asymmetric JWT verification
-    supabase_jwt_audience: str = "authenticated"
-    supabase_db_password: str = ""  # for admin/migration tooling; server-side only
+
 
     # --- Qwen 3.7 Flash (text model; SVG illustration authoring) ----------
     # Qwen Flash is the only text model in the new architecture. Its primary

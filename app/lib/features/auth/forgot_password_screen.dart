@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
-import '../../main.dart';
 import '../../core/widgets/pwony_icons.dart';
+import '../../main.dart';
+import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
 
 class ForgotPasswordScreen extends StatefulWidget {
@@ -36,8 +36,9 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   String? _validateEmail(String? value) {
     final v = (value ?? '').trim();
     if (v.isEmpty) return 'Enter your email address.';
-    if (!v.contains('@') || !v.contains('.'))
+    if (!v.contains('@') || !v.contains('.')) {
       return 'Enter a valid email address.';
+    }
     return null;
   }
 
@@ -61,11 +62,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         await auth.resetPassword(email: _emailController.text);
         if (!mounted) return;
         setState(() {
-          _success =
-              'If an account exists for this email, a password reset link has been sent.';
+          _success = 'If an account exists for this email, a reset link has been sent.';
         });
       }
-    } on AuthException catch (e) {
+    } on AuthServiceException catch (e) {
       if (!mounted) return;
       setState(() => _error = friendlyAuthError(e));
     } catch (e) {

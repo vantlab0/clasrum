@@ -58,8 +58,6 @@ void main() {
     storage = await AppStorage.open();
     config = AppConfig(
       apiBaseUrl: 'http://testserver',
-      supabaseUrl: '',
-      supabaseAnonKey: '',
     );
   });
 

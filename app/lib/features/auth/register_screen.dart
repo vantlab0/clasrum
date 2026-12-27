@@ -1,11 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/widgets/pwony_icons.dart';
 import '../../main.dart';
+import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
 import 'login_screen.dart';
-import 'verify_email_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key, this.initialEmail});
@@ -55,8 +54,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
   String? _validateEmail(String? value) {
     final v = (value ?? '').trim();
     if (v.isEmpty) return 'Enter your email address.';
-    if (!v.contains('@') || !v.contains('.'))
+    if (!v.contains('@') || !v.contains('.')) {
       return 'Enter a valid email address.';
+    }
     return null;
   }
 
@@ -110,49 +110,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
     setState(() => _error = null);
     if (!_formKey.currentState!.validate()) return;
 
-    final scope = AuthScope.maybeOf(context);
-    if (scope == null) {
+    final auth = AuthScope.maybeOf(context)?.authService;
+    if (auth == null) {
       if (mounted) {
         setState(
             () => _error = 'Authentication is unavailable. Please try again.');
       }
       return;
     }
-    final auth = scope.authService;
-    final profileService = scope.profileService;
     final email = _emailController.text.trim();
     final name = _nameController.text.trim();
 
     setState(() => _loading = true);
     try {
-      final response = await auth.signUpWithPassword(
+      await auth.signUpWithPassword(
         email: email,
         password: _passwordController.text,
         displayName: name,
         birthDate: _birthDate,
       );
 
-      // If a session exists (e.g. confirmations disabled), ensure profile and proceed.
-      if (response.session != null && response.user != null) {
-        try {
-          await profileService.ensureCurrentProfile(displayName: name);
-        } catch (_) {
-          // Non-fatal: DB trigger or later sync can create profile; auth state will update.
-        }
-      }
-
       if (!mounted) return;
-      final needsVerification =
-          response.session == null || response.user?.emailConfirmedAt == null;
-      if (needsVerification) {
-        Navigator.of(context).pushAndRemoveUntil(
-          authRoute<void>(VerifyEmailScreen(email: email)),
-          (route) => route.isFirst,
-        );
-      } else {
-        Navigator.of(context).popUntil((route) => route.isFirst);
-      }
-    } on AuthException catch (e) {
+      // Backend auth creates the session immediately; AuthGate will react.
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    } on AuthServiceException catch (e) {
       if (!mounted) return;
       setState(() => _error = friendlyAuthError(e));
     } catch (e) {

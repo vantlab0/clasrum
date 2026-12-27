@@ -9,8 +9,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 Widget _app(AppStorage storage) {
   final config = AppConfig(
     apiBaseUrl: 'http://localhost',
-    supabaseUrl: '',
-    supabaseAnonKey: '',
   );
   return MaterialApp(
     theme: AppTheme.dark(),

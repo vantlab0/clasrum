@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:convert' as convert;
 
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 /// Small typed wrapper around [SharedPreferences].
 ///
@@ -32,14 +31,6 @@ class AppStorage {
   String? get token {
     final value = _prefs.getString(_tokenKey);
     if (value != null && value.isNotEmpty) return value;
-    // Fallback: Supabase session may exist even if local mirror wasn't synced.
-    try {
-      final session = Supabase.instance.client.auth.currentSession;
-      final accessToken = session?.accessToken;
-      if (accessToken != null && accessToken.isNotEmpty) return accessToken;
-    } catch (_) {
-      // Supabase not initialized (tests/offline) - ignore.
-    }
     return null;
   }
 

@@ -7,8 +7,6 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 AppConfig _config() => AppConfig(
       apiBaseUrl: 'http://localhost',
-      supabaseUrl: '',
-      supabaseAnonKey: '',
     );
 
 void main() {

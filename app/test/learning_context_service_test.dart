@@ -14,8 +14,6 @@ void main() {
 
   final config = AppConfig(
     apiBaseUrl: 'http://localhost',
-    supabaseUrl: '',
-    supabaseAnonKey: '',
   );
 
   test('learning context service calls the existing AI helper endpoint',

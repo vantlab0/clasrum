@@ -2,13 +2,11 @@ import 'dart:core';
 
 /// Runtime configuration for the MingBai app.
 ///
-/// The API origin and Supabase credentials are injected at build time:
+/// The API origin is injected at build time:
 ///
 /// ```sh
 /// flutter run \
-///   --dart-define=API_BASE_URL=http://192.168.1.20:8000 \
-///   --dart-define=SUPABASE_URL=https://<project>.supabase.co \
-///   --dart-define=SUPABASE_ANON_KEY=<anon-or-publishable-key>
+///   --dart-define=API_BASE_URL=http://192.168.1.20:8000
 /// ```
 ///
 /// Without `API_BASE_URL`, builds target [defaultApiBaseUrl].
@@ -21,8 +19,6 @@ import 'dart:core';
 class AppConfig {
   AppConfig({
     required String apiBaseUrl,
-    required this.supabaseUrl,
-    required this.supabaseAnonKey,
   })  : apiBaseUrl = _normalize(apiBaseUrl),
         _baseUri = Uri.parse(_normalize(apiBaseUrl));
 
@@ -36,42 +32,12 @@ class AppConfig {
       'API_BASE_URL',
       defaultValue: defaultApiBaseUrl,
     );
-    const supabaseUrl =
-        String.fromEnvironment('SUPABASE_URL', defaultValue: '');
-    // Accept either SUPABASE_ANON_KEY or SUPABASE_PUBLISHABLE_KEY.
-    const anon = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: '');
-    const publishable =
-        String.fromEnvironment('SUPABASE_PUBLISHABLE_KEY', defaultValue: '');
-    return AppConfig(
-      apiBaseUrl: raw,
-      supabaseUrl: supabaseUrl.trim(),
-      supabaseAnonKey: (anon.isNotEmpty ? anon : publishable).trim(),
-    );
+    return AppConfig(apiBaseUrl: raw);
   }
 
   /// Normalized REST origin, e.g. `http://10.0.2.2:8000`.
   final String apiBaseUrl;
   final Uri _baseUri;
-
-  /// Supabase project URL (e.g. https://xxxx.supabase.co).
-  final String supabaseUrl;
-
-  /// Supabase publishable/anon key (never a service-role key).
-  final String supabaseAnonKey;
-
-  bool get hasSupabaseConfig =>
-      supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty;
-
-  String? get supabaseConfigError {
-    if (hasSupabaseConfig) return null;
-    final missing = <String>[];
-    if (supabaseUrl.isEmpty) missing.add('SUPABASE_URL');
-    if (supabaseAnonKey.isEmpty) {
-      missing.add('SUPABASE_ANON_KEY or SUPABASE_PUBLISHABLE_KEY');
-    }
-    return 'Supabase is not configured. Missing: ${missing.join(', ')}. '
-        'Provide them via --dart-define at build/run time.';
-  }
 
   Uri get baseUri => _baseUri;
 

@@ -1,255 +1,244 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:http/http.dart' as http;
 
+import '../core/config.dart';
 import '../core/storage.dart';
-import '../core/supabase_bootstrap.dart';
 
-/// Centralized authentication service backed by Supabase.
+/// Minimal authenticated user model (backend-auth).
+class AuthUser {
+  const AuthUser({
+    required this.id,
+    required this.email,
+    this.displayName,
+  });
+
+  final String id;
+  final String email;
+  final String? displayName;
+
+  factory AuthUser.fromJson(Map<String, dynamic> json) {
+    return AuthUser(
+      id: (json['id'] ?? '').toString(),
+      email: (json['email'] ?? '').toString(),
+      displayName: json['display_name'] as String?,
+    );
+  }
+}
+
+/// Minimal session model (backend-auth).
+class AuthSession {
+  const AuthSession({required this.accessToken, required this.user});
+
+  final String accessToken;
+  final AuthUser user;
+}
+
+class AuthResult {
+  const AuthResult({this.session, this.user});
+
+  final AuthSession? session;
+  final AuthUser? user;
+}
+
+/// Centralized authentication service backed by the MingBai backend.
 ///
 /// Responsibilities:
-/// - sign up / sign in / sign out / password reset
-/// - expose current user and auth state changes
-/// - keep backend-compatible bearer token storage in sync with Supabase sessions
+/// - sign up / sign in / sign out
+/// - expose current user/session
+/// - keep bearer token storage in sync
 class AuthService extends ChangeNotifier {
-  AuthService({required this.storage}) {
-    _attachListener();
-    unawaited(_syncTokenFromCurrentSession());
-  }
+  AuthService({required this.storage, required this.config});
 
   final AppStorage storage;
-  StreamSubscription<AuthState>? _authSubscription;
+  final AppConfig config;
 
-  SupabaseClient get _client {
-    final client = SupabaseBootstrap.clientOrNull;
-    if (client == null) {
-      throw const AuthServiceException(
-        'Supabase is not configured or failed to initialize.',
-      );
-    }
-    return client;
-  }
+  AuthSession? _session;
 
-  GoTrueClient get _auth => _client.auth;
+  AuthUser? get currentUser => _session?.user;
+  AuthSession? get currentSession => _session;
+  bool get isSignedIn => _session != null && _session!.accessToken.isNotEmpty;
+  String? get accessToken => _session?.accessToken ?? storage.token;
 
-  /// Current authenticated Supabase user, if any.
-  User? get currentUser => SupabaseBootstrap.clientOrNull?.auth.currentUser;
-
-  /// Current Supabase session, if any.
-  Session? get currentSession =>
-      SupabaseBootstrap.clientOrNull?.auth.currentSession;
-
-  /// Stream of Supabase auth state changes.
-  Stream<AuthState> get authStateChanges {
-    final client = SupabaseBootstrap.clientOrNull;
-    if (client == null) return const Stream<AuthState>.empty();
-    return client.auth.onAuthStateChange;
-  }
-
-  bool get isSignedIn => currentSession != null && currentUser != null;
-
-  Future<AuthResponse> signUpWithPassword({
+  Future<AuthResult> signUpWithPassword({
     required String email,
     required String password,
     String? displayName,
-    String? emailRedirectTo,
+    String? emailRedirectTo, // unused (backend auth)
     DateTime? birthDate,
   }) async {
-    final response = await _auth.signUp(
-      email: email.trim(),
-      password: password,
-      data: <String, dynamic>{
-        if (displayName != null && displayName.trim().isNotEmpty)
-          'display_name': displayName.trim(),
+    final uri = config.apiUri('/auth/register');
+    final response = await http.post(
+      uri,
+      headers: const {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: jsonEncode(<String, dynamic>{
+        'email': email.trim(),
+        'password': password,
+        'display_name': (displayName ?? '').trim().isEmpty
+            ? email.trim().split('@').first
+            : displayName!.trim(),
         if (birthDate != null)
           'birth_date':
               '${birthDate.year.toString().padLeft(4, '0')}-${birthDate.month.toString().padLeft(2, '0')}-${birthDate.day.toString().padLeft(2, '0')}',
-      },
-      emailRedirectTo: emailRedirectTo,
+      }),
     );
-    await _syncToken(response.session);
-    notifyListeners();
-    return response;
+    final data = _decodeBody(response);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw AuthServiceException(_messageFromError(data,
+          fallback: 'Could not create account. Please try again.'));
+    }
+    final session = _sessionFromTokenResponse(data);
+    await _setSession(session);
+    return AuthResult(session: session, user: session?.user);
   }
 
-  Future<AuthResponse> signInWithPassword({
+  Future<AuthResult> signInWithPassword({
     required String email,
     required String password,
   }) async {
-    final response = await _auth.signInWithPassword(
-      email: email.trim(),
-      password: password,
+    final uri = config.apiUri('/auth/login');
+    final response = await http.post(
+      uri,
+      headers: const {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+      body: jsonEncode(<String, dynamic>{
+        'email': email.trim(),
+        'password': password,
+      }),
     );
-    await _syncToken(response.session);
-    notifyListeners();
-    return response;
-  }
-
-  /// Starts the Supabase OAuth flow for [provider].
-  ///
-  /// Returns true when the browser/auth view was launched. The session is
-  /// installed by Supabase when the provider redirects back to the app.
-  /// Requires the provider to be enabled in the Supabase project and the
-  /// redirect URL to be allow-listed there.
-  Future<bool> signInWithOAuth({
-    OAuthProvider provider = OAuthProvider.google,
-    String? redirectTo,
-  }) async {
-    final launched = await _auth.signInWithOAuth(
-      provider,
-      redirectTo: redirectTo,
-      authScreenLaunchMode: LaunchMode.externalApplication,
-    );
-    return launched;
+    final data = _decodeBody(response);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw AuthServiceException(_messageFromError(data,
+          fallback: 'Invalid email or password. Please try again.'));
+    }
+    final session = _sessionFromTokenResponse(data);
+    await _setSession(session);
+    return AuthResult(session: session, user: session?.user);
   }
 
   Future<void> signOut() async {
-    try {
-      if (SupabaseBootstrap.clientOrNull != null) {
-        await _auth.signOut();
-      }
-    } catch (_) {
-      // Always clear local/session state even if remote sign-out fails.
-    } finally {
-      await storage.clearUserScopedData();
-      notifyListeners();
-    }
+    await storage.clearUserScopedData();
+    _session = null;
+    notifyListeners();
   }
 
-  /// Returns a usable access token, refreshing the Supabase session first
-  /// when the current access token has expired (or is about to).
-  ///
-  /// Supabase access tokens live ~1h; without this the mirrored token in
-  /// storage goes stale and every backend call 401s (Recent Sessions
-  /// appeared empty until manual re-login).
+  /// Returns a usable access token.
   Future<String?> ensureAccessToken() async {
-    final session = currentSession;
-    if (session != null && session.isExpired) {
-      try {
-        final response = await _auth.refreshSession();
-        await _syncToken(response.session);
-        notifyListeners();
-      } catch (_) {
-        // Keep the stored token; callers handle a real 401 via
-        // signOutExpiredSession.
-      }
-    }
-    return currentSession?.accessToken ?? storage.token;
+    return accessToken;
   }
 
   /// Handles backend auth failures (401/403 from our API).
-  ///
-  /// First tries to refresh the Supabase session (the common cause is a
-  /// simply-expired access token, which previously dead-ended every API
-  /// call). Only when no Supabase session exists or refresh fails do we
-  /// force local sign-out and clear user-scoped data.
   Future<void> signOutExpiredSession() async {
-    final hasSupabaseSession = currentSession != null;
-    if (hasSupabaseSession) {
-      try {
-        final response = await _auth.refreshSession();
-        await _syncToken(response.session);
-        notifyListeners();
-        return;
-      } catch (_) {
-        // Refresh failed: the session is truly dead; fall through to local
-        // sign-out below.
-      }
-    }
-    try {
-      if (SupabaseBootstrap.clientOrNull != null) {
-        await _auth.signOut(scope: SignOutScope.local);
-      }
-    } catch (_) {
-      // Best effort; local cleanup below is authoritative for app state.
-    } finally {
-      await storage.clearUserScopedData();
-      notifyListeners();
-    }
+    await signOut();
   }
 
-  /// Sends a password reset email. Configure redirect URL in Supabase dashboard
-  /// / app deep-link handling as needed for your platform.
+  /// Password reset is not implemented in backend-local auth mode.
   Future<void> resetPassword({
     required String email,
     String? redirectTo,
   }) async {
-    await _auth.resetPasswordForEmail(
-      email.trim(),
-      redirectTo: redirectTo,
+    throw const AuthServiceException(
+      'Password reset is not available. Please contact support or your administrator.',
     );
   }
 
-  /// Requests Supabase to resend a signup confirmation / verification email.
-  Future<void> resendSignupVerificationEmail({
-    required String email,
-    String? emailRedirectTo,
-  }) async {
-    await _auth.resend(
-      type: OtpType.signup,
-      email: email.trim(),
-      emailRedirectTo: emailRedirectTo,
-    );
-  }
-
-  /// Exchanges an email verification / recovery / magic-link code for a session
-  /// when your app receives it via deep link or manual entry.
-  Future<AuthResponse> verifyOtp({
-    required String email,
-    required String token,
-    required OtpType type,
-  }) async {
-    final response = await _auth.verifyOTP(
-      email: email.trim(),
-      token: token,
-      type: type,
-    );
-    await _syncToken(response.session);
-    notifyListeners();
-    return response;
-  }
-
-  /// Restores/persists session awareness on app startup.
-  ///
-  /// supabase_flutter persists sessions internally; this ensures the backend
-  /// bearer token mirror is up to date.
+  /// Restores session awareness on app startup from local token storage.
   Future<void> restoreSession() async {
-    await _syncTokenFromCurrentSession();
+    final token = storage.token;
+    if (token == null || token.isEmpty) {
+      _session = null;
+      notifyListeners();
+      return;
+    }
+
+    // Try to resolve the user from backend. If it fails, keep token so the
+    // normal 401 handling can clear it; but don't block app startup.
+    try {
+      final uri = config.apiUri('/me');
+      final response = await http.get(uri, headers: {
+        'Authorization': 'Bearer $token',
+        'Accept': 'application/json',
+      });
+      if (response.statusCode == 200) {
+        final body = _decodeBody(response);
+        if (body is Map<String, dynamic>) {
+          _session = AuthSession(
+            accessToken: token,
+            user: AuthUser.fromJson(body),
+          );
+          notifyListeners();
+          return;
+        }
+      }
+      if (response.statusCode == 401 || response.statusCode == 403) {
+        await storage.clearAuthToken();
+        _session = null;
+        notifyListeners();
+        return;
+      }
+    } catch (_) {
+      // Offline/unreachable: keep local token and a placeholder session.
+    }
+
+    _session = AuthSession(
+      accessToken: token,
+      user: const AuthUser(id: '', email: ''),
+    );
     notifyListeners();
   }
 
-  /// Access token suitable for forwarding to the existing backend/WS, if any.
-  String? get accessToken => currentSession?.accessToken ?? storage.token;
-
-  void _attachListener() {
-    final client = SupabaseBootstrap.clientOrNull;
-    if (client == null) return;
-    _authSubscription = client.auth.onAuthStateChange.listen((state) async {
-      await _syncToken(state.session);
-      notifyListeners();
-    });
-  }
-
-  Future<void> _syncTokenFromCurrentSession() async {
-    await _syncToken(currentSession);
-  }
-
-  Future<void> _syncToken(Session? session) async {
-    final token = session?.accessToken;
-    if (token != null && token.isNotEmpty) {
-      await storage.setToken(token);
+  Future<void> _setSession(AuthSession? session) async {
+    _session = session;
+    if (session != null && session.accessToken.isNotEmpty) {
+      await storage.setToken(session.accessToken);
+    } else {
+      await storage.clearAuthToken();
     }
-    // Never clear here: at startup the Supabase INITIAL_SESSION may arrive
-    // before the restored session is visible, and clearing on a null session
-    // would permanently wipe the mirror for an actually signed-in user.
-    // Sign-out paths clear the mirror explicitly via `clearUserScopedData`.
+    notifyListeners();
   }
 
-  @override
-  void dispose() {
-    unawaited(_authSubscription?.cancel());
-    super.dispose();
+  static dynamic _decodeBody(http.Response response) {
+    if (response.body.isEmpty) return null;
+    try {
+      return jsonDecode(response.body);
+    } catch (_) {
+      return response.body;
+    }
+  }
+
+  static AuthSession? _sessionFromTokenResponse(dynamic data) {
+    if (data is! Map) return null;
+    final map = Map<String, dynamic>.from(data);
+    final token = map['access_token'] as String?;
+    if (token == null || token.isEmpty) return null;
+    final student = map['student'];
+    final user = student is Map
+        ? AuthUser.fromJson(Map<String, dynamic>.from(student))
+        : const AuthUser(id: '', email: '');
+    return AuthSession(accessToken: token, user: user);
+  }
+
+  static String _messageFromError(dynamic data, {required String fallback}) {
+    if (data is Map) {
+      final error = data['error'];
+      if (error is Map) {
+        final message = error['message'];
+        if (message is String && message.trim().isNotEmpty) {
+          return message.trim();
+        }
+      }
+      final detail = data['detail'];
+      if (detail is String && detail.trim().isNotEmpty) return detail.trim();
+    }
+    if (data is String && data.trim().isNotEmpty) return data.trim();
+    return fallback;
   }
 }
 

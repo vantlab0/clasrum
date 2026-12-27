@@ -1,9 +1,7 @@
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
-import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
@@ -12,17 +10,9 @@ import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
 import 'forgot_password_screen.dart';
 import 'register_screen.dart';
-import 'verify_email_screen.dart';
 
 /// Minimum touch target height required by the reference form.
 const double _fieldHeight = 52;
-
-/// Google sign-in is disabled until a Google Play/Cloud project exists.
-/// Flip to true to restore the "Continue with Google" button.
-const bool _googleSignInEnabled = false;
-
-/// Deep-link target used by the Supabase OAuth browser round-trip on mobile.
-const String _oauthRedirect = 'com.pwony.app://login-callback';
 
 class LoginScreen extends StatefulWidget {
   const LoginScreen({
@@ -45,7 +35,6 @@ class _LoginScreenState extends State<LoginScreen>
   final _passwordController = TextEditingController();
   bool _obscure = true;
   bool _loading = false;
-  bool _googleLoading = false;
   String? _error;
   String? _info;
 
@@ -99,22 +88,12 @@ class _LoginScreenState extends State<LoginScreen>
             () => _error = 'Authentication is unavailable. Please try again.');
         return;
       }
-      final response = await auth.signInWithPassword(
+      await auth.signInWithPassword(
         email: _emailController.text,
         password: _passwordController.text,
       );
-      final user = response.user;
-      if (user != null && user.emailConfirmedAt == null) {
-        if (!mounted) return;
-        await Navigator.of(context).pushReplacement(
-          authRoute<void>(
-            VerifyEmailScreen(email: _emailController.text.trim()),
-          ),
-        );
-        return;
-      }
-      // AuthGate reacts to the auth state/session change.
-    } on AuthException catch (e) {
+      // AuthGate reacts to auth state change.
+    } on AuthServiceException catch (e) {
       if (!mounted) return;
       setState(() => _error = friendlyAuthError(e));
     } catch (e) {
@@ -122,40 +101,6 @@ class _LoginScreenState extends State<LoginScreen>
       setState(() => _error = friendlyAuthError(e));
     } finally {
       if (mounted) setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _continueWithGoogle() async {
-    if (_googleLoading || _loading) return;
-    FocusScope.of(context).unfocus();
-    setState(() {
-      _error = null;
-      _info = null;
-      _googleLoading = true;
-    });
-    try {
-      final auth = _auth;
-      if (auth == null) {
-        if (!mounted) return;
-        setState(
-            () => _error = 'Authentication is unavailable. Please try again.');
-        return;
-      }
-      final launched = await auth.signInWithOAuth(
-        redirectTo: kIsWeb ? null : _oauthRedirect,
-      );
-      if (!launched && mounted) {
-        setState(() => _error = 'Could not open Google sign-in. Please try again.');
-      }
-      // On success Supabase completes the session after the redirect.
-    } on AuthException catch (e) {
-      if (!mounted) return;
-      setState(() => _error = friendlyAuthError(e));
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _error = friendlyAuthError(e));
-    } finally {
-      if (mounted) setState(() => _googleLoading = false);
     }
   }
 
@@ -281,7 +226,7 @@ class _LoginScreenState extends State<LoginScreen>
                                     textInputAction: TextInputAction.next,
                                     autofillHints: const [AutofillHints.email],
                                     validator: _validateEmail,
-                                    enabled: !_loading && !_googleLoading,
+                                    enabled: !_loading,
                                   ),
                                   const SizedBox(height: 12),
                                   _LoginField(
@@ -292,7 +237,7 @@ class _LoginScreenState extends State<LoginScreen>
                                     autofillHints: const [AutofillHints.password],
                                     validator: _validatePassword,
                                     onSubmitted: (_) => _submit(),
-                                    enabled: !_loading && !_googleLoading,
+                                    enabled: !_loading,
                                     suffix: IconButton(
                                       onPressed: _loading
                                           ? null
@@ -315,7 +260,7 @@ class _LoginScreenState extends State<LoginScreen>
                                     child: AuthTextLink(
                                       label: 'Forgot password?',
                                       subtle: true,
-                                      onPressed: (_loading || _googleLoading)
+                                      onPressed: _loading
                                           ? null
                                           : _openForgotPassword,
                                     ),
@@ -324,49 +269,22 @@ class _LoginScreenState extends State<LoginScreen>
                                   _RedButton(
                                     label: 'Continue',
                                     loading: _loading,
-                                    onPressed: _loading || _googleLoading
-                                        ? null
-                                        : _submit,
+                                    onPressed: _loading ? null : _submit,
                                   ),
-                                  if (_googleSignInEnabled) ...<Widget>[
-                                    const SizedBox(height: 12),
-                                    _GoogleButton(
-                                      loading: _googleLoading,
-                                      onPressed: _loading || _googleLoading
-                                          ? null
-                                          : _continueWithGoogle,
-                                    ),
-                                  ],
                                   const SizedBox(height: 16),
-                                  const Text(
-                                    "By continuing, you agree to MingBai's Terms of "
-                                    'Service and acknowledge that you have read our '
-                                    'Privacy Policy.',
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      color: Colors.white38,
-                                      fontSize: 11,
-                                      height: 1.45,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 10),
-                                  Wrap(
-                                    alignment: WrapAlignment.center,
-                                    crossAxisAlignment:
-                                        WrapCrossAlignment.center,
-                                    children: <Widget>[
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.center,
+                                    children: [
                                       const Text(
-                                        'New to MingBai? ',
+                                        "Don't have an account? ",
                                         style: TextStyle(
                                           color: Colors.white70,
                                           fontSize: 13,
                                         ),
                                       ),
                                       AuthTextLink(
-                                        label: 'Create account',
-                                        onPressed: (_loading || _googleLoading)
-                                            ? null
-                                            : _openRegister,
+                                        label: 'Sign up',
+                                        onPressed: _loading ? null : _openRegister,
                                       ),
                                     ],
                                   ),
@@ -379,8 +297,7 @@ class _LoginScreenState extends State<LoginScreen>
                     ),
                   ),
                 ),
-              );
-
+            );
           },
         ),
       ),
@@ -388,241 +305,19 @@ class _LoginScreenState extends State<LoginScreen>
   }
 }
 
-// ---------------------------------------------------------------------------
-// Collage
-// ---------------------------------------------------------------------------
-
-/// Overlapping rounded image cards at the top of the login screen.
-///
-/// Cards bleed past the left and right screen edges and are clipped by the
-/// viewport, exactly like the reference collage. Each card enters with a
-/// staggered fade/rise/scale.
-class _AuthCollage extends StatelessWidget {
-  const _AuthCollage({required this.height, required this.entrance});
-
-  final double height;
-  final Animation<double> entrance;
-
-  static const List<String> _assets = <String>[
-    'assets/auth/card_far_left.svg',
-    'assets/auth/card_left.svg',
-    'assets/auth/card_center.svg',
-    'assets/auth/card_right.svg',
-    'assets/auth/card_far_right.svg',
-  ];
-
-  Animation<double> _interval(int index) {
-    const stagger = 0.10;
-    final start = 0.05 + index * stagger;
-    return CurvedAnimation(
-      parent: entrance,
-      curve: Interval(start, math.min(1.0, start + 0.55),
-          curve: Curves.easeOutCubic),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final h = height;
-        final radius = math.min(26.0, w * 0.06);
-        return SizedBox(
-          height: h,
-          child: ClipRect(
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: <Widget>[
-                _card(
-                  index: 0,
-                  asset: _assets[0],
-                  left: -w * 0.12,
-                  top: h * 0.20,
-                  width: w * 0.32,
-                  height: h * 0.64,
-                  rotation: -0.11,
-                  radius: radius,
-                ),
-                _card(
-                  index: 1,
-                  asset: _assets[1],
-                  left: w * 0.03,
-                  top: h * 0.10,
-                  width: w * 0.37,
-                  height: h * 0.78,
-                  rotation: -0.05,
-                  radius: radius,
-                ),
-                _card(
-                  index: 3,
-                  asset: _assets[3],
-                  right: w * 0.03,
-                  top: h * 0.12,
-                  width: w * 0.37,
-                  height: h * 0.76,
-                  rotation: 0.05,
-                  radius: radius,
-                ),
-                _card(
-                  index: 4,
-                  asset: _assets[4],
-                  right: -w * 0.12,
-                  top: h * 0.22,
-                  width: w * 0.32,
-                  height: h * 0.62,
-                  rotation: 0.11,
-                  radius: radius,
-                ),
-                _card(
-                  index: 2,
-                  asset: _assets[2],
-                  left: (w - w * 0.50) / 2,
-                  top: 0,
-                  width: w * 0.50,
-                  height: h * 0.96,
-                  rotation: 0,
-                  radius: radius + 4,
-                  emphasized: true,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  Widget _card({
-    required int index,
-    required String asset,
-    double? left,
-    double? right,
-    required double top,
-    required double width,
-    required double height,
-    required double rotation,
-    required double radius,
-    bool emphasized = false,
-  }) {
-    final animation = _interval(index);
-    return Positioned(
-      left: left,
-      right: right,
-      top: top,
-      width: width,
-      height: height,
-      child: FadeTransition(
-        opacity: animation,
-        child: SlideTransition(
-          position: Tween<Offset>(
-            begin: Offset(0, 0.14 + index * 0.01),
-            end: Offset.zero,
-          ).animate(animation),
-          child: ScaleTransition(
-            scale: Tween<double>(begin: 0.94, end: 1.0).animate(animation),
-            child: Transform.rotate(
-              angle: rotation,
-              child: _ImageCard(
-                asset: asset,
-                radius: radius,
-                emphasized: emphasized,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-/// One rounded image card used by the collage. Reusable and asset-only (no
-/// network dependency).
-class _ImageCard extends StatelessWidget {
-  const _ImageCard({
-    required this.asset,
-    required this.radius,
-    this.emphasized = false,
-  });
-
-  final String asset;
-  final double radius;
-  final bool emphasized;
-
-  @override
-  Widget build(BuildContext context) {
-    final borderRadius = BorderRadius.circular(radius);
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: borderRadius,
-        border: Border.all(
-          color: Colors.white.withValues(alpha: emphasized ? 0.22 : 0.12),
-          width: 1,
-        ),
-        boxShadow: <BoxShadow>[
-          BoxShadow(
-            color: Colors.black.withValues(alpha: emphasized ? 0.65 : 0.45),
-            blurRadius: emphasized ? 30 : 18,
-            offset: Offset(0, emphasized ? 14 : 8),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: Stack(
-          fit: StackFit.expand,
-          children: <Widget>[
-            SvgPicture.asset(asset, fit: BoxFit.cover),
-            // Editorial depth: a soft dark vignette toward the bottom.
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: <Color>[Colors.transparent, Color(0x88000000)],
-                  stops: <double>[0.55, 1.0],
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Branding and controls
-// ---------------------------------------------------------------------------
-
 class _BrandLockup extends StatelessWidget {
   const _BrandLockup();
 
   @override
   Widget build(BuildContext context) {
-    return FittedBox(
-      fit: BoxFit.scaleDown,
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          Image.asset(
-            'assets/brand/clasrum_owl_white.png',
-            height: 34,
-            fit: BoxFit.contain,
-            filterQuality: FilterQuality.high,
-          ),
-          const SizedBox(width: 10),
-          const Text(
-            'MingBai',
-            style: TextStyle(
-              color: Colors.white,
-              fontSize: 22,
-              fontWeight: FontWeight.w700,
-              letterSpacing: -0.4,
-            ),
-          ),
-        ],
+    return const Text(
+      'MingBai',
+      textAlign: TextAlign.center,
+      style: TextStyle(
+        color: Colors.white,
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.4,
       ),
     );
   }
@@ -670,31 +365,31 @@ class _LoginField extends StatelessWidget {
         cursorColor: Colors.white,
         decoration: InputDecoration(
           hintText: hint,
+          hintStyle: const TextStyle(color: Colors.white38),
           filled: true,
           fillColor: Colors.black,
-          hintStyle: const TextStyle(color: Colors.white54, fontSize: 15),
           contentPadding:
-              const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
           suffixIcon: suffix,
+          border: OutlineInputBorder(
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white24),
+          ),
           enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white24),
           ),
           focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.70)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white54),
           ),
           errorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: AppColors.primary),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white38),
           ),
           focusedErrorBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: const BorderSide(color: AppColors.primary),
-          ),
-          disabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(12),
-            borderSide: BorderSide(color: Colors.white.withValues(alpha: 0.12)),
+            borderRadius: BorderRadius.circular(14),
+            borderSide: const BorderSide(color: Colors.white54),
           ),
         ),
       ),
@@ -716,17 +411,16 @@ class _RedButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 48,
+      height: _fieldHeight,
       child: FilledButton(
         onPressed: loading ? null : onPressed,
         style: FilledButton.styleFrom(
-          backgroundColor: AppColors.primary,
+          backgroundColor: AppColors.accent,
           foregroundColor: Colors.white,
-          disabledBackgroundColor: AppColors.primary.withValues(alpha: 0.6),
+          disabledBackgroundColor: AppColors.accent.withValues(alpha: 0.75),
           disabledForegroundColor: Colors.white,
-          elevation: 0,
           shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
           ),
         ),
         child: loading
@@ -740,69 +434,57 @@ class _RedButton extends StatelessWidget {
               )
             : Text(
                 label,
-                key: ValueKey<String>('label-$label'),
-                style: const TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                ),
+                style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
               ),
       ),
     );
   }
 }
 
-class _GoogleButton extends StatelessWidget {
-  const _GoogleButton({required this.onPressed, this.loading = false});
+class _AuthCollage extends StatelessWidget {
+  const _AuthCollage({required this.height, required this.entrance});
 
-  final VoidCallback? onPressed;
-  final bool loading;
+  final double height;
+  final Animation<double> entrance;
 
   @override
   Widget build(BuildContext context) {
     return SizedBox(
-      height: 48,
-      child: OutlinedButton(
-        onPressed: loading ? null : onPressed,
-        style: OutlinedButton.styleFrom(
-          foregroundColor: Colors.white,
-          backgroundColor: Colors.black,
-          side: BorderSide(color: Colors.white.withValues(alpha: 0.28)),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(12),
-          ),
-        ),
-        child: loading
-            ? const SizedBox(
-                width: 18,
-                height: 18,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.2,
-                  color: Colors.white,
-                ),
-              )
-            : FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Image.asset(
-                      'assets/auth/google_g.png',
-                      width: 18,
-                      height: 18,
-                      filterQuality: FilterQuality.high,
-                    ),
-                    const SizedBox(width: 10),
-                    const Text(
-                      'Continue with Google',
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ],
+      height: height,
+      width: double.infinity,
+      child: ClipRect(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            DecoratedBox(
+              decoration: BoxDecoration(
+                color: Colors.black,
+                border: Border.all(color: Colors.white12),
+              ),
+            ),
+            Center(
+              child: Opacity(
+                opacity: 0.12,
+                child: SvgPicture.asset(
+                  'assets/auth/mingbai_auth_lineart.svg',
+                  fit: BoxFit.cover,
                 ),
               ),
+            ),
+            // Keep a subtle animated accent without Supabase/remote assets.
+            Align(
+              alignment: Alignment.bottomCenter,
+              child: FadeTransition(
+                opacity: entrance,
+                child: Container(
+                  height: 1,
+                  margin: const EdgeInsets.symmetric(horizontal: 24),
+                  color: Colors.white24,
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
