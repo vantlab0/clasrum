@@ -593,10 +593,30 @@ class LessonVoiceSession:
             if text:
                 await self._handle_client_text(text)
 
+    async def _ensure_room_id(self) -> str | None:
+        room_id = getattr(self, "room_id", None)
+        if room_id is not None:
+            return room_id or None
+        try:
+            from app.db.models import Room as _Room
+            async with session_scope() as db:
+                res = await db.execute(select(_Room.id).where(_Room.lesson_id == self.lesson_id))
+                room_id = res.scalar_one_or_none()
+        except Exception:
+            room_id = None
+        self.room_id = room_id or ""
+        return room_id
+
     async def _client_audio(self, data: bytes) -> None:
         grok = self.grok
         if grok is None or not grok.is_connected:
             return
+        room_id = await self._ensure_room_id()
+        if room_id:
+            lease = self.hub.current_speaking_lease(room_id)
+            if lease is None or lease.participant_id != self.student_id or lease.connection_id != f"lesson:{self.lease_id}":
+                return
+            await self.note_room_speaker(participant_id=self.student_id, display_name=self.student_display_name or "Host", turn_id=lease.turn_id)
         try:
             # Zero low-energy frames (noise) but keep the cadence so the
             # provider VAD can still detect silence/turn ends. Once a student
@@ -738,6 +758,32 @@ class LessonVoiceSession:
                     )
                 except Exception:
                     logger.debug("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
+        elif mtype == "speaking.request":
+            room_id = await self._ensure_room_id()
+            if not room_id:
+                await _send_json(self.websocket, {"type":"room.speaking_granted","room_id":"","active":True,"message":"No room arbitration"})
+            else:
+                ok, state = await self.hub.acquire_speaking(
+                    room_id=room_id,
+                    participant_id=self.student_id,
+                    display_name=self.student_display_name or "Host",
+                    connection_id=f"lesson:{self.lease_id}",
+                )
+                await _send_json(self.websocket, {"type": "room.speaking_granted" if ok else "room.speaking_denied", **({k:v for k,v in state.items() if k!='type'})})
+                if not ok:
+                    await _send_json(self.websocket, state)
+        elif mtype == "speaking.release":
+            room_id = await self._ensure_room_id()
+            if room_id:
+                lease_id = str(message.get("lease_id") or "")
+                await self.hub.release_speaking(room_id=room_id, participant_id=self.student_id, lease_id=lease_id or None)
+        elif mtype == "speaking.renew":
+            room_id = await self._ensure_room_id()
+            if room_id:
+                lease_id = str(message.get("lease_id") or "")
+                ok = await self.hub.renew_speaking(room_id=room_id, participant_id=self.student_id, lease_id=lease_id)
+                if not ok:
+                    await _send_json(self.websocket, {"type": "room.speaking_denied", "room_id": room_id, "reason": "expired", "message": "Microphone lease expired."})
         elif mtype == "mic.diag":
             logger.debug("mic.diag lesson=%s %s", self.lesson_id, raw[:400])
         else:
@@ -1838,6 +1884,14 @@ class LessonVoiceSession:
 
     async def _teardown(self) -> None:
         self.closed.set()
+        try:
+            room_id = await self._ensure_room_id()
+            if room_id:
+                lease = self.hub.current_speaking_lease(room_id)
+                if lease is not None and lease.participant_id == self.student_id and lease.connection_id == f"lesson:{self.lease_id}":
+                    await self.hub.release_speaking(room_id=room_id, participant_id=self.student_id, lease_id=lease.lease_id)
+        except Exception:
+            pass
         await self._flush_session_stats()
         if self.billing_task is not None:
             self.billing_task.cancel()
