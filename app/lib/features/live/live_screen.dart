@@ -1525,17 +1525,20 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _logMic('Push-to-talk pressed', extra: activation.requestId);
     if (!passive) {
-      // Barge-in: stop tutor speech locally and cancel the server response,
-      // keeping the student turn window open for capture. Pending synchronized
-      // board reveals for the interrupted response are dropped with it.
-      // Passive listening skips this: opening the mic must never cancel a
-      // tutor reply the student has not heard yet.
-      for (final snap in _audioPlayback.snapshotsForQueuedResponses()) {
-        _boardSync.cancelResponse(snap.responseId);
+      // Barge-in: only interrupt when tutor is actually speaking/thinking.
+      // Sending interrupt with no active response causes Grok cancel errors.
+      final activeRid = _audioPlayback.activeResponseId;
+      final hasActiveTutor = activeRid != null && activeRid.isNotEmpty;
+      if (hasActiveTutor) {
+        for (final snap in _audioPlayback.snapshotsForQueuedResponses()) {
+          _boardSync.cancelResponse(snap.responseId);
+        }
+        _boardSync.cancelResponse(activeRid);
+        await _audioPlayback.interrupt(keepNewer: false);
+        await widget.client.interrupt(keepMicUnlocked: true);
+      } else {
+        debugPrint('[LiveScreen] mic tap: no active tutor response; skipping interrupt');
       }
-      _boardSync.cancelResponse(_audioPlayback.activeResponseId);
-      await _audioPlayback.interrupt(keepNewer: false);
-      await widget.client.interrupt(keepMicUnlocked: true);
     }
     await _startListening(
       turnGeneration: activation.generation,
