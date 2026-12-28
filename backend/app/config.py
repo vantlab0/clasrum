@@ -103,9 +103,9 @@ class Settings(BaseSettings):
     grok_live_input_sample_rate: int = 16000
     grok_live_output_sample_rate: int = 24000
     #: Server-side VAD silence before Grok ends a student turn.
-    grok_live_vad_silence_ms: int = 450
-    #: Server-side VAD activation threshold (provider default 0.5).
-    grok_live_vad_threshold: float = 0.5
+    grok_live_vad_silence_ms: int = 700
+    #: Server-side VAD activation threshold (higher = less noise pickup).
+    grok_live_vad_threshold: float = 0.72
     #: Provider reconnects attempted within one lesson before giving up.
     grok_live_max_reconnect_attempts: int = 3
     #: Keep a Grok conversation resumable across short socket drops.
