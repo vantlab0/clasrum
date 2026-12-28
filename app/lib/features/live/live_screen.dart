@@ -1554,7 +1554,8 @@ class _LiveScreenState extends State<LiveScreen>
       _pendingSubmitOnListening = false;
       setState(() {
         _micPhase = _MicPhase.idle;
-        _error = 'Microphone permission is required to speak.';
+        _micMuted = true;
+        _error = 'Microphone permission is required. Tap mic to unmute and retry.';
       });
       return;
     }
@@ -1930,7 +1931,8 @@ class _LiveScreenState extends State<LiveScreen>
           if (!mounted) return;
           setState(() {
             _micPhase = _MicPhase.idle;
-            _error = 'Microphone permission is required to answer.';
+            _micMuted = true;
+            _error = 'Microphone permission is required. Tap mic to unmute and retry.';
           });
           return;
         }
@@ -1941,7 +1943,8 @@ class _LiveScreenState extends State<LiveScreen>
       if (!leaseOk) {
         _ptt.cancelTurn();
         _pendingSubmitOnListening = false;
-        if (mounted) setState(() => _micPhase = _MicPhase.idle);
+        _micContinuous = false;
+        if (mounted) setState(() { _micPhase = _MicPhase.idle; _micMuted = true; });
         return;
       }
 
@@ -1962,8 +1965,9 @@ class _LiveScreenState extends State<LiveScreen>
           (_isAiPlaybackActive && !passive)) {
         _ptt.cancelTurn();
         _pendingSubmitOnListening = false;
+        _micContinuous = false;
         if (mounted && _micPhase == _MicPhase.starting) {
-          setState(() => _micPhase = _MicPhase.idle);
+          setState(() { _micPhase = _MicPhase.idle; _micMuted = true; });
         }
         return;
       }
