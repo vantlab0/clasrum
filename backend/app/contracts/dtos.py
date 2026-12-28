@@ -781,6 +781,15 @@ class CreateNoteRequest(WireModel):
     lesson_id: str | None = Field(default=None, max_length=36)
 
 
+class GenerateNoteRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    title: str = Field(min_length=1, max_length=500)
+    topic: str | None = Field(default=None, max_length=2000)
+    subject: str | None = Field(default=None, max_length=120)
+    learning_level: str | None = Field(default=None, max_length=40)
+
+
 class UpdateNoteRequest(WireModel):
     model_config = ConfigDict(populate_by_name=True, extra="forbid")
 

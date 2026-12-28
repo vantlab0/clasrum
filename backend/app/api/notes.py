@@ -82,6 +82,24 @@ async def create_note(
     return note_to_detail(note)
 
 
+@router.post("/generate", response_model=dtos.NoteDetail)
+async def generate_note(
+    payload: dtos.GenerateNoteRequest,
+    student: CurrentStudent,
+    db: DbSession,
+) -> dtos.NoteDetail:
+    """Generate a full structured note with AI from a title/topic."""
+    note = await notes_service.generate_manual_note(
+        db,
+        student_id=student.id,
+        title=payload.title,
+        topic=payload.topic or payload.title,
+        subject=payload.subject,
+        learning_level=payload.learning_level,
+    )
+    return note_to_detail(note)
+
+
 @router.get("/{note_id}", response_model=dtos.NoteDetail)
 async def get_note(
     note_id: str,

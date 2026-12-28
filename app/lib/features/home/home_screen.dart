@@ -855,15 +855,23 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 30),
-                    const Text(
-                      'Recent sessions',
-                      style: TextStyle(
-                        color: AppColors.ink,
-                        fontSize: 16,
-                        fontWeight: FontWeight.w600,
-                        letterSpacing: -0.2,
-                      ),
+                    const SizedBox(height: 24),
+                    _buildInsightsCharts(),
+                    const SizedBox(height: 24),
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Recent sessions',
+                            style: TextStyle(color: AppColors.ink, fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2),
+                          ),
+                        ),
+                        if (_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).length > 3)
+                          GestureDetector(
+                            onTap: () => _showAllSessions(_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).toList()),
+                            child: const Text('View all', style: TextStyle(color: AppColors.primary, fontSize: 13, fontWeight: FontWeight.w600)),
+                          ),
+                      ],
                     ),
                     const SizedBox(height: 12),
                     _buildRecentSessions(),
@@ -1071,6 +1079,95 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Widget _buildInsightsCharts() {
+    final now = DateTime.now();
+    final lessons = _lessons.where((l) => !_isChatOnlyLesson(l)).toList();
+    int spentInWindow(Duration window) {
+      int total = 0;
+      for (final l in lessons) {
+        final t = _lessonDisplayTime(l);
+        if (t == null) continue;
+        if (now.difference(t) <= window) {
+          total += (l['time_spent_seconds'] as num?)?.toInt() ?? 0;
+        }
+      }
+      return total;
+    }
+    final s7h = spentInWindow(const Duration(hours: 7));
+    final s24h = spentInWindow(const Duration(hours: 24));
+    final s30d = spentInWindow(const Duration(days: 30));
+    final maxS = [s7h, s24h, s30d, 1].reduce((a,b)=>a>b?a:b);
+
+    // pie: completed / in progress / other
+    int completed=0, active=0, other=0;
+    for (final l in lessons) {
+      final st = (l['status'] ?? '').toString().toLowerCase();
+      if (st == 'completed') completed++; else if (st == 'active' || st == 'paused') active++; else other++;
+    }
+    final totalCount = [completed, active, other, 0].reduce((a,b)=>a+b);
+    final pie = totalCount == 0 ? [1,1,1] : [completed==0?0:completed, active==0?0:active, other==0?0:other];
+
+    Widget bar(String label, int seconds, Color color) {
+      final h = 24.0 + 86.0 * (seconds / maxS);
+      return Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.end, children: [
+        Text(spentLabel(seconds), style: const TextStyle(color: AppColors.darkGraphite, fontSize: 10, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 6),
+        AnimatedContainer(duration: const Duration(milliseconds: 500), curve: Curves.easeOutCubic, height: h, margin: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(color: color.withValues(alpha: 0.75), borderRadius: BorderRadius.circular(12), border: Border.all(color: color.withValues(alpha: 0.25)))),
+        const SizedBox(height: 8),
+        Text(label, style: const TextStyle(color: AppColors.muted, fontSize: 11)),
+      ]));
+    }
+
+    Widget legend(String label, int value, Color color) {
+      return Padding(padding: const EdgeInsets.only(bottom: 6), child: Row(children: [
+        Container(width: 9, height: 9, decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(99))),
+        const SizedBox(width: 8),
+        Expanded(child: Text(label, style: const TextStyle(color: AppColors.darkGraphite, fontSize: 12))),
+        Text('$value', style: const TextStyle(color: AppColors.ink, fontSize: 12, fontWeight: FontWeight.w600)),
+      ]));
+    }
+
+    return LayoutBuilder(builder: (context, constraints) {
+      final wide = constraints.maxWidth > 700;
+      final barCard = GlassContainer(
+        light: true, radius: 22, padding: const EdgeInsets.all(16), blurSigma: 18, backgroundOpacity: 0.72,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Time spent', style: TextStyle(color: AppColors.ink, fontSize: 15, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          const Text('Last 7h · 24h · 30 days', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+          const SizedBox(height: 16),
+          SizedBox(height: 150, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            bar('7 hrs', s7h, const Color(0xFF111827)),
+            bar('24 hrs', s24h, const Color(0xFF6B7280)),
+            bar('30 days', s30d, const Color(0xFFB8A88A)),
+          ])),
+        ]),
+      );
+
+      final pieColors = [const Color(0xFF111827), const Color(0xFFB8A88A), const Color(0xFFD1D5DB)];
+      final pieLabels = ['Completed', 'In progress', 'Other'];
+      final pieValues = [completed, active, other];
+      final pieCard = GlassContainer(
+        light: true, radius: 22, padding: const EdgeInsets.all(16), blurSigma: 18, backgroundOpacity: 0.72,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Session status', style: TextStyle(color: AppColors.ink, fontSize: 15, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 4),
+          const Text('Your lesson breakdown', style: TextStyle(color: AppColors.muted, fontSize: 12)),
+          const SizedBox(height: 16),
+          Row(children: [
+            SizedBox(width: 120, height: 120, child: CustomPaint(painter: _DonutPainter(values: pieValues.map((e)=>e.toDouble()).toList(), colors: pieColors))),
+            const SizedBox(width: 16),
+            Expanded(child: Column(children: List.generate(3, (i)=>legend(pieLabels[i], pieValues[i], pieColors[i])))),
+          ]),
+        ]),
+      );
+
+      if (wide) return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [Expanded(child: barCard), const SizedBox(width: 14), Expanded(child: pieCard)]);
+      return Column(children: [barCard, const SizedBox(height: 14), pieCard]);
+    });
+  }
+
   Widget _buildRecentSessions() {
     if (_loadingLessons) {
       return const Padding(
@@ -1079,10 +1176,7 @@ class _HomeScreenState extends State<HomeScreen> {
           child: SizedBox(
             width: 22,
             height: 22,
-            child: CircularProgressIndicator(
-              strokeWidth: 2,
-              color: AppColors.primary,
-            ),
+            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary),
           ),
         ),
       );
@@ -1090,7 +1184,6 @@ class _HomeScreenState extends State<HomeScreen> {
     final lessons = _lessons
         .where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? ''))
         .where((l) => !_isChatOnlyLesson(l))
-        .take(12)
         .toList();
     if (lessons.isEmpty) {
       return GlassContainer(
@@ -1102,29 +1195,82 @@ class _HomeScreenState extends State<HomeScreen> {
         child: const Text(
           'No recent sessions yet. Start your first lesson above.',
           textAlign: TextAlign.center,
-          style: TextStyle(
-            color: AppColors.darkGraphite,
-            fontSize: 14,
-            height: 1.5,
-          ),
+          style: TextStyle(color: AppColors.darkGraphite, fontSize: 14, height: 1.5),
         ),
       );
     }
+    final visible = lessons.take(3).toList();
     return Column(
       children: <Widget>[
-        for (final lesson in lessons) ...<Widget>[
+        for (final lesson in visible) ...<Widget>[
           _RecentSessionCard(
             title: _lessonTitle(lesson),
             timestamp: _lessonTimestamp(lesson),
             usageLabel: _lessonUsageLabel(lesson),
             progress: (lesson['progress'] as num?)?.toDouble() ?? 0,
-            onTap: (lesson['id'] as String? ?? '').isEmpty
-                ? null
-                : () => _openSessionModal(lesson),
+            onTap: (lesson['id'] as String? ?? '').isEmpty ? null : () => _openSessionModal(lesson),
           ),
           const SizedBox(height: 10),
         ],
+        if (lessons.length > 3)
+          Align(
+            alignment: Alignment.center,
+            child: TextButton(
+              onPressed: () => _showAllSessions(lessons),
+              child: const Text('View all sessions', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600)),
+            ),
+          ),
       ],
+    );
+  }
+
+  void _showAllSessions(List<Map<String, dynamic>> lessons) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (context) {
+        return DraggableScrollableSheet(
+          initialChildSize: 0.82,
+          minChildSize: 0.5,
+          maxChildSize: 0.95,
+          builder: (context, scrollController) {
+            return Container(
+              decoration: BoxDecoration(
+                color: Colors.white.withValues(alpha: 0.92),
+                borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+                border: Border.all(color: Colors.white.withValues(alpha: 0.8)),
+                boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.12), blurRadius: 30, offset: const Offset(0, -8))],
+              ),
+              child: Column(children: [
+                const SizedBox(height: 10),
+                Container(width: 42, height: 4, decoration: BoxDecoration(color: Colors.black12, borderRadius: BorderRadius.circular(99))),
+                const SizedBox(height: 14),
+                const Text('All sessions', style: TextStyle(color: AppColors.ink, fontSize: 18, fontWeight: FontWeight.w700)),
+                const SizedBox(height: 10),
+                Expanded(
+                  child: ListView.separated(
+                    controller: scrollController,
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                    itemCount: lessons.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 10),
+                    itemBuilder: (context, i) {
+                      final lesson = lessons[i];
+                      return _RecentSessionCard(
+                        title: _lessonTitle(lesson),
+                        timestamp: _lessonTimestamp(lesson),
+                        usageLabel: _lessonUsageLabel(lesson),
+                        progress: (lesson['progress'] as num?)?.toDouble() ?? 0,
+                        onTap: (lesson['id'] as String? ?? '').isEmpty ? null : () { Navigator.pop(context); _openSessionModal(lesson); },
+                      );
+                    },
+                  ),
+                ),
+              ]),
+            );
+          },
+        );
+      },
     );
   }
 
@@ -1554,4 +1700,38 @@ String? _titleFromFileName(String? name) {
     return null;
   }
   return base;
+}
+
+
+class _DonutPainter extends CustomPainter {
+  _DonutPainter({required this.values, required this.colors});
+  final List<double> values;
+  final List<Color> colors;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final total = values.fold<double>(0, (a,b)=>a+b);
+    final center = Offset(size.width/2, size.height/2);
+    final radius = math.min(size.width, size.height)/2;
+    final rect = Rect.fromCircle(center: center, radius: radius);
+    if (total <= 0) {
+      final paint = Paint()..style=PaintingStyle.stroke..strokeWidth=18..color=const Color(0xFFE5E7EB);
+      canvas.drawCircle(center, radius-9, paint);
+      return;
+    }
+    double start = -math.pi/2;
+    for (int i=0;i<values.length;i++) {
+      final v = values[i];
+      if (v <= 0) continue;
+      final sweep = (v/total) * math.pi * 2;
+      final paint = Paint()..style=PaintingStyle.stroke..strokeWidth=18..strokeCap=StrokeCap.butt..color=colors[i % colors.length];
+      canvas.drawArc(rect.deflate(9), start, sweep, false, paint);
+      start += sweep;
+    }
+    final hole = Paint()..color=const Color(0xFFF8F8F8);
+    canvas.drawCircle(center, radius-26, hole);
+  }
+
+  @override
+  bool shouldRepaint(covariant _DonutPainter old) => old.values != values || old.colors != colors;
 }
