@@ -161,33 +161,21 @@ class StudentToolbar extends StatelessWidget {
 
   Widget _buildMicButton() {
     final muted = micMuted;
-    final bg = muted
-        ? const Color(0xFF3A3F46)
-        : (micListening ? const Color(0xFFE85C5C) : const Color(0xFFD94A4A));
+    const bg = Color(0xFF3A3F46);
     return Tooltip(
-      message: muted
-          ? 'Mic muted — tap to unmute'
-          : (micListening ? 'Listening (auto VAD) — tap to mute' : 'Mic on — tap to mute'),
+      message: muted ? 'Mic muted — tap to unmute' : 'Mic on — tap to mute',
       child: GestureDetector(
         onTap: micBusy ? null : (onMuteToggle ?? onMicTap),
-        onLongPress: (!muted && micListening) ? onMicLongPress : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          width: (!muted && micListening) ? 72 : 44,
+          width: 44,
           height: 44,
           margin: const EdgeInsets.symmetric(horizontal: 2),
           decoration: BoxDecoration(
             color: bg,
             borderRadius: BorderRadius.circular(999),
-            boxShadow: [
-              BoxShadow(
-                color: bg.withValues(alpha: muted ? 0.15 : 0.45),
-                blurRadius: 10,
-                offset: const Offset(0, 3),
-              ),
-            ],
-            border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
           ),
           child: Center(
             child: micBusy
@@ -196,49 +184,11 @@ class StudentToolbar extends StatelessWidget {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                   )
-                : muted
-                    ? const Icon(Icons.mic_off, size: 22, color: Colors.white)
-                    : micListening
-                        ? _micWave()
-                        : const Icon(Icons.mic, size: 24, color: Colors.white),
+                : Icon(muted ? Icons.mic_off : Icons.mic, size: 22, color: Colors.white),
           ),
         ),
       ),
     );
-  }
-
-  Widget _micWave() {
-    final levels = micWaveLevels.isEmpty
-        ? List<double>.filled(12, 0.2)
-        : (micWaveLevels.length > 12
-            ? micWaveLevels.sublist(micWaveLevels.length - 12)
-            : micWaveLevels);
-    Widget bars = Row(
-      mainAxisSize: MainAxisSize.min,
-      mainAxisAlignment: MainAxisAlignment.center,
-      children: List<Widget>.generate(levels.length, (i) {
-        final v = levels[i].clamp(0.08, 1.0);
-        final h = (4 + 16 * v).clamp(4.0, 20.0);
-        return Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 1.0),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 90),
-            curve: Curves.easeOut,
-            width: 2.4,
-            height: h,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.92),
-              borderRadius: BorderRadius.circular(99),
-            ),
-          ),
-        );
-      }),
-    );
-    final pulse = micPulse;
-    if (pulse != null) {
-      return AnimatedBuilder(animation: pulse!, builder: (context, _) => bars);
-    }
-    return bars;
   }
 
   Widget _submitButton() {

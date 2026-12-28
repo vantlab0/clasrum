@@ -107,6 +107,7 @@ class _LiveScreenState extends State<LiveScreen>
   bool _micUnlockedForQuestion = false;
   bool _micBargeInTurn = false;
   bool _micMuted = false;
+  bool _micToggleBusy = false;
 
   /// Provider semantic VAD negotiated for this session (session.ready /
   /// mic.unlock turn_detection). Local silence detection remains the
@@ -1470,24 +1471,34 @@ class _LiveScreenState extends State<LiveScreen>
   /// audio.start(reason: barge_in|answer) preceding the first frame. Release
   /// submits through _finishListening.
   Future<void> _toggleMicMute() async {
-    final next = !_micMuted;
-    if (mounted) setState(() => _micMuted = next);
-    if (next) {
-      _logMic('Mic muted by user');
-      _autoMicRestartTimer?.cancel();
-      await _stopMic(discard: true, silent: true, notifyServer: false);
-      if (mounted) {
-        setState(() {
-          _micPhase = _MicPhase.idle;
-          _micContinuous = false;
-        });
+    if (_micToggleBusy) return;
+    _micToggleBusy = true;
+    try {
+      final next = !_micMuted;
+      if (mounted) setState(() => _micMuted = next);
+      if (next) {
+        _logMic('Mic muted by user');
+        _autoMicRestartTimer?.cancel();
+        _ptt.cancelTurn();
+        _micUnlockedForQuestion = false;
+        _activeMicRequestId = null;
+        _micBargeInTurn = false;
+        _micContinuous = false;
+        await _stopMic(discard: true, silent: true, notifyServer: false);
+        if (mounted) setState(() => _micPhase = _MicPhase.idle);
+        return;
       }
-      return;
+      _logMic('Mic unmuted by user');
+      _micContinuous = true;
+      _micGestureEnabled = true;
+      _autoMicEnabled = true;
+      // Resume capture only when it's safe; avoid barging into active AI playback.
+      if (_micPhase == _MicPhase.idle && !_submittingTurn && !_isAiPlaybackActive) {
+        unawaited(_activateMic(passive: true));
+      }
+    } finally {
+      _micToggleBusy = false;
     }
-    _logMic('Mic unmuted by user');
-    _micGestureEnabled = true;
-    _autoMicEnabled = true;
-    unawaited(_activateMic(passive: true));
   }
 
   Future<void> _activateMic({bool passive = false}) async {
@@ -3437,17 +3448,10 @@ class _MicControl extends StatelessWidget {
     final submitting = phase == _MicPhase.submitting;
     final starting = phase == _MicPhase.starting;
     final locked = !enabled && !listening && !submitting && !starting;
-    // Wave bars only while actually listening. When locked/idle (including
-    // an open answer window or barge-in availability before capture starts)
-    // the button shows the plain mic icon instead of a fake waveform.
-    final showingWave = listening;
+    final showingWave = false;
     final bg = locked
         ? AppColors.surface.withValues(alpha: 0.55)
-        : listening
-            ? AppColors.accent
-            : submitting || starting
-                ? AppColors.accent.withValues(alpha: 0.72)
-                : AppColors.accent.withValues(alpha: 0.9);
+        : const Color(0xFF3A3F46);
 
     return Semantics(
       button: true,
