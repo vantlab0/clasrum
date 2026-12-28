@@ -25,6 +25,21 @@ class AppStorage {
   static const String _durationKey = 'prefs.duration_minutes';
   static const String _lessonMetaKey = 'lessons.meta.v1';
   static const String _noteMetaKey = 'notes.meta.v1';
+  static const String _pendingInviteKey = 'invite.pending_code';
+
+  String? get pendingInviteCode {
+    final v = _prefs.getString(_pendingInviteKey);
+    return (v == null || v.trim().isEmpty) ? null : v.trim();
+  }
+
+  Future<void> setPendingInviteCode(String? code) async {
+    final v = code?.trim() ?? '';
+    if (v.isEmpty) {
+      await _prefs.remove(_pendingInviteKey);
+    } else {
+      await _prefs.setString(_pendingInviteKey, v);
+    }
+  }
 
   // ---------------------------------------------------------------- auth ----
 

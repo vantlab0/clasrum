@@ -234,11 +234,17 @@ class _RoomsScreenState extends State<RoomsScreen> {
     return 'No schedule';
   }
 
+  String _inviteLink(String code) {
+    final origin = Uri.base.origin;
+    final base = (origin.isEmpty || origin == 'null') ? 'https://mingbai.vantlabltd.com' : origin;
+    return '$base/?join=${Uri.encodeComponent(code)}';
+  }
+
   Future<void> _showRoomCreated(Map<String, dynamic> room) async {
     final code = (room['room_code'] as String? ?? '').trim();
     final topic = (room['topic'] as String? ?? 'Room').trim();
     final when = _formatSchedule(room);
-    final invite = 'Join my MingBai classroom "$topic". Room code: $code';
+    final inviteLink = _inviteLink(code);
     if (!mounted) return;
     await showDialog<void>(
       context: context,
@@ -272,23 +278,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
                   children: <Widget>[
                     const Text(
                       'ROOM CODE',
-                      style: TextStyle(
-                        color: AppColors.mediumGraphite,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.8,
-                      ),
+                      style: TextStyle(color: AppColors.mediumGraphite, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8),
                     ),
                     const SizedBox(height: 4),
-                    SelectableText(
-                      code,
-                      style: const TextStyle(
-                        color: AppColors.ink,
-                        fontSize: 20,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                      ),
-                    ),
+                    SelectableText(code, style: const TextStyle(color: AppColors.ink, fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                    const SizedBox(height: 10),
+                    const Text('INVITE LINK', style: TextStyle(color: AppColors.mediumGraphite, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.8)),
+                    const SizedBox(height: 4),
+                    SelectableText(inviteLink, style: const TextStyle(color: AppColors.primary, fontSize: 13, height: 1.4)),
                   ],
                 ),
               ),
@@ -297,14 +294,12 @@ class _RoomsScreenState extends State<RoomsScreen> {
           actions: <Widget>[
             TextButton(
               onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: invite));
+                await Clipboard.setData(ClipboardData(text: inviteLink));
                 if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Room invitation copied')),
-                  );
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Invite link copied')));
                 }
               },
-              child: const Text('Copy invite'),
+              child: const Text('Copy invite link'),
             ),
             FilledButton(
               onPressed: () => Navigator.of(context).pop(),
@@ -318,12 +313,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
 
   Future<void> _copyInvite(Map<String, dynamic> room) async {
     final code = (room['room_code'] as String? ?? '').trim();
-    final topic = (room['topic'] as String? ?? 'Room').trim();
-    final invite = 'Join my MingBai classroom "$topic". Room code: $code';
-    await Clipboard.setData(ClipboardData(text: invite));
+    final inviteLink = _inviteLink(code);
+    await Clipboard.setData(ClipboardData(text: inviteLink));
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Room invitation copied')),
+      const SnackBar(content: Text('Invite link copied')),
     );
   }
 

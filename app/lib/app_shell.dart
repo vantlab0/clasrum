@@ -1,6 +1,8 @@
+import 'dart:convert' as convert;
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:http/http.dart' as http;
 
 import 'core/config.dart';
 import 'core/storage.dart';
@@ -34,11 +36,55 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   int _index = 0;
   RealtimeClient? _realtimeClient;
+  bool _inviteHandled = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _consumePendingInvite());
+  }
 
   @override
   void dispose() {
     _realtimeClient?.dispose();
     super.dispose();
+  }
+
+  Future<void> _consumePendingInvite() async {
+    if (_inviteHandled) return;
+    final code = widget.storage.pendingInviteCode;
+    if (code == null || code.isEmpty) return;
+    _inviteHandled = true;
+    await widget.storage.setPendingInviteCode(null);
+    try {
+      final token = widget.storage.token;
+      if (token == null || token.isEmpty) return;
+      final res = await http.post(
+        widget.config.apiUri('/rooms/join'),
+        headers: <String, String>{'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: convert.jsonEncode(<String, dynamic>{'room_code': code}),
+      );
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        final body = convert.jsonDecode(res.body) as Map<String, dynamic>;
+        final room = (body['room'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Joined room ${room['room_code'] ?? code}')));
+        await _showRoomSheet();
+      } else {
+        String msg = 'Could not join room ($code).';
+        try {
+          final body = convert.jsonDecode(res.body) as Map<String, dynamic>;
+          final err = body['error'];
+          if (err is Map && err['message'] is String) msg = err['message'] as String;
+        } catch (_) {}
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+        await _showRoomSheet();
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not auto-join room $code.')));
+      }
+    }
   }
 
   RealtimeClient _client() => _realtimeClient ??= RealtimeClient(

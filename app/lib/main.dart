@@ -12,6 +12,14 @@ void main() async {
   final config = AppConfig.fromEnvironment();
   final storage = await AppStorage.open();
 
+  // Capture invite link (?join=CODE / ?invite=CODE / ?room=CODE) so we can
+  // auto-join after auth (including new-account signup).
+  final qp = Uri.base.queryParameters;
+  final inviteCode = (qp['join'] ?? qp['invite'] ?? qp['room'] ?? '').trim();
+  if (inviteCode.isNotEmpty) {
+    await storage.setPendingInviteCode(inviteCode);
+  }
+
   final authService = AuthService(storage: storage, config: config);
   // Ensure mirrored token/session state is settled before first frame so
   // AuthGate can route without flashing an incorrect screen.
