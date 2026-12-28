@@ -857,8 +857,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                     const SizedBox(height: 24),
-                    _buildInsightsCharts(),
-                    const SizedBox(height: 24),
                     Row(
                       children: [
                         const Expanded(
@@ -876,6 +874,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     _buildRecentSessions(),
+                    const SizedBox(height: 24),
+                    _buildInsightsCharts(),
                   ],
                 ),
               ),
