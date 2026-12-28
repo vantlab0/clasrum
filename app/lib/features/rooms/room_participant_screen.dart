@@ -55,7 +55,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   StreamSubscription<Uint8List>? _micSub;
   bool _micActive = false;
   bool _requestingMic = false;
-  bool _micMuted = false;
   String? _leaseId;
   String _speakingStatus = 'Microphone available';
   Timer? _leaseRenewTimer;
@@ -67,6 +66,8 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   bool _manualLeave = false;
   Timer? _reconnectTimer;
   int _reconnectAttempts = 0;
+  bool _boundsSyncScheduled = false;
+  bool _boundsSyncFollow = false;
 
   @override
   void initState() {
@@ -77,6 +78,11 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       document: () => _board.document,
     );
     _studentBoard.addListener(_onStudentBoardChanged);
+    // Mirror the host live screen: keep the viewport extent/content bounds in
+    // sync and follow new content, otherwise measured bounds never trigger a
+    // repaint and the participant board stays blank.
+    _board.addListener(_handleBoardChanged);
+    _board.renderCache.bounds.onChanged = _handleRenderBoundsChanged;
     _participantCount = (widget.room['participant_count'] as num?)?.toInt() ?? 0;
     _roomStatus = widget.room['status'] as String?;
     _lessonId = widget.room['lesson_id'] as String?;
@@ -85,6 +91,44 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
 
   void _onStudentBoardChanged() {
     if (mounted) setState(() {});
+  }
+
+  void _handleBoardChanged() {
+    if (!mounted) return;
+    _syncBoardViewportBounds();
+    _scheduleBoardBoundsSync(follow: true);
+  }
+
+  void _handleRenderBoundsChanged() => _scheduleBoardBoundsSync(follow: true);
+
+  void _syncBoardViewportBounds() {
+    if (!mounted) return;
+    final bounds = _board.measuredContentBounds(clampToExtent: false);
+    _viewportController.onContentBoundsChanged(bounds);
+  }
+
+  void _scheduleBoardBoundsSync({bool follow = false}) {
+    _boundsSyncFollow = _boundsSyncFollow || follow;
+    if (_boundsSyncScheduled) return;
+    _boundsSyncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _boundsSyncScheduled = false;
+      final shouldFollow = _boundsSyncFollow;
+      _boundsSyncFollow = false;
+      if (!mounted) return;
+      _viewportController.onViewportSizeChanged(_lastViewportSize);
+      _syncBoardViewportBounds();
+      if (shouldFollow &&
+          _viewportController.followLatest &&
+          !_viewportController.isManuallyInteracting) {
+        unawaited(
+          _viewportController.followLatestContent(
+            contentBounds: _viewportController.contentBounds,
+            animate: true,
+          ),
+        );
+      }
+    });
   }
 
   void _sendStudentOp(Map<String, dynamic> operation) {
@@ -154,6 +198,11 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
           _lessonId = msg['lesson_id'] as String? ?? _lessonId;
           _participantCount = (msg['participant_count'] as num?)?.toInt() ?? _participantCount;
         });
+        // Fallback: request an authoritative snapshot in case the initial
+        // push was missed or the lesson started before this join.
+        if (_lessonId != null || _roomStatus == 'live') {
+          _send({'type': 'board.request_snapshot'});
+        }
         break;
       case 'room.speaking_state':
         final active = msg['active'] == true;
@@ -178,6 +227,9 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
         if (board is Map) {
           final b = board.cast<String, dynamic>();
           final snap = b['snapshot'];
+          final ls = (b['last_sequence'] as num?)?.toInt() ?? 0;
+          // Ignore stale snapshots that would rewind already-applied live events.
+          if (ls > 0 && ls < _lastSequence) break;
           BoardDocument doc = BoardDocument.empty();
           if (snap is Map) {
             doc = BoardDocument.fromJson(snap.cast<String, dynamic>());
@@ -188,13 +240,23 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
             if (e is Map) {
               final ev = BoardEvent.fromJson(e.cast<String, dynamic>());
               parsed.add(ev);
-              if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
             }
           }
-          _board.loadSnapshot(doc);
-          if (parsed.isNotEmpty) _board.enqueueAll(parsed);
-          final ls = (b['last_sequence'] as num?)?.toInt();
-          if (ls != null && ls > _lastSequence) _lastSequence = ls;
+          final hasContent = doc.elements.isNotEmpty || parsed.isNotEmpty;
+          final isNewer = ls > _lastSequence;
+          if (hasContent || isNewer || _lastSequence == 0) {
+            _board.loadSnapshot(doc);
+            if (parsed.isNotEmpty) _board.enqueueAll(parsed);
+          }
+          if (ls > _lastSequence) _lastSequence = ls;
+          for (final ev in parsed) {
+            if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
+          }
+          _lastSequence = _lastSequence < (doc.lastSequence) ? doc.lastSequence : _lastSequence;
+          // If snapshot was partial/empty, ask for any missing events.
+          if (_lastSequence == 0 && _lessonId != null) {
+            _send({'type': 'board.request_snapshot'});
+          }
         }
         break;
       case 'board.event':
@@ -250,6 +312,15 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       case 'lesson.state':
       case 'room.ended':
       case 'session.ended':
+        if (msg['lesson'] is Map) {
+          final lesson = (msg['lesson'] as Map).cast<String, dynamic>();
+          _lessonId = lesson['id'] as String? ?? _lessonId;
+          final st = lesson['status'] as String?;
+          if (st == 'active' || st == 'ready') {
+            // Lesson became active after this participant connected.
+            _send({'type': 'board.request_snapshot'});
+          }
+        }
         if (type == 'room.ended' || type == 'session.ended' || (msg['lesson'] is Map && ((msg['lesson'] as Map)['status'] == 'completed'))) {
           if (mounted) {
             setState(() { _ended = true; _status = 'Class ended'; _speaking = false; });
@@ -267,7 +338,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   }
 
   Future<void> _requestMic() async {
-    if (_micMuted) return;
     if (_micActive || _requestingMic) {
       await _releaseMic();
       return;
@@ -369,6 +439,8 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     _sub?.cancel();
     _channel?.sink.close();
     _player.release();
+    _board.removeListener(_handleBoardChanged);
+    _board.renderCache.bounds.onChanged = null;
     _studentBoard.removeListener(_onStudentBoardChanged);
     _studentBoard.dispose();
     _viewportController.dispose();
@@ -386,7 +458,15 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
           children: [
             Positioned.fill(
               child: LayoutBuilder(builder: (context, constraints) {
-                _lastViewportSize = Size(constraints.maxWidth, constraints.maxHeight);
+                final boardSize = Size(constraints.maxWidth, constraints.maxHeight);
+                if (_lastViewportSize != boardSize) {
+                  _lastViewportSize = boardSize;
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (!mounted) return;
+                    _viewportController.onViewportSizeChanged(boardSize);
+                    _scheduleBoardBoundsSync(follow: true);
+                  });
+                }
                 return RepaintBoundary(
                   key: _boardCaptureKey,
                   child: GestureDetector(
@@ -398,16 +478,16 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                         return;
                       }
                       _studentBoard.pointerDown(world);
-                    } : null,
+                    } : (_) => _viewportController.onManualInteractionStart(),
                     onPanUpdate: _drawMode ? (d) {
                       if (_studentBoard.tool == StudentTool.text) return;
                       _studentBoard.pointerMove(_worldOf(d.localPosition));
-                    } : null,
+                    } : (d) => _viewportController.panByPixels(d.delta.dx),
                     onPanEnd: _drawMode ? (_) {
                       if (_studentBoard.tool == StudentTool.text) return;
                       _studentBoard.pointerUp();
                       setState(() => _pendingBoardSubmission = true);
-                    } : null,
+                    } : (_) => _viewportController.onManualInteractionEnd(),
                     child: Stack(
                       fit: StackFit.expand,
                       children: [
@@ -502,23 +582,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                     onLock: () => setState(() => _drawMode = false),
                     micListening: _micActive,
                     micBusy: _requestingMic,
-                    micMuted: _micMuted,
-                    onMuteToggle: _ended
-                        ? null
-                        : () async {
-                            final next = !_micMuted;
-                            setState(() => _micMuted = next);
-                            if (next) {
-                              await _releaseMic();
-                              if (mounted) setState(() => _speakingStatus = 'Microphone muted');
-                            } else {
-                              if (mounted) setState(() => _speakingStatus = 'Microphone available');
-                            }
-                          },
-                    onMicTap: _ended ? null : () async {
-                      if (_micMuted) return;
-                      await _requestMic();
-                    },
+                    onMicTap: _ended ? null : _requestMic,
                     canSubmitBoard: _drawMode && _pendingBoardSubmission && !_submittingBoard && !_ended,
                     submittingBoard: _submittingBoard,
                     onSubmitBoard: _submitBoardWriting,

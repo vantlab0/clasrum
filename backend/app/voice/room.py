@@ -27,6 +27,11 @@ from app.lessons.board_reads import get_board_snapshot, get_transcript_cursor
 
 logger = logging.getLogger(__name__)
 
+
+def _jsonable(value: Any) -> Any:
+    from fastapi.encoders import jsonable_encoder
+    return jsonable_encoder(value)
+
 CLOSE_FORBIDDEN = 4003
 CLOSE_ROOM_ENDED = 4004
 
@@ -114,11 +119,21 @@ class RoomParticipantSession:
             self.lesson_id = room.lesson_id
         return True
 
+    async def _refresh_lesson_id(self) -> str | None:
+        if self.lesson_id:
+            return self.lesson_id
+        async with session_scope() as db:
+            room = await db.get(Room, self.room_id)
+            if room is not None and room.lesson_id:
+                self.lesson_id = room.lesson_id
+        return self.lesson_id
+
     async def _send_initial_state(self) -> None:
         async with session_scope() as db:
             room = await db.get(Room, self.room_id)
             if room is None:
                 return
+            self.lesson_id = room.lesson_id or self.lesson_id
             lesson = await db.get(Lesson, room.lesson_id) if room.lesson_id else None
             board = None
             transcript_cursor = 0
@@ -158,7 +173,7 @@ class RoomParticipantSession:
             },
         )
         if board is not None:
-            await _send_json(self.websocket, {"type": "board.snapshot", "board": board})
+            await _send_json(self.websocket, {"type": "board.snapshot", "board": _jsonable(board)})
 
     async def _mark_offline(self) -> None:
         if not self.student_id:
@@ -243,17 +258,19 @@ class RoomParticipantSession:
                             if not ok:
                                 await _send_json(self.websocket, {"type": "error", "code": "board_op_rejected", "message": err or "Annotation could not be saved"})
                     elif msg_type == "board.request_snapshot":
-                        if self.lesson_id:
+                        lesson_id = await self._refresh_lesson_id()
+                        if lesson_id:
                             async with session_scope() as db:
-                                lesson = await db.get(Lesson, self.lesson_id)
+                                lesson = await db.get(Lesson, lesson_id)
                                 if lesson is not None:
                                     board = await get_board_snapshot(db, lesson, include_events=True)
-                                    await _send_json(self.websocket, {"type": "board.snapshot", "board": board})
+                                    await _send_json(self.websocket, {"type": "board.snapshot", "board": _jsonable(board)})
                     elif msg_type == "board.backfill":
-                        if self.lesson_id:
+                        lesson_id = await self._refresh_lesson_id()
+                        if lesson_id:
                             after = int((payload or {}).get("after_sequence") or 0)
                             async with session_scope() as db:
-                                events = await self.hub.board.get_events(db, self.lesson_id, after_sequence=after)
+                                events = await self.hub.board.get_events(db, lesson_id, after_sequence=after)
                             await _send_json(self.websocket, {
                                 "type": "board.events",
                                 "events": [e.to_envelope() for e in events],
