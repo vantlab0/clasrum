@@ -20,8 +20,10 @@ class StudentToolbar extends StatelessWidget {
     this.onLock,
     this.micListening = false,
     this.micBusy = false,
+    this.micMuted = false,
     this.onMicTap,
     this.onMicLongPress,
+    this.onMuteToggle,
     this.micWaveLevels = const <double>[],
     this.micPulse,
     this.canSubmitBoard = false,
@@ -36,11 +38,13 @@ class StudentToolbar extends StatelessWidget {
   final VoidCallback? onUnlock;
   final VoidCallback? onLock;
 
-  // Push-to-talk mic (centered in toolbar).
+  // Mic: always-on with VAD; mute toggles capture.
   final bool micListening;
   final bool micBusy;
+  final bool micMuted;
   final VoidCallback? onMicTap;
   final VoidCallback? onMicLongPress;
+  final VoidCallback? onMuteToggle;
   final List<double> micWaveLevels;
   final Animation<double>? micPulse;
 
@@ -156,18 +160,21 @@ class StudentToolbar extends StatelessWidget {
   }
 
   Widget _buildMicButton() {
-    final bg = micListening ? const Color(0xFFE85C5C) : const Color(0xFFD94A4A);
+    final muted = micMuted;
+    final bg = muted
+        ? const Color(0xFF3A3F46)
+        : (micListening ? const Color(0xFFE85C5C) : const Color(0xFFD94A4A));
     return Tooltip(
-      message: micListening
-          ? 'Listening… tap to send'
-          : (micBusy ? 'Please wait…' : 'Tap to speak'),
+      message: muted
+          ? 'Mic muted — tap to unmute'
+          : (micListening ? 'Listening (auto VAD) — tap to mute' : 'Mic on — tap to mute'),
       child: GestureDetector(
-        onTap: micBusy ? null : onMicTap,
-        onLongPress: micListening ? onMicLongPress : null,
+        onTap: micBusy ? null : (onMuteToggle ?? onMicTap),
+        onLongPress: (!muted && micListening) ? onMicLongPress : null,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
           curve: Curves.easeOutCubic,
-          width: micListening ? 72 : 44,
+          width: (!muted && micListening) ? 72 : 44,
           height: 44,
           margin: const EdgeInsets.symmetric(horizontal: 2),
           decoration: BoxDecoration(
@@ -175,7 +182,7 @@ class StudentToolbar extends StatelessWidget {
             borderRadius: BorderRadius.circular(999),
             boxShadow: [
               BoxShadow(
-                color: bg.withValues(alpha: 0.45),
+                color: bg.withValues(alpha: muted ? 0.15 : 0.45),
                 blurRadius: 10,
                 offset: const Offset(0, 3),
               ),
@@ -189,9 +196,11 @@ class StudentToolbar extends StatelessWidget {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                   )
-                : micListening
-                    ? _micWave()
-                    : const Icon(Icons.mic, size: 24, color: Colors.white),
+                : muted
+                    ? const Icon(Icons.mic_off, size: 22, color: Colors.white)
+                    : micListening
+                        ? _micWave()
+                        : const Icon(Icons.mic, size: 24, color: Colors.white),
           ),
         ),
       ),

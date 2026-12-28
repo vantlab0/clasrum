@@ -660,9 +660,9 @@ class LessonVoiceSession:
             output_sample_rate=self.settings.grok_live_output_sample_rate,
             vad_silence_ms=self.settings.grok_live_vad_silence_ms,
             vad_threshold=self.settings.grok_live_vad_threshold,
-            # Push-to-talk: client commits audio explicitly; avoids server-VAD
-            # false barge-ins from speaker echo / background noise.
-            server_vad=False,
+            # Server VAD (semantic/voice activity detection) with threshold
+            # configured in settings to avoid noise triggering turns.
+            server_vad=True,
             resumption=self.settings.grok_live_resumption,
             kickoff_text=kickoff,
         )

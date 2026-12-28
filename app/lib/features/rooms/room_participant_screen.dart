@@ -55,6 +55,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   StreamSubscription<Uint8List>? _micSub;
   bool _micActive = false;
   bool _requestingMic = false;
+  bool _micMuted = false;
   String? _leaseId;
   String _speakingStatus = 'Microphone available';
   Timer? _leaseRenewTimer;
@@ -266,6 +267,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   }
 
   Future<void> _requestMic() async {
+    if (_micMuted) return;
     if (_micActive || _requestingMic) {
       await _releaseMic();
       return;
@@ -500,7 +502,23 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                     onLock: () => setState(() => _drawMode = false),
                     micListening: _micActive,
                     micBusy: _requestingMic,
-                    onMicTap: _ended ? null : _requestMic,
+                    micMuted: _micMuted,
+                    onMuteToggle: _ended
+                        ? null
+                        : () async {
+                            final next = !_micMuted;
+                            setState(() => _micMuted = next);
+                            if (next) {
+                              await _releaseMic();
+                              if (mounted) setState(() => _speakingStatus = 'Microphone muted');
+                            } else {
+                              if (mounted) setState(() => _speakingStatus = 'Microphone available');
+                            }
+                          },
+                    onMicTap: _ended ? null : () async {
+                      if (_micMuted) return;
+                      await _requestMic();
+                    },
                     canSubmitBoard: _drawMode && _pendingBoardSubmission && !_submittingBoard && !_ended,
                     submittingBoard: _submittingBoard,
                     onSubmitBoard: _submitBoardWriting,

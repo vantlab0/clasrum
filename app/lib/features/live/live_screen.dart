@@ -106,6 +106,7 @@ class _LiveScreenState extends State<LiveScreen>
   bool _micContinuous = false;
   bool _micUnlockedForQuestion = false;
   bool _micBargeInTurn = false;
+  bool _micMuted = false;
 
   /// Provider semantic VAD negotiated for this session (session.ready /
   /// mic.unlock turn_detection). Local silence detection remains the
@@ -115,8 +116,8 @@ class _LiveScreenState extends State<LiveScreen>
   /// Hands-free mode: the microphone is always open and turns are opened
   /// automatically, so there is no on-screen mic button.
   bool _autoMicEnabled = true;
-  // Keep drawing tools available by default; user can lock manually if wanted.
-  bool _drawingToolbarUnlocked = true;
+  // Locked by default so the board can be panned/zoomed without accidental drawing.
+  bool _drawingToolbarUnlocked = false;
 
   /// Browsers require a real user gesture before audio capture can start.
   /// One tap enables the always-on mic; after that there is no mic button.
@@ -1468,7 +1469,29 @@ class _LiveScreenState extends State<LiveScreen>
   /// tutor generation (awaited) -> open capture gated by echo decay, with
   /// audio.start(reason: barge_in|answer) preceding the first frame. Release
   /// submits through _finishListening.
+  Future<void> _toggleMicMute() async {
+    final next = !_micMuted;
+    if (mounted) setState(() => _micMuted = next);
+    if (next) {
+      _logMic('Mic muted by user');
+      _autoMicRestartTimer?.cancel();
+      await _stopMic(discard: true, silent: true, notifyServer: false);
+      if (mounted) {
+        setState(() {
+          _micPhase = _MicPhase.idle;
+          _micContinuous = false;
+        });
+      }
+      return;
+    }
+    _logMic('Mic unmuted by user');
+    _micGestureEnabled = true;
+    _autoMicEnabled = true;
+    unawaited(_activateMic(passive: true));
+  }
+
   Future<void> _activateMic({bool passive = false}) async {
+    if (_micMuted) return;
     if (!_micUnlockedForQuestion || _activeMicRequestId == null) {
       final bargeId = 'barge_${DateTime.now().microsecondsSinceEpoch}';
       _ptt.unlockForBargeIn(bargeId);
@@ -1747,6 +1770,7 @@ class _LiveScreenState extends State<LiveScreen>
     if (!mounted || requestId.isEmpty) return;
     if (_connecting || _submittingTurn || _lessonId == null) return;
     if (serverVad != null) _serverVadEnabled = serverVad;
+    if (_micMuted) return;
     if (_micPhase == _MicPhase.listening ||
         _micPhase == _MicPhase.starting) {
       // Already capturing (often a passive/barge-in listen). Upgrade the
@@ -1803,7 +1827,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// provider turn boundaries; only the backend turn is reopened. This
   /// removes the 2–4 s deaf gap caused by stop/startStream per turn.
   Future<void> _reopenPassiveListenNow() async {
-    if (_endingSession || !_micGestureEnabled || _connecting) return;
+    if (_endingSession || !_micGestureEnabled || _connecting || _micMuted) return;
     if (_micPhase != _MicPhase.listening) return;
     final id = 'barge_${DateTime.now().microsecondsSinceEpoch}';
     _ptt.unlockForBargeIn(id);
@@ -3004,7 +3028,7 @@ class _LiveScreenState extends State<LiveScreen>
               bottom: MediaQuery.of(context).padding.bottom + 10,
               child: StudentToolbar(
                 controller: _studentBoard,
-                locked: _autoMicEnabled && !_drawingToolbarUnlocked,
+                locked: !_drawingToolbarUnlocked,
                 onUnlock: () {
                   setState(() => _drawingToolbarUnlocked = true);
                 },
@@ -3017,26 +3041,8 @@ class _LiveScreenState extends State<LiveScreen>
                 onSubmitBoard: () => unawaited(_submitBoardWriting()),
                 micListening: _micPhase == _MicPhase.listening,
                 micBusy: _micPhase == _MicPhase.starting || _micPhase == _MicPhase.submitting,
-                onMicTap: () {
-                  if (_micPhase == _MicPhase.listening) {
-                    unawaited(_finishListening(manualStop: true));
-                  } else if (_micPhase == _MicPhase.idle) {
-                    unawaited(_activateMic());
-                  }
-                },
-                onMicLongPress: () {
-                  _ptt.cancelTurn();
-                  unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
-                  if (mounted) {
-                    setState(() {
-                      _micPhase = _MicPhase.idle;
-                      _micContinuous = false;
-                      _micUnlockedForQuestion = false;
-                      _micBargeInTurn = false;
-                      _activeMicRequestId = null;
-                    });
-                  }
-                },
+                micMuted: _micMuted,
+                onMuteToggle: () => unawaited(_toggleMicMute()),
                 micWaveLevels: _waveLevels,
                 micPulse: _pulseController,
               ),
