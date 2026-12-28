@@ -106,6 +106,7 @@ class _LiveScreenState extends State<LiveScreen>
   bool _micContinuous = false;
   bool _micUnlockedForQuestion = false;
   bool _micBargeInTurn = false;
+  bool _micPassiveListen = false;
   bool _micMuted = true;
   bool _micToggleBusy = false;
 
@@ -1507,11 +1508,11 @@ class _LiveScreenState extends State<LiveScreen>
     if (!_micUnlockedForQuestion || _activeMicRequestId == null) {
       final bargeId = 'barge_${DateTime.now().microsecondsSinceEpoch}';
       _ptt.unlockForBargeIn(bargeId);
-      _micBargeInTurn = true;
+      _micBargeInTurn = !passive;
       _micUnlockedForQuestion = true;
       _activeMicRequestId = bargeId;
       _micGate.unlock();
-      _micGate.echoDecay = bargeInEchoDecay;
+      _micGate.echoDecay = passive ? echoDecay : bargeInEchoDecay;
     }
     var activation = _ptt.activate();
     if (activation == null) {
@@ -1979,6 +1980,7 @@ class _LiveScreenState extends State<LiveScreen>
       _micResumeAt = DateTime.now().add(effectiveDecay);
       _micGate.echoDecay = effectiveDecay;
       _micGate.resumeAt = _micResumeAt;
+      _micPassiveListen = passive;
       _resetVadState();
 
       setState(() {
@@ -2014,11 +2016,13 @@ class _LiveScreenState extends State<LiveScreen>
         _diag('mic_start_failed', {'error': '$error'});
         _ptt.cancelTurn();
         _pendingSubmitOnListening = false;
+        _micContinuous = false;
         await _stopMicNow(discard: true, silent: true);
         if (mounted) {
           setState(() {
             _micPhase = _MicPhase.idle;
-            _error = 'Microphone could not start. Tap the mic to retry.';
+            _micMuted = true; // reflect reality; user can unmute to retry
+            _error = 'Microphone could not start. Tap the mic to unmute and retry.';
           });
         }
         return;
@@ -2084,8 +2088,11 @@ class _LiveScreenState extends State<LiveScreen>
             silent: false,
             notifyServer: false,
           ));
-          setState(() =>
-              _error = 'Microphone capture failed. Tap the mic to retry.');
+          setState(() {
+            _micMuted = true;
+            _micPhase = _MicPhase.idle;
+            _error = 'Microphone capture failed. Tap the mic to unmute and retry.';
+          });
         },
         cancelOnError: true,
       );
@@ -2140,7 +2147,11 @@ class _LiveScreenState extends State<LiveScreen>
           serverVad: _serverVadEnabled,
         );
         final bargeWindowsNeeded = _serverVadEnabled ? 3 : 2;
-        if (_autoMicEnabled &&
+        // Do not locally interrupt AI during passive/unmuted listening; let
+        // server VAD handle turn-taking to avoid false echo-triggered cracks.
+        if (!_micPassiveListen &&
+            _micBargeInTurn &&
+            _autoMicEnabled &&
             tutorActiveForBarge &&
             peak01 >= bargePeakThreshold &&
             !_micGate.isLikelySpeakerEcho(now)) {
