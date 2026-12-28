@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:flutter_math_fork/flutter_math.dart';
 import '../../core/widgets/translucent_popup.dart';
 import 'package:http/http.dart' as http;
 
@@ -552,95 +554,55 @@ class _NotesScreenState extends State<NotesScreen> {
 
   Future<void> _createNote() async {
     final titleController = TextEditingController();
-    final contentController = TextEditingController();
-    final result = await showDialog<Map<String, String>>(
+    final topicController = TextEditingController();
+    bool generating = false;
+    String? localError;
+    final created = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.55),
-      builder: (context) => GlassModal(
-        light: true,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            const Text('New note',
-                style: TextStyle(
-                    color: AppColors.primary,
-                    fontSize: 18,
-                    fontWeight: FontWeight.w600)),
-            const SizedBox(height: 12),
-            TextField(
-              controller: titleController,
-              autofocus: true,
-              style: const TextStyle(color: AppColors.primary),
-              decoration: const InputDecoration(hintText: 'Note title'),
-            ),
-            const SizedBox(height: 10),
-            TextField(
-              controller: contentController,
-              minLines: 4,
-              maxLines: 8,
-              style: const TextStyle(color: AppColors.primary),
-              decoration: const InputDecoration(hintText: 'Start writing…'),
-            ),
-            const SizedBox(height: 16),
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: SecondaryActionButton(
-                    onPressed: () => Navigator.of(context).pop(),
-                    label: 'Cancel',
-                    compact: true,
-                    light: true,
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: PrimaryActionButton(
-                    onPressed: () => Navigator.of(context).pop(<String, String>{
-                      'title': titleController.text,
-                      'content': contentController.text,
-                    }),
-                    label: 'Create',
-                    compact: true,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
+      builder: (context) => StatefulBuilder(builder: (context, setLocalState) {
+        Future<void> generate() async {
+          final title = titleController.text.trim();
+          final topic = topicController.text.trim();
+          if (title.isEmpty && topic.isEmpty) { setLocalState(() => localError = 'Enter a title or topic first.'); return; }
+          setLocalState(() { generating = true; localError = null; });
+          try {
+            final response = await http.post(widget.config.apiUri('/notes/generate'), headers: _authHeaders,
+              body: convert.jsonEncode(<String, dynamic>{'title': title.isEmpty ? topic : title, 'topic': topic.isEmpty ? title : topic}));
+            if (response.statusCode == 200) {
+              final note = convert.jsonDecode(response.body) as Map<String, dynamic>;
+              if (context.mounted) Navigator.of(context).pop(note);
+              return;
+            }
+            setLocalState(() { localError = 'Could not generate note (HTTP ${response.statusCode}).'; generating = false; });
+          } catch (e) { setLocalState(() { localError = friendlyErrorMessage(e); generating = false; }); }
+        }
+        return GlassModal(light: true, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+          const Text('New AI note', style: TextStyle(color: AppColors.primary, fontSize: 18, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 6),
+          const Text('Enter a title/topic and generate full formatted notes with AI.', style: TextStyle(color: AppColors.muted, fontSize: 13, height: 1.4)),
+          const SizedBox(height: 14),
+          TextField(controller: titleController, autofocus: true, enabled: !generating, style: const TextStyle(color: AppColors.primary), decoration: const InputDecoration(hintText: 'Note title')),
+          const SizedBox(height: 10),
+          TextField(controller: topicController, minLines: 3, maxLines: 5, enabled: !generating, style: const TextStyle(color: AppColors.primary), decoration: const InputDecoration(hintText: 'What should the note cover? (topic/details)')),
+          if (localError != null) ...[const SizedBox(height: 10), Text(localError!, style: const TextStyle(color: Color(0xFFC45A5A), fontSize: 12))],
+          const SizedBox(height: 16),
+          Row(children: <Widget>[
+            Expanded(child: SecondaryActionButton(onPressed: generating ? () {} : () => Navigator.of(context).pop(), label: 'Cancel', compact: true, light: true)),
+            const SizedBox(width: 10),
+            Expanded(child: PrimaryActionButton(onPressed: generating ? () {} : () { generate(); }, label: generating ? 'Generating...' : 'Generate with AI', compact: true)),
+          ]),
+        ]));
+      }),
     );
     titleController.dispose();
-    contentController.dispose();
-    if (result == null) return;
-    final title = (result['title'] ?? '').trim();
-    if (title.isEmpty) return;
-    try {
-      final response = await http.post(
-        widget.config.apiUri('/notes'),
-        headers: _authHeaders,
-        body: convert.jsonEncode(<String, dynamic>{
-          'title': title,
-          'content_markdown': result['content'] ?? '',
-        }),
-      );
-      if (!mounted) return;
-      if (response.statusCode == 200) {
-        final created = convert.jsonDecode(response.body) as Map<String, dynamic>;
-        await _load();
-        if (mounted) _openNote(created['id'].toString(), title: title);
-      } else {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not create the note (HTTP ${response.statusCode}).')),
-        );
-      }
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(friendlyErrorMessage(error))),
-        );
-      }
-    }
+    topicController.dispose();
+    if (created == null) return;
+    final id = created['id']?.toString() ?? '';
+    final title = created['title']?.toString() ?? 'Note';
+    if (id.isEmpty) return;
+    await _load();
+    if (mounted) _openNote(id, title: title);
   }
 
   Future<void> _showNoteMenu(Map<String, dynamic> note) async {
@@ -1852,86 +1814,86 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
 /// section keeps the plain vertical rendering.
 class _SectionsView extends StatefulWidget {
   const _SectionsView({required this.sections});
-
   final List<dynamic> sections;
-
   @override
   State<_SectionsView> createState() => _SectionsViewState();
 }
 
 class _SectionsViewState extends State<_SectionsView> {
+  int _index = 0;
   List<Map<String, dynamic>> get _sections => widget.sections
       .whereType<Map<Object?, Object?>>()
-      .map((raw) => Map<String, dynamic>.from(raw))
-      .toList(growable: false);
-
-  Widget _sectionBody(Map<String, dynamic> section) {
-    final heading = section['heading'] as String?;
-    final body = section['body'] as String? ?? '';
-    final latex = section['latex'] as String?;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: <Widget>[
-        if (heading != null && heading.trim().isNotEmpty) ...<Widget>[
-          Text(
-            heading,
-            style: const TextStyle(
-              color: AppColors.white,
-              fontSize: 20,
-              fontWeight: FontWeight.w700,
-              height: 1.3,
-            ),
-          ),
-          const SizedBox(height: 10),
-        ],
-        if (body.trim().isNotEmpty) _BodyText(body),
-        if (latex != null && latex.trim().isNotEmpty) ...<Widget>[
-          const SizedBox(height: 12),
-          Container(
-            width: double.infinity,
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppColors.background.withValues(alpha: 0.5),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.border.withValues(alpha: 0.35)),
-            ),
-            child: SelectableText(
-              latex,
-              style: const TextStyle(
-                color: AppColors.white,
-                fontSize: 15,
-                height: 1.6,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ),
-        ],
-      ],
-    );
-  }
+      .map((raw) => Map<String, dynamic>.from(raw)).toList(growable: false);
 
   @override
   Widget build(BuildContext context) {
     final sections = _sections;
-    if (sections.isEmpty) {
-      return const Text('No note content available.',
-          style: TextStyle(color: AppColors.muted));
-    }
-
-    // Full-width, full-screen reading layout (no compact card container).
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: <Widget>[
-        for (var i = 0; i < sections.length; i++) ...<Widget>[
-          _sectionBody(sections[i]),
-          if (i != sections.length - 1) ...<Widget>[
-            const SizedBox(height: 20),
-            Divider(color: AppColors.border.withValues(alpha: 0.35), height: 1),
-            const SizedBox(height: 20),
-          ],
-        ],
-      ],
-    );
+    if (sections.isEmpty) return const Text('No note content available.', style: TextStyle(color: AppColors.muted));
+    return LayoutBuilder(builder: (context, constraints) {
+      final wide = constraints.maxWidth >= 900;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
+        Row(children: [
+          Text('Section ${_index + 1} of ${sections.length}', style: const TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
+          const Spacer(),
+          IconButton(tooltip: 'Previous', onPressed: _index > 0 ? () => setState(() => _index -= 1) : null, icon: const Icon(Icons.chevron_left, color: AppColors.white)),
+          IconButton(tooltip: 'Next', onPressed: _index < sections.length - 1 ? () => setState(() => _index += 1) : null, icon: const Icon(Icons.chevron_right, color: AppColors.white)),
+        ]),
+        const SizedBox(height: 8),
+        SizedBox(
+          height: wide ? 560 : 520,
+          child: PageView.builder(
+            key: ValueKey<bool>(wide),
+            controller: PageController(viewportFraction: wide ? 0.52 : 1.0),
+            itemCount: sections.length,
+            onPageChanged: (i) => setState(() => _index = i),
+            itemBuilder: (context, i) {
+              final active = i == _index;
+              final section = sections[i];
+              final heading = section['heading'] as String?;
+              final body = section['body'] as String? ?? '';
+              final latex = section['latex'] as String?;
+              return AnimatedPadding(
+                duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic,
+                padding: EdgeInsets.symmetric(horizontal: wide ? 10 : 2, vertical: active ? 0 : 18),
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 280), opacity: active ? 1.0 : (wide ? 0.55 : 1.0),
+                  child: Container(
+                    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(24), border: Border.all(color: active ? Colors.white24 : Colors.white10)),
+                    child: ClipRRect(borderRadius: BorderRadius.circular(24), child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text('${i + 1}/${sections.length}', style: TextStyle(color: Colors.white.withValues(alpha: 0.35), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                        if (heading != null && heading.trim().isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          Text(heading, style: const TextStyle(color: AppColors.white, fontSize: 24, fontWeight: FontWeight.w700, height: 1.25)),
+                        ],
+                        const SizedBox(height: 14),
+                        if (body.trim().isNotEmpty) _BodyText(body),
+                        if (latex != null && latex.trim().isNotEmpty) ...[
+                          const SizedBox(height: 14),
+                          Container(
+                            width: double.infinity, padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
+                            child: SingleChildScrollView(scrollDirection: Axis.horizontal,
+                              child: Math.tex(latex, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
+                                onErrorFallback: (_) => SelectableText(latex, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace')))),
+                          ),
+                        ],
+                      ]),
+                    )),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 14),
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: List<Widget>.generate(sections.length, (i) {
+          final active = i == _index;
+          return AnimatedContainer(duration: const Duration(milliseconds: 220), margin: const EdgeInsets.symmetric(horizontal: 4), width: active ? 20 : 7, height: 7, decoration: BoxDecoration(color: active ? Colors.white : Colors.white24, borderRadius: BorderRadius.circular(99)));
+        })),
+      ]);
+    });
   }
 }
 
@@ -1983,49 +1945,151 @@ class _BodyText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final lines = text.split('\n');
-    final spans = <Widget>[];
-    for (final line in lines) {
-      final trimmed = line.trimRight();
-      if (trimmed.trim().isEmpty) {
-        spans.add(const SizedBox(height: 10));
+    final lines = text.replaceAll('\r\n', '\n').split('\n');
+    final out = <Widget>[];
+    int i = 0;
+    while (i < lines.length) {
+      final trimmed = lines[i].trim();
+      if (trimmed.isEmpty) { i++; continue; }
+
+      if (trimmed.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().contains('---')) {
+        final tableLines = <String>[];
+        while (i < lines.length && lines[i].trim().startsWith('|')) { tableLines.add(lines[i].trim()); i++; }
+        out.add(_MarkdownTable(tableLines));
+        out.add(const SizedBox(height: 10));
         continue;
       }
-      final isBullet = trimmed.trimLeft().startsWith('- ') ||
-          trimmed.trimLeft().startsWith('* ') ||
-          RegExp(r'^\d+\.\s').hasMatch(trimmed.trimLeft());
-      if (isBullet) {
-        final clean =
-            trimmed.trimLeft().replaceFirst(RegExp(r'^([-*]|\d+\.)\s*'), '');
-        spans.add(Padding(
-          padding: const EdgeInsets.only(left: 4, bottom: 6),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Text('•  ',
-                  style: TextStyle(color: AppColors.muted, height: 1.7)),
-              Expanded(
-                child: SelectableText(
-                  clean,
-                  style: const TextStyle(
-                      color: AppColors.white, fontSize: 16, height: 1.7),
-                ),
-              ),
-            ],
-          ),
-        ));
-      } else {
-        spans.add(Padding(
-          padding: const EdgeInsets.only(bottom: 6),
-          child: SelectableText(
-            trimmed,
-            style: const TextStyle(
-                color: AppColors.white, fontSize: 16, height: 1.7),
-          ),
-        ));
+
+      if (trimmed.startsWith(r'$$')) {
+        final buf = StringBuffer();
+        var first = trimmed.substring(2);
+        if (first.trim().endsWith(r'$$') && first.trim().length > 2) {
+          buf.write(first.trim().substring(0, first.trim().length - 2));
+          i++;
+        } else {
+          if (first.trim().isNotEmpty) buf.writeln(first);
+          i++;
+          while (i < lines.length) {
+            final l = lines[i].trimRight();
+            final t = l.trim();
+            if (t.endsWith(r'$$')) { buf.write(t.substring(0, t.length - 2)); i++; break; }
+            buf.writeln(l);
+            i++;
+          }
+        }
+        final expr = buf.toString().trim();
+        if (expr.isNotEmpty) {
+          out.add(Container(width: double.infinity, padding: const EdgeInsets.all(14), margin: const EdgeInsets.only(bottom: 10),
+            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
+            child: SingleChildScrollView(scrollDirection: Axis.horizontal,
+              child: Math.tex(expr, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
+                onErrorFallback: (_) => SelectableText(expr, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace'))))));
+        }
+        continue;
       }
+
+      final imgMatch = RegExp(r'^!\[(.*?)\]\((.+?)\)\s*$').firstMatch(trimmed);
+      if (imgMatch != null) {
+        final alt = imgMatch.group(1) ?? '';
+        final url = imgMatch.group(2) ?? '';
+        out.add(Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(16),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Image.network(url, fit: BoxFit.cover, width: double.infinity,
+                loadingBuilder: (context, child, progress) => progress == null ? child : Container(height: 180, color: Colors.white10, alignment: Alignment.center, child: const CircularProgressIndicator(strokeWidth: 2, color: Colors.white54)),
+                errorBuilder: (_, __, ___) => Container(height: 120, color: Colors.white10, alignment: Alignment.center, child: Text(alt.isEmpty ? 'Image' : alt, style: const TextStyle(color: AppColors.muted)))),
+              if (alt.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(alt, style: const TextStyle(color: AppColors.muted, fontSize: 12, fontStyle: FontStyle.italic))),
+            ]),
+          ),
+        ));
+        i++; continue;
+      }
+
+      final headingMatch = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
+      if (headingMatch != null) {
+        final level = headingMatch.group(1)!.length;
+        out.add(Padding(padding: const EdgeInsets.only(top: 6, bottom: 8), child: Text(headingMatch.group(2)!.trim(), style: TextStyle(color: AppColors.white, fontSize: level <= 2 ? 22 : 18, fontWeight: FontWeight.w700, height: 1.25))));
+        i++; continue;
+      }
+
+      if (trimmed.startsWith('- ') || trimmed.startsWith('* ') || RegExp(r'^\d+\.\s').hasMatch(trimmed)) {
+        while (i < lines.length) {
+          final t = lines[i].trim();
+          if (t.isEmpty) { i++; break; }
+          final isList = t.startsWith('- ') || t.startsWith('* ') || RegExp(r'^\d+\.\s').hasMatch(t);
+          if (!isList) break;
+          final clean = t.replaceFirst(RegExp(r'^([-*]|\d+\.)\s*'), '');
+          out.add(Padding(padding: const EdgeInsets.only(left: 2, bottom: 8), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            const Text('•  ', style: TextStyle(color: AppColors.muted, height: 1.7, fontSize: 16)),
+            Expanded(child: _InlineMathText(clean)),
+          ])));
+          i++;
+        }
+        continue;
+      }
+
+      final para = StringBuffer(trimmed);
+      i++;
+      while (i < lines.length) {
+        final t = lines[i].trim();
+        if (t.isEmpty || t.startsWith('|') || t.startsWith(r'$$') || t.startsWith('- ') || t.startsWith('* ') || RegExp(r'^\d+\.\s').hasMatch(t) || RegExp(r'^(#{1,6})\s+').hasMatch(t) || RegExp(r'^!\[.*\]\(.+\)$').hasMatch(t)) break;
+        para.write(' ');
+        para.write(t);
+        i++;
+      }
+      out.add(Padding(padding: const EdgeInsets.only(bottom: 10), child: _InlineMathText(para.toString())));
     }
-    return Column(
-        crossAxisAlignment: CrossAxisAlignment.start, children: spans);
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: out);
+  }
+}
+
+class _InlineMathText extends StatelessWidget {
+  const _InlineMathText(this.text);
+  final String text;
+  @override
+  Widget build(BuildContext context) {
+    final spans = <InlineSpan>[];
+    final pattern = RegExp(r'(\\\((.+?)\\\)|\$(.+?)\$)');
+    int start = 0;
+    for (final m in pattern.allMatches(text)) {
+      if (m.start > start) spans.add(TextSpan(text: text.substring(start, m.start)));
+      final math = (m.group(2) ?? m.group(3) ?? '').trim();
+      if (math.isNotEmpty) {
+        spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Math.tex(math, mathStyle: MathStyle.text, textStyle: const TextStyle(color: AppColors.white, fontSize: 16), onErrorFallback: (_) => Text(math, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace'))))));
+      }
+      start = m.end;
+    }
+    if (start < text.length) spans.add(TextSpan(text: text.substring(start)));
+    if (spans.isEmpty) return SelectableText(text, style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75));
+    return SelectableText.rich(TextSpan(style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75), children: spans));
+  }
+}
+
+class _MarkdownTable extends StatelessWidget {
+  const _MarkdownTable(this.lines);
+  final List<String> lines;
+  List<String> _splitRow(String row) {
+    var r = row.trim();
+    if (r.startsWith('|')) r = r.substring(1);
+    if (r.endsWith('|')) r = r.substring(0, r.length - 1);
+    return r.split('|').map((c) => c.trim()).toList();
+  }
+  @override
+  Widget build(BuildContext context) {
+    if (lines.isEmpty) return const SizedBox.shrink();
+    final header = _splitRow(lines.first);
+    final body = lines.length > 2 ? lines.sublist(2).map(_splitRow).toList() : <List<String>>[];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Container(
+        decoration: BoxDecoration(border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)),
+        child: Table(defaultColumnWidth: const IntrinsicColumnWidth(), border: TableBorder.symmetric(inside: const BorderSide(color: Colors.white10)), children: [
+          TableRow(decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.06)), children: header.map((c) => Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)))).toList()),
+          for (final row in body) TableRow(children: List<Widget>.generate(header.length, (i) { final c = i < row.length ? row[i] : ''; return Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: const TextStyle(color: AppColors.white, fontSize: 13, height: 1.5))); })),
+        ]),
+      )),
+    );
   }
 }

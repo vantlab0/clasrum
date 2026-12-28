@@ -220,6 +220,20 @@ class _RoomsScreenState extends State<RoomsScreen> {
     }
   }
 
+  String _formatSchedule(Map<String, dynamic> room) {
+    final raw = room['scheduled_start'] ?? room['scheduled_at'] ?? room['start_time'];
+    if (raw is String && raw.isNotEmpty) {
+      final dt = DateTime.tryParse(raw)?.toLocal();
+      if (dt != null) {
+        final h = dt.hour % 12 == 0 ? 12 : dt.hour % 12;
+        final m = dt.minute.toString().padLeft(2, '0');
+        final ampm = dt.hour >= 12 ? 'PM' : 'AM';
+        return '${dt.day}/${dt.month}/${dt.year} $h:$m $ampm';
+      }
+    }
+    return 'No schedule';
+  }
+
   Future<void> _showRoomCreated(Map<String, dynamic> room) async {
     final code = (room['room_code'] as String? ?? '').trim();
     final topic = (room['topic'] as String? ?? 'Room').trim();
@@ -460,9 +474,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final roomId = room['id'] as String? ?? '';
     if (roomId.isEmpty) return;
     try {
-      final response = await http.get(
-          widget.config.apiUri('/rooms/$roomId/members'),
-          headers: await _authHeaders());
+      final response = await http.get(widget.config.apiUri('/rooms/$roomId/members'), headers: await _authHeaders());
       if (response.statusCode != 200) throw _apiError(response);
       final data = _decodeBody(response);
       final members = (data['members'] as List? ?? const <dynamic>[])
@@ -472,65 +484,75 @@ class _RoomsScreenState extends State<RoomsScreen> {
       if (!mounted) return;
       await showDialog<void>(
         context: context,
-        builder: (context) => AlertDialog(
-          title: const Text('Participants'),
-          content: SizedBox(
-            width: 360,
-            child: members.isEmpty
-                ? const Text('No participants yet.')
-                : Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (final m in members)
-                        ListTile(
-                          dense: true,
-                          contentPadding: EdgeInsets.zero,
-                          title:
-                              Text((m['display_name'] as String?) ?? 'Student'),
-                          subtitle: Text(
-                              '${m['role'] ?? 'participant'} · ${m['status'] ?? ''}'),
-                        ),
-                    ],
+        barrierColor: Colors.black.withValues(alpha: 0.25),
+        builder: (context) {
+          return Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.all(20),
+                child: Material(
+                  color: Colors.transparent,
+                  child: Container(
+                    padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.88),
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+                      boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.10), blurRadius: 40, offset: const Offset(0, 18))],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(children: [
+                          const Expanded(child: Text('Participants', style: TextStyle(color: Color(0xFF111827), fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: -0.2))),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            decoration: BoxDecoration(color: const Color(0xFFF3F4F6), borderRadius: BorderRadius.circular(999)),
+                            child: Text('${members.length} joined', style: const TextStyle(color: Color(0xFF374151), fontSize: 12, fontWeight: FontWeight.w600)),
+                          ),
+                        ]),
+                        const SizedBox(height: 6),
+                        const Text('People in this classroom', style: TextStyle(color: Color(0xFF6B7280), fontSize: 13)),
+                        const SizedBox(height: 16),
+                        if (members.isEmpty)
+                          Container(width: double.infinity, padding: const EdgeInsets.all(18), decoration: BoxDecoration(color: const Color(0xFFF9FAFB), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFE5E7EB))),
+                            child: const Text('No participants yet.', style: TextStyle(color: Color(0xFF6B7280))))
+                        else
+                          ConstrainedBox(constraints: const BoxConstraints(maxHeight: 320), child: ListView.separated(shrinkWrap: true, itemCount: members.length, separatorBuilder: (_, __) => const SizedBox(height: 10), itemBuilder: (context, i) {
+                            final m = members[i];
+                            final name = (m['display_name'] as String?) ?? 'Student';
+                            final role = (m['role'] as String?) ?? 'participant';
+                            final status = (m['status'] as String?) ?? '';
+                            final initial = name.trim().isNotEmpty ? name.trim()[0].toUpperCase() : '?';
+                            final joined = status.toLowerCase() == 'joined';
+                            return Container(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12), decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.72), borderRadius: BorderRadius.circular(18), border: Border.all(color: const Color(0xFFEAECEF))),
+                              child: Row(children: [
+                                CircleAvatar(radius: 18, backgroundColor: const Color(0xFF111827), child: Text(initial, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700))),
+                                const SizedBox(width: 12),
+                                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text(name, style: const TextStyle(color: Color(0xFF111827), fontSize: 14, fontWeight: FontWeight.w600)),
+                                  const SizedBox(height: 2),
+                                  Text('$role${status.isNotEmpty ? " · $status" : ""}', style: const TextStyle(color: Color(0xFF6B7280), fontSize: 12)),
+                                ])),
+                                Container(width: 8, height: 8, decoration: BoxDecoration(color: joined ? const Color(0xFF34C759) : const Color(0xFFD1D5DB), borderRadius: BorderRadius.circular(99))),
+                              ]));
+                          })),
+                        const SizedBox(height: 16),
+                        Align(alignment: Alignment.centerRight, child: TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('Close', style: TextStyle(color: Color(0xFF111827), fontWeight: FontWeight.w600)))),
+                      ],
+                    ),
                   ),
-          ),
-          actions: [
-            TextButton(
-                onPressed: () => Navigator.of(context).pop(),
-                child: const Text('Close'))
-          ],
-        ),
+                ),
+              ),
+            ),
+          );
+        },
       );
     } catch (e) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(friendlyErrorMessage(e))));
+      if (mounted) ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
     }
-  }
-
-  String _formatSchedule(Map<String, dynamic> room) {
-    final raw = room['scheduled_start_at'] as String?;
-    if (raw == null || raw.isEmpty) return 'Starts now';
-    final dt = DateTime.tryParse(raw)?.toLocal();
-    if (dt == null) return 'Scheduled';
-    final time = TimeOfDay.fromDateTime(dt);
-    final hour = time.hourOfPeriod == 0 ? 12 : time.hourOfPeriod;
-    final minute = time.minute.toString().padLeft(2, '0');
-    final suffix = time.period == DayPeriod.am ? 'AM' : 'PM';
-    const months = <String>[
-      'Jan',
-      'Feb',
-      'Mar',
-      'Apr',
-      'May',
-      'Jun',
-      'Jul',
-      'Aug',
-      'Sep',
-      'Oct',
-      'Nov',
-      'Dec',
-    ];
-    return '${months[dt.month - 1]} ${dt.day}, ${dt.year} · $hour:$minute $suffix';
   }
 
   @override
