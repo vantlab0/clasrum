@@ -895,12 +895,14 @@ class LessonVoiceSession:
                         text = (
                             "[Student board snapshot after drawing/writing]\n"
                             f"Vision description: {desc}\n"
-                            "Respond to what the student wrote/drew. If it needs correction, guide them kindly."
+                            "Important: focus on the student's newest drawing/writing/arrow/annotation. "
+                            "Do not mistake existing AI/tutor board content for the student's work. "
+                            "Respond to what the student added. If it needs correction, guide them kindly."
                         )
                     else:
                         text = (
                             "[Student updated the board drawing/writing. A snapshot was captured but vision description was unavailable.] "
-                            "Ask the student to explain what they wrote/drew."
+                            "Ask the student to explain what they just added/drew (not existing AI board content)."
                         )
                     try:
                         await self.grok.send_text(text, role="user")
@@ -1069,8 +1071,9 @@ class LessonVoiceSession:
             role = str(speaker.get('speaker_type') or ('host' if room_id else 'student'))
             prompt = (
                 f"[Classroom board submission by {who} (role={role})]\n"
-                f"What they wrote/drew: {description}\n"
+                f"What they wrote/drew (focus on NEWEST student marks, not existing AI/tutor board content): {description}\n"
                 "Interpret this in the context of the current lesson. "
+                "Focus on the student's latest addition (arrow/handwriting/annotation) and do not mistake existing AI/tutor drawings for the student's work. "
                 f"If it is meaningful, respond naturally and address {who} by name when appropriate. "
                 "Do not invent details that are not visible."
             )

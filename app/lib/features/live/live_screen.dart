@@ -106,7 +106,7 @@ class _LiveScreenState extends State<LiveScreen>
   bool _micContinuous = false;
   bool _micUnlockedForQuestion = false;
   bool _micBargeInTurn = false;
-  bool _micMuted = false;
+  bool _micMuted = true;
   bool _micToggleBusy = false;
 
   /// Provider semantic VAD negotiated for this session (session.ready /
@@ -1492,8 +1492,9 @@ class _LiveScreenState extends State<LiveScreen>
       _micContinuous = true;
       _micGestureEnabled = true;
       _autoMicEnabled = true;
-      // Resume capture only when it's safe; avoid barging into active AI playback.
-      if (_micPhase == _MicPhase.idle && !_submittingTurn && !_isAiPlaybackActive) {
+      // User gesture: start mic capture now. Keep passive so we don't
+      // interrupt/cut AI playback; VAD/turn handling decides when to submit.
+      if (_micPhase == _MicPhase.idle && !_submittingTurn) {
         unawaited(_activateMic(passive: true));
       }
     } finally {

@@ -41,12 +41,15 @@ async def describe_board_snapshot(
     prompt = (
         "You are helping a live tutor understand a student's whiteboard submission. "
         f"Lesson topic: {topic}. "
-        "Decide if the snapshot contains meaningful student work relevant to the lesson "
-        "(writing, math, diagram, answer, annotation). "
+        "The board may already contain existing AI/tutor drawings, diagrams, text, or shapes. "
+        "Focus on the student's NEWEST hand-drawn/written additions (arrows, handwriting, annotations, circled items, sketches the student just made). "
+        "Do NOT attribute existing AI/tutor board content to the student. "
+        "If you can distinguish them, explicitly mention what the student added versus what was already on the board. "
+        "Decide if the snapshot contains meaningful student work relevant to the lesson. "
         "If NOT relevant (empty, random scribble, accidental tap, unrelated content, or unreadable noise), "
         "return exactly this JSON and nothing else: {\"relevant\":false}. "
         "If relevant, return exactly this JSON: {\"relevant\":true,\"description\":\"<concise plain-text description, max 120 words>\"}. "
-        "Transcribe handwriting when visible. Do not invent details."
+        "Transcribe student handwriting when visible. Do not invent details."
     )
 
     payload: dict[str, Any] = {
