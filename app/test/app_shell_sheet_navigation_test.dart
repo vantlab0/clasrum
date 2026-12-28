@@ -68,8 +68,7 @@ void main() {
       (tester) async {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
-    final config = AppConfig(
-        apiBaseUrl: 'http://localhost', supabaseUrl: '', supabaseAnonKey: '');
+    final config = AppConfig(apiBaseUrl: 'http://localhost');
     await tester.pumpWidget(MaterialApp(
       theme: AppTheme.dark(),
       home: ProfileScreen(config: config, storage: storage),

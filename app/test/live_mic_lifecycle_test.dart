@@ -14,13 +14,13 @@ void main() {
   final avatarJs = File('assets/avatar/avatar.js').readAsStringSync();
 
   test('mic is hands-free: passive listen plus barge-in fallback', () {
-    // No persistent mic button: the one-time gesture modal opens passive
-    // listening; detected speech falls back to an interrupting barge-in.
-    expect(liveScreen, contains('Enable microphone'));
+    // Mic is muted by default; unmute starts passive capture. Barge-in
+    // turn is only marked for explicit (non-passive) barge-ins.
     expect(liveScreen, contains('unlockForBargeIn'));
     expect(liveScreen, contains("? 'listen'"));
     expect(liveScreen, contains("_micBargeInTurn ? 'barge_in' : 'answer'"));
-    expect(liveScreen, contains('_activateMic(passive: _serverVadEnabled)'));
+    expect(liveScreen, contains('_activateMic(passive: true)'));
+    expect(liveScreen, contains('bool _micMuted = true;'));
   });
 
   test('permission is verified before the tutor is interrupted', () {
@@ -65,8 +65,8 @@ void main() {
     );
   });
 
-  test('wave bars show only while listening, mic icon otherwise', () {
-    expect(liveScreen, contains('final showingWave = listening;'));
+  test('no waveform bars in mic UI (muted by default)', () {
+    expect(liveScreen, contains('final showingWave = false;'));
     expect(liveScreen, isNot(contains('idleWaveLevels')));
   });
 

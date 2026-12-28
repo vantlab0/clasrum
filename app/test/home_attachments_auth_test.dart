@@ -35,8 +35,9 @@ void main() {
       'home sends attached images with lesson creation and shows them in the drawer',
       () {
     final home = File('lib/features/home/home_screen.dart').readAsStringSync();
+    final sheet = File('lib/features/home/lesson_config_sheet.dart').readAsStringSync();
     expect(home, contains("'images': attachedImages"));
-    expect(home, contains('ATTACHED IMAGES'));
+    expect(sheet, contains('ATTACHED IMAGES'));
     expect(home, contains('onRemoveAttachedImage'));
     expect(home, contains('_freshAuthHeaders'));
     // Picker bounds keep realtime image payloads near provider limits.

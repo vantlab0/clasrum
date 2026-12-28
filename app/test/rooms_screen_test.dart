@@ -86,7 +86,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets('Room navigation entry opens the room drawer', (tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{'auth.token': 't'});
     final storage = AppStorage(await SharedPreferences.getInstance());
     final config = _config();
 
@@ -125,7 +125,7 @@ void main() {
   });
 
   testWidgets('Rooms screen shows empty state', (tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{'auth.token': 't'});
     final storage = AppStorage(await SharedPreferences.getInstance());
 
     await http.runWithClient(() async {
@@ -146,7 +146,7 @@ void main() {
   });
 
   testWidgets('Rooms screen shows populated state', (tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{'auth.token': 't'});
     final storage = AppStorage(await SharedPreferences.getInstance());
 
     await http.runWithClient(() async {
@@ -172,7 +172,7 @@ void main() {
   });
 
   testWidgets('Room config wizard validates and creates room', (tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{'auth.token': 't'});
     final storage = AppStorage(await SharedPreferences.getInstance());
     var created = false;
 
@@ -287,7 +287,7 @@ void main() {
   });
 
   testWidgets('Room creation surfaces API errors', (tester) async {
-    SharedPreferences.setMockInitialValues(<String, Object>{});
+    SharedPreferences.setMockInitialValues(<String, Object>{'auth.token': 't'});
     final storage = AppStorage(await SharedPreferences.getInstance());
 
     await http.runWithClient(() async {

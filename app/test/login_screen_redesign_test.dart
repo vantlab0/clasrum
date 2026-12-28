@@ -42,8 +42,8 @@ void main() {
       expect(find.text('Continue'), findsOneWidget);
       // Google sign-in is intentionally disabled for now.
       expect(find.text('Continue with Google'), findsNothing);
-      expect(find.textContaining('By continuing'), findsOneWidget);
-      expect(find.text('Create account'), findsOneWidget);
+      expect(find.textContaining("Don't have an account?"), findsOneWidget);
+      expect(find.text('Sign up'), findsOneWidget);
       expect(find.text('Forgot password?'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -90,9 +90,9 @@ void main() {
   testWidgets('create-account navigation still opens RegisterScreen',
       (tester) async {
     await _pumpLogin(tester, const Size(390, 844));
-    await tester.ensureVisible(find.text('Create account'));
+    await tester.ensureVisible(find.text('Sign up'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Create account'));
+    await tester.tap(find.text('Sign up'));
     await tester.pumpAndSettle();
     expect(find.byType(RegisterScreen), findsOneWidget);
   });

@@ -235,8 +235,14 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   String _inviteLink(String code) {
-    final origin = Uri.base.origin;
-    final base = (origin.isEmpty || origin == 'null') ? 'https://mingbai.vantlabltd.com' : origin;
+    String base = 'https://mingbai.vantlabltd.com';
+    try {
+      final uri = Uri.base;
+      if (uri.scheme == 'http' || uri.scheme == 'https') {
+        final origin = uri.origin;
+        if (origin.isNotEmpty && origin != 'null') base = origin;
+      }
+    } catch (_) {}
     return '$base/?join=${Uri.encodeComponent(code)}';
   }
 
