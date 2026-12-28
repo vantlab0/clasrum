@@ -1831,6 +1831,7 @@ class _SectionsViewState extends State<_SectionsView> {
     if (sections.isEmpty) return const Text('No note content available.', style: TextStyle(color: AppColors.muted));
     return LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth >= 900;
+      final h = (MediaQuery.of(context).size.height * 0.72).clamp(420.0, 900.0);
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
         Row(children: [
           Text('Section ${_index + 1} of ${sections.length}', style: const TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
@@ -1840,48 +1841,39 @@ class _SectionsViewState extends State<_SectionsView> {
         ]),
         const SizedBox(height: 8),
         SizedBox(
-          height: wide ? 560 : 520,
+          height: h,
           child: PageView.builder(
-            key: ValueKey<bool>(wide),
-            controller: PageController(viewportFraction: wide ? 0.52 : 1.0),
             itemCount: sections.length,
             onPageChanged: (i) => setState(() => _index = i),
             itemBuilder: (context, i) {
-              final active = i == _index;
               final section = sections[i];
               final heading = section['heading'] as String?;
               final body = section['body'] as String? ?? '';
               final latex = section['latex'] as String?;
-              return AnimatedPadding(
-                duration: const Duration(milliseconds: 280), curve: Curves.easeOutCubic,
-                padding: EdgeInsets.symmetric(horizontal: wide ? 10 : 2, vertical: active ? 0 : 18),
-                child: AnimatedOpacity(
-                  duration: const Duration(milliseconds: 280), opacity: active ? 1.0 : (wide ? 0.55 : 1.0),
-                  child: Container(
-                    decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(24), border: Border.all(color: active ? Colors.white24 : Colors.white10)),
-                    child: ClipRRect(borderRadius: BorderRadius.circular(24), child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(20, 20, 20, 24),
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text('${i + 1}/${sections.length}', style: TextStyle(color: Colors.white.withValues(alpha: 0.35), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-                        if (heading != null && heading.trim().isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          Text(heading, style: const TextStyle(color: AppColors.white, fontSize: 24, fontWeight: FontWeight.w700, height: 1.25)),
-                        ],
-                        const SizedBox(height: 14),
-                        if (body.trim().isNotEmpty) _BodyText(body),
-                        if (latex != null && latex.trim().isNotEmpty) ...[
-                          const SizedBox(height: 14),
-                          Container(
-                            width: double.infinity, padding: const EdgeInsets.all(14),
-                            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
-                            child: SingleChildScrollView(scrollDirection: Axis.horizontal,
-                              child: Math.tex(latex, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
-                                onErrorFallback: (_) => SelectableText(latex, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace')))),
-                          ),
-                        ],
-                      ]),
-                    )),
-                  ),
+              return AnimatedSwitcher(
+                duration: const Duration(milliseconds: 250),
+                child: SingleChildScrollView(
+                  key: ValueKey<int>(i),
+                  padding: EdgeInsets.symmetric(horizontal: wide ? 24 : 4, vertical: 8),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Text('${i + 1}/${sections.length}', style: TextStyle(color: Colors.white.withValues(alpha: 0.35), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                    if (heading != null && heading.trim().isNotEmpty) ...[
+                      const SizedBox(height: 8),
+                      Text(heading, style: const TextStyle(color: AppColors.white, fontSize: 28, fontWeight: FontWeight.w700, height: 1.2)),
+                    ],
+                    const SizedBox(height: 16),
+                    if (body.trim().isNotEmpty) _BodyText(body),
+                    if (latex != null && latex.trim().isNotEmpty) ...[
+                      const SizedBox(height: 14),
+                      Container(
+                        width: double.infinity, padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
+                        child: SingleChildScrollView(scrollDirection: Axis.horizontal,
+                          child: Math.tex(latex, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
+                            onErrorFallback: (_) => SelectableText(latex, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace')))),
+                      ),
+                    ],
+                  ]),
                 ),
               );
             },

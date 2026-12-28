@@ -1139,9 +1139,9 @@ class _HomeScreenState extends State<HomeScreen> {
           const Text('Last 7h · 24h · 30 days', style: TextStyle(color: AppColors.muted, fontSize: 12)),
           const SizedBox(height: 16),
           SizedBox(height: 150, child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
-            bar('7 hrs', s7h, const Color(0xFF111827)),
-            bar('24 hrs', s24h, const Color(0xFF6B7280)),
-            bar('30 days', s30d, const Color(0xFFB8A88A)),
+            bar('7 hrs', s7h, const Color(0xFFEF4444)),
+            bar('24 hrs', s24h, const Color(0xFFDC2626)),
+            bar('30 days', s30d, const Color(0xFFB91C1C)),
           ])),
         ]),
       );
