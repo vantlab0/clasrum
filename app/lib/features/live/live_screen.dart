@@ -1862,109 +1862,6 @@ class _LiveScreenState extends State<LiveScreen>
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
-  Widget _buildPttMicButton() {
-    final listening = _micPhase == _MicPhase.listening;
-    final starting = _micPhase == _MicPhase.starting;
-    final submitting = _micPhase == _MicPhase.submitting;
-    final busy = starting || submitting;
-    final bg = listening
-        ? const Color(0xFFE85C5C)
-        : busy
-            ? const Color(0xFFB84A4A)
-            : const Color(0xFFD94A4A);
-    return Tooltip(
-      message: listening
-          ? 'Listening… auto-sends when you stop (tap to send now)'
-          : (busy ? 'Please wait…' : 'Tap to speak'),
-      child: GestureDetector(
-        onTap: busy
-            ? null
-            : () {
-                if (listening) {
-                  unawaited(_finishListening(manualStop: true));
-                } else {
-                  unawaited(_activateMic());
-                }
-              },
-        onLongPress: listening
-            ? () {
-                _ptt.cancelTurn();
-                unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
-                if (mounted) {
-                  setState(() {
-                    _micPhase = _MicPhase.idle;
-                    _micContinuous = false;
-                    _micUnlockedForQuestion = false;
-                    _micBargeInTurn = false;
-                    _activeMicRequestId = null;
-                  });
-                }
-              }
-            : null,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          curve: Curves.easeOutCubic,
-          width: listening ? 92 : 48,
-          height: 48,
-          padding: EdgeInsets.symmetric(horizontal: listening ? 10 : 0),
-          decoration: BoxDecoration(
-            color: bg,
-            borderRadius: BorderRadius.circular(999),
-            boxShadow: [
-              BoxShadow(
-                color: bg.withValues(alpha: 0.35),
-                blurRadius: 12,
-                offset: const Offset(0, 4),
-              ),
-            ],
-            border: Border.all(color: Colors.white.withValues(alpha: 0.20)),
-          ),
-          child: Center(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 160),
-              child: busy
-                  ? const SizedBox(
-                      key: ValueKey<String>('mic-busy'),
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: Colors.white,
-                      ),
-                    )
-                  : listening
-                      ? _Waveform(
-                          key: const ValueKey<String>('mic-wave'),
-                          levels: _waveLevels,
-                          pulse: _pulseController,
-                        )
-                      : const PwonyIcon(
-                          key: ValueKey<String>('mic-idle'),
-                          PwonyIconKind.microphone,
-                          size: 20,
-                          color: Colors.white,
-                        ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _startListening({
-    int? turnGeneration,
-    bool permissionVerified = false,
-    bool passive = false,
-  }) {
-    return _enqueueMicOp(
-      () => _startListeningNow(
-        turnGeneration: turnGeneration,
-        permissionVerified: permissionVerified,
-        passive: passive,
-      ),
-    );
-  }
-
   Future<void> _startListeningNow({
     int? turnGeneration,
     bool permissionVerified = false,
@@ -2274,10 +2171,8 @@ class _LiveScreenState extends State<LiveScreen>
       });
 
       if (_pendingSubmitOnListening) {
-        // The student held and released while startup was in flight:
-        // submit (or safely discard if nothing was captured) now.
+        // Server VAD handles turn end; no manual commit.
         _pendingSubmitOnListening = false;
-        unawaited(_finishListening(manualStop: true));
       }
     } catch (e, st) {
       debugPrint('[LiveScreen] Microphone start failed: $e\n$st');
