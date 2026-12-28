@@ -1862,6 +1862,20 @@ class _LiveScreenState extends State<LiveScreen>
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
+  Future<void> _startListening({
+    int? turnGeneration,
+    bool permissionVerified = false,
+    bool passive = false,
+  }) {
+    return _enqueueMicOp(
+      () => _startListeningNow(
+        turnGeneration: turnGeneration,
+        permissionVerified: permissionVerified,
+        passive: passive,
+      ),
+    );
+  }
+
   Future<void> _startListeningNow({
     int? turnGeneration,
     bool permissionVerified = false,
