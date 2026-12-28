@@ -2,17 +2,15 @@
 
 # MingBai
 
-### Don't just get answers. Understand.
+### An AI tutor that teaches by speaking, writing and drawing on an interactive blackboard — not just chatting.
 
-**Your personal AI classroom for real understanding.**
+MingBai turns tough topics into live, visual lessons. Ask a question out loud, watch the tutor explain it step by step, and see the thinking unfold on a blackboard that grows with the lesson.
 
-Talk to an AI tutor, watch ideas come alive on an interactive blackboard, ask questions naturally, and practise until it clicks.
-
-[Get Started](#getting-started) · [How It Works](#how-mingbai-teaches) · [For Developers](#for-developers)
+[Visit MingBai](https://mingbai.vantlabltd.com) · [How it works](#how-it-works) · [Pricing](#pricing)
 
 <br/>
 
-<!-- Replace this placeholder with a real product hero image (recommended: 1600x900). -->
+<!-- Replace with a real product hero image (recommended: 1600x900). -->
 <!-- ![MingBai product hero](docs/assets/mingbai-hero.png) -->
 **[Product hero image placeholder — add `docs/assets/mingbai-hero.png`]**
 
@@ -20,177 +18,94 @@ Talk to an AI tutor, watch ideas come alive on an interactive blackboard, ask qu
 
 ---
 
-## A classroom that listens, explains, and shows the work
+## Product introduction
 
-MingBai is an AI-powered learning app built for students who want more than a chat reply. It combines a live voice tutor with an interactive, continuously expanding blackboard so explanations feel like a real lesson—not a wall of text.
+Most AI study tools stop at a text answer. MingBai is built for the moment understanding actually happens: when someone explains an idea, draws it out, and lets you interrupt the second you get stuck.
 
-When a concept is hard, MingBai can slow down, draw it out, show the steps, and let you interrupt with the exact question that is blocking you.
+With MingBai, you learn in a real tutoring flow:
 
-> **MingBai is your personal AI classroom.** Talk to your AI tutor, watch difficult concepts come to life on an interactive blackboard, ask questions naturally, and practise until you understand.
+- **Speak naturally** to an AI tutor that listens and responds in real time.
+- **Watch explanations appear** on an interactive blackboard with writing, diagrams, and notation.
+- **Stay in the lesson** by asking follow-up questions the moment something doesn’t click.
+- **Lock in understanding** with notes, flashcards, and quizzes after the session.
 
-## See the experience
+## Interactive Blackboard
 
-<!-- Replace these placeholders with real screenshots/GIFs from the app. -->
-| Live tutoring session | Interactive blackboard | Practice & revision |
+The blackboard is the visual centrepiece of MingBai. It’s not a static slide — it’s a live teaching surface where the tutor writes, draws, and works through ideas as they speak.
+
+<!-- Replace with real blackboard screenshots/GIFs. -->
+| Live board explanation | Student + AI on the same board | Step-by-step visual teaching |
 |---|---|---|
-| **[Screenshot placeholder]**<br/>`docs/assets/screenshot-live-tutor.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-blackboard.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-practice.png` |
-| Ask out loud and get a guided explanation in real time. | Follow diagrams, steps, and notation as the lesson unfolds. | Review with flashcards, quizzes, and saved lesson notes. |
+| **[Screenshot placeholder]**<br/>`docs/assets/screenshot-blackboard.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-board-collab.png` | **[Screenshot placeholder]**<br/>`docs/assets/screenshot-board-steps.png` |
+| Diagrams, labels, and worked steps appear in real time. | Students can write/draw on the board during a lesson. | Concepts are broken into clear visual steps, not walls of text. |
 
-## Why students choose MingBai
+What makes the blackboard different:
 
-| What you need | How MingBai helps |
-|---|---|
-| **Understand, not memorise** | The tutor explains concepts step by step and adapts when you ask follow-up questions. |
-| **See the idea** | The blackboard visualises maths, diagrams, and worked examples while the tutor talks. |
-| **Learn actively** | Interrupt anytime, test yourself, and revisit what you learned. |
-| **Study on your device** | Built with Flutter for a responsive experience on mobile and tablet. |
+- **Live, synchronized teaching** — board updates follow the tutor’s explanation.
+- **Continuously expanding canvas** — space for full solutions, not cramped slides.
+- **Maths/notation and visual diagrams** — built for STEM-style explanations.
+- **Student drawing support** — add your own notes, arrows, and workings on the board.
+- **Lesson visuals you can revisit** — the work stays connected to the lesson.
 
-## The interactive blackboard
+## Live AI Tutoring
 
-The blackboard is at the heart of MingBai. It is not a static slide deck—it is a live teaching surface that grows with the lesson.
+MingBai’s tutor is voice-first. Instead of typing back and forth, you can talk through a problem like you would with a real tutor.
 
-- **Continuously expanding canvas** that gives the lesson room to breathe.
-- **Real-time board updates** synchronized with the tutor's explanation.
-- **Mathematical notation and SVG illustrations** for STEM-heavy topics.
-- **Clear visual layout** designed to keep steps, labels, and diagrams readable.
-- **Saved lesson visuals** so you can revisit what was taught.
-- **Built for touch** on phones and tablets.
+- **Voice-first lessons** — speak, listen, and learn in a natural flow.
+- **Real-time explanations** — the tutor responds as the lesson unfolds.
+- **Draws while it teaches** — explanations are shown on the blackboard, not just described.
+- **Interrupt anytime** — ask a question right when confusion happens.
+- **Guided problem solving** — step-by-step help that focuses on understanding.
 
-## The live AI tutor
+## Study Tools
 
-MingBai's tutor is designed for natural, back-and-forth learning.
+Learning doesn’t end when the live explanation ends. MingBai turns lessons into material you can review.
 
-- **Voice-first tutoring** powered by real-time speech interaction.
-- **Natural interruptions**—ask a question the moment you’re confused.
-- **Guided explanations** that break problems into manageable steps.
-- **Session recovery handling** for real-world connection issues.
-- **Teaching that stays in sync** with what appears on the board.
+- **Notes** — structured lesson notes you can revisit and generate.
+- **Flashcards** — quick recall for key concepts and formulas.
+- **Quizzes** — practice questions to check real understanding.
+- **Saved sessions** — come back to previous lessons and keep momentum.
 
-## How MingBai teaches
+## How it works
 
-1. **Learn** — Start a lesson and tell MingBai what you want to understand.
-2. **Understand** — Listen to the tutor and follow the explanation on the blackboard.
-3. **Practise** — Work through examples and ask questions when something doesn’t feel clear.
-4. **Test** — Check your understanding with quizzes and assessments.
-5. **Revise** — Come back to saved lessons, notes, and flashcards.
+1. **Start a lesson** — tell MingBai what you want to learn or paste a problem.
+2. **Learn live** — the AI tutor explains out loud while writing and drawing on the blackboard.
+3. **Practice and review** — ask follow-ups, work on the board, then reinforce with notes, flashcards, and quizzes.
 
-## Built for the way students actually study
+## Pricing
 
-- **Flashcards** for quick recall and spaced revision.
-- **Quizzes & practice** to confirm you really understand.
-- **Saved lessons and notes** so your progress doesn’t disappear.
-- **Progress-aware learning** that helps you pick up where you left off.
-- **STEM-friendly explanations** with visual steps and notation.
+MingBai uses tutoring-time plans (prices vary by region/currency).
 
-## Who MingBai is for
+| Plan | What you get | Example price (USD) |
+|---|---|---:|
+| **Single hour** | 60 minutes of live tutoring | $12.99 |
+| **3-hour package** | 180 minutes of live tutoring | $35.99 |
+| **5-hour package** | 300 minutes of live tutoring | $54.99 |
+| **10-hour package** | 600 minutes of live tutoring (best value) | $99.99 |
+| **Student (monthly)** | 120 tutoring minutes / month | $19.99/mo |
+| **Pro (monthly)** | 240 tutoring minutes / month | $39.99/mo |
+| **Premium (monthly)** | 540 tutoring minutes / month | $79.99/mo |
+| **Top-ups** | 30 / 60 / 120 extra minutes (90-day validity) | from $4.99 |
 
-MingBai is especially useful for:
+> Yearly memberships are also available (2 months free, billed annually). Final pricing is shown in-app based on your region and currency.
 
-- University and college students tackling demanding courses.
-- STEM learners working through maths, physics, engineering, and related subjects.
-- Students studying in the US, UK, and Europe who want a clearer, more personal way to learn.
-- Anyone who learns better by asking questions and seeing the explanation.
+## Availability
 
-## Why MingBai feels different
+- **Web:** [mingbai.vantlabltd.com](https://mingbai.vantlabltd.com)
+- **Platforms:** built with Flutter for web, mobile, and tablet experiences.
+- **Get started:** create an account on the web app, start a lesson, and learn live.
 
-Most AI study tools stop at an answer. MingBai is built around the full learning moment: the question you ask out loud, the visual explanation that makes it click, the follow-up you need right after, and the practice that helps it stick.
+## Built by Vantlab
 
-It’s not just a chatbot. It’s a guided learning experience.
+MingBai is built by **Vantlab**.
 
-## Technology & architecture
-
-MingBai is a production-minded Flutter + FastAPI application.
-
-- **Frontend:** Flutter (mobile, tablet, web) with a native interactive blackboard.
-- **Backend:** FastAPI (Python) with REST and real-time lesson sessions.
-- **Realtime tutoring:** server-managed live voice session bridge (the provider key stays on the backend).
-- **Visual teaching:** structured board events, snapshots, and synchronized lesson rendering.
-- **Learning features:** notes, flashcards, quizzes, lesson history, and billing/entitlement services.
-- **Data/Auth:** PostgreSQL/SQLite-compatible SQLAlchemy models, JWT auth, optional Supabase auth compatibility.
-
-> Technical details below are for developers and contributors.
-
-## For developers
-
-<details>
-<summary><strong>Repository layout</strong></summary>
-
-```text
-app/                 Flutter client (mobile/tablet/web)
-backend/             FastAPI backend (REST + realtime)
-docs/                Architecture, contracts, environment, billing, security
-scripts/             Build/deploy helpers
-docker-compose.yml   Local/prod-style service wiring
-```
-
-</details>
-
-<details>
-<summary><strong>Backend local setup</strong></summary>
-
-```bash
-cd backend
-python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env        # or use the repo-level env template as needed
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
-```
-
-The API is served under `/api/v1` by default (see `backend/app/config.py`).
-
-</details>
-
-<details>
-<summary><strong>Flutter app setup</strong></summary>
-
-```bash
-cd app
-flutter pub get
-flutter run
-```
-
-Useful builds:
-
-```bash
-flutter test
-flutter build apk --release
-flutter build web --release
-```
-
-If you deploy the web build under a sub-path, pass the matching `--base-href` (for example `/clasrum/` in the current deployment script).
-
-</details>
-
-<details>
-<summary><strong>Configuration notes</strong></summary>
-
-- Backend runtime settings live in `backend/app/config.py` and environment files.
-- Realtime voice requires Grok Live configuration on the backend.
-- Billing supports catalog-driven plans; payment providers are enabled only when their credentials/config are present.
-- Do not commit secrets. Use environment variables / secret managers for production.
-
-</details>
-
-## Contributing
-
-Contributions are welcome. Please keep changes focused, preserve the existing teaching/blackboard architecture, and run relevant tests before opening a PR.
-
-Suggested checks:
-
-```bash
-cd backend && pytest
-cd app && flutter test
-```
-
-## License
-
-No license file is currently included in this repository. Add a `LICENSE` file before distributing or accepting external contributions under specific terms.
+- Website: [mingbai.vantlabltd.com](https://mingbai.vantlabltd.com)
+- Contact: [admin@avelut.xyz](mailto:admin@avelut.xyz)
 
 ---
 
 <div align="center">
 
-**MingBai** — learn with a tutor that can actually show the work.
+**MingBai** — an AI tutor that shows the work.
 
 </div>
