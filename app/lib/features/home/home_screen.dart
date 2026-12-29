@@ -21,7 +21,6 @@ import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/learning_context_service.dart';
 import '../flashcards/flashcards_screen.dart';
-import '../live/lesson_board_screen.dart';
 import '../test_yourself/test_yourself_screen.dart';
 import 'session_management_modal.dart';
 import 'lesson_config_sheet.dart';

@@ -638,6 +638,46 @@ class LessonVoiceSession:
         else:
             kickoff = "Begin the lesson now: greet the student briefly and teach the first idea."
 
+        # Build a simple timeline so the tutor paces the lesson and does not run long.
+        total_minutes = max(1, int(detail.get("duration_minutes") or 5))
+        plan_items = list(concepts) if concepts else [{"title": str(detail.get("topic") or self.lesson_title or "Lesson"), "status": "current"}]
+        # Assign minutes: use explicit minutes when present, else distribute remaining evenly.
+        explicit = []
+        for c in plan_items:
+            m = c.get("minutes") if isinstance(c.get("minutes"), (int, float)) else c.get("duration_minutes")
+            try:
+                m = int(m) if m is not None else None
+            except Exception:
+                m = None
+            explicit.append(m)
+        missing = [i for i,m in enumerate(explicit) if m is None or m <= 0]
+        used = sum(m for m in explicit if m is not None and m > 0)
+        remaining_budget = max(1, total_minutes - used)
+        if missing:
+            base = max(1, remaining_budget // len(missing))
+            extra = max(0, remaining_budget - base * len(missing))
+            for idx, i in enumerate(missing):
+                explicit[i] = base + (1 if idx < extra else 0)
+        # Normalize to total duration.
+        ssum = sum(explicit) or total_minutes
+        if ssum != total_minutes:
+            explicit[-1] = max(1, explicit[-1] + (total_minutes - ssum))
+        cursor_min = 0
+        timeline = []
+        for c, mins in zip(plan_items, explicit):
+            start = f"{cursor_min:02d}:00"
+            end_min = cursor_min + int(mins)
+            end = f"{end_min:02d}:00"
+            status = str(c.get("status") or ("completed" if str(c.get("title") or "") in completed else ("current" if c is current else "upcoming")))
+            timeline.append({
+                "label": str(c.get("title") or "Concept"),
+                "start": start,
+                "end": end,
+                "minutes": int(mins),
+                "status": status,
+            })
+            cursor_min = end_min
+
         instructions = build_tutor_instructions(
             topic=str(detail.get("topic") or self.lesson_title or "this topic"),
             subject=str(detail.get("subject") or ""),
@@ -655,6 +695,7 @@ class LessonVoiceSession:
             lesson_objective=self.lesson_objective,
             objective_mode=self.objective_mode,
             student_question=self.student_question,
+            timeline=timeline,
         )
         config = GrokSessionConfig(
             instructions=instructions,
@@ -2085,6 +2126,21 @@ class LessonVoiceSession:
         except Exception:
             logger.debug("room broadcast failed lesson=%s type=%s", self.lesson_id, payload.get(MSG_TYPE), exc_info=True)
 
+    async def notify_participant_event(self, *, name: str, event: str) -> None:
+        """Inject a room participant event into the live tutor context."""
+        if self.closed.is_set() or not self.grok or not self.grok.is_connected:
+            return
+        safe_name = str(name or "A participant").strip()[:80] or "A participant"
+        safe_event = "joined" if event == "joined" else "left"
+        text = (
+            f"[Room update] {safe_name} {safe_event} the class. "
+            "Acknowledge briefly when natural and continue teaching from the current board state."
+        )
+        try:
+            await self.grok.send_text(text, role="user")
+        except Exception:
+            logger.debug("failed to notify participant event lesson=%s", self.lesson_id, exc_info=True)
+
     async def ingest_room_audio(self, pcm_bytes: bytes) -> bool:
         if self.closed.is_set() or self.grok is None or not self.grok.is_connected:
             return False
@@ -2219,6 +2275,32 @@ class LessonVoiceHub:
     async def register_room_participant(self, room_id: str, session: Any) -> None:
         async with self.lock:
             self.room_participants.setdefault(room_id, {})[session.connection_id] = session
+        # Best-effort: let the live tutor know a participant joined.
+        try:
+            await self.notify_room_participant_joined(room_id, session)
+        except Exception:
+            logger.debug("room participant join notify failed room=%s", room_id, exc_info=True)
+
+    async def notify_room_participant_joined(self, room_id: str, participant_session: Any) -> None:
+        """Tell the active host lesson that a room participant joined."""
+        lesson_id = None
+        try:
+            from app.db.models import Room as _Room
+            async with session_scope() as db:
+                result = await db.execute(select(_Room.lesson_id).where(_Room.id == room_id))
+                lesson_id = result.scalar_one_or_none()
+        except Exception:
+            return
+        if not lesson_id:
+            return
+        session = self.sockets.get(str(lesson_id))
+        if session is None:
+            return
+        name = getattr(participant_session, "display_name", None) or "A participant"
+        try:
+            await session.notify_participant_event(name=name, event="joined")
+        except Exception:
+            logger.debug("lesson participant join notify failed lesson=%s", lesson_id, exc_info=True)
 
     async def unregister_room_participant(self, room_id: str, connection_id: str) -> None:
         async with self.lock:

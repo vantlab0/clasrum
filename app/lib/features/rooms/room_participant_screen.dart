@@ -167,6 +167,34 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     });
   }
 
+  Future<void> _rejoinClass() async {
+    if (!mounted) return;
+    _reconnectTimer?.cancel();
+    _reconnectAttempts = 0;
+    setState(() {
+      _ended = false;
+      _status = 'Rejoining...';
+      _speaking = false;
+      _listening = true;
+    });
+    try {
+      await _releaseMic();
+      await _player.stop();
+    } catch (_) {}
+    try { await _sub?.cancel(); } catch (_) {}
+    _sub = null;
+    try { await _channel?.sink.close(); } catch (_) {}
+    _channel = null;
+    _connect();
+    // Request an authoritative snapshot after reconnect; if the host has
+    // continued the class this will pull the current broadcast board state.
+    Future<void>.delayed(const Duration(milliseconds: 800), () {
+      if (!mounted || _ended) return;
+      _send({'type': 'board.request_snapshot'});
+      _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
+    });
+  }
+
   void _scheduleReconnect() {
     if (_manualLeave || _ended) return;
     _reconnectTimer?.cancel();
@@ -315,18 +343,56 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
         if (msg['lesson'] is Map) {
           final lesson = (msg['lesson'] as Map).cast<String, dynamic>();
           _lessonId = lesson['id'] as String? ?? _lessonId;
-          final st = lesson['status'] as String?;
-          if (st == 'active' || st == 'ready') {
-            // Lesson became active after this participant connected.
+          final st = (lesson['status'] as String? ?? '').toLowerCase();
+          if (st == 'active' || st == 'ready' || st == 'live') {
+            // Lesson became active/continued after this participant connected.
+            if (mounted && _ended) {
+              setState(() { _ended = false; _status = 'Class is live'; });
+            }
             _send({'type': 'board.request_snapshot'});
+            _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
+          }
+          if (st == 'completed' || st == 'abandoned' || st == 'ended') {
+            final wasEnded = _ended;
+            if (mounted) {
+              setState(() { _ended = true; _status = 'Class not active'; _speaking = false; });
+            }
+            await _releaseMic();
+            await _player.stop();
+            if (mounted && !wasEnded) {
+              await showDialog<void>(
+                context: context,
+                builder: (context) => AlertDialog(
+                  title: const Text('Class not active'),
+                  content: const Text('The host has ended this class. You can rejoin when the host continues the session.'),
+                  actions: [
+                    TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')),
+                  ],
+                ),
+              );
+            }
+            break;
           }
         }
-        if (type == 'room.ended' || type == 'session.ended' || (msg['lesson'] is Map && ((msg['lesson'] as Map)['status'] == 'completed'))) {
+        if (type == 'room.ended' || type == 'session.ended') {
+          final wasEnded = _ended;
           if (mounted) {
-            setState(() { _ended = true; _status = 'Class ended'; _speaking = false; });
+            setState(() { _ended = true; _status = 'Class not active'; _speaking = false; });
           }
           await _releaseMic();
           await _player.stop();
+          if (mounted && !wasEnded) {
+            await showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                title: const Text('Class not active'),
+                content: const Text('The host has ended this class. You can rejoin when the host continues the session.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')),
+                ],
+              ),
+            );
+          }
         }
         break;
       case 'error':
@@ -562,6 +628,20 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  if (_ended)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: FilledButton.icon(
+                        onPressed: _rejoinClass,
+                        icon: const Icon(Icons.refresh),
+                        label: const Text('Rejoin class'),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: const Color(0xFF2563EB),
+                          foregroundColor: Colors.white,
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                        ),
+                      ),
+                    ),
                   if (_drawMode)
                     Padding(
                       padding: const EdgeInsets.only(bottom: 8),

@@ -433,15 +433,32 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   Future<void> _openRoom(Map<String, dynamic> room) async {
-    final status = (room['status'] as String? ?? '').trim();
+    final status = (room['status'] as String? ?? '').trim().toLowerCase();
     final lessonId = (room['lesson_id'] as String? ?? '').trim();
     final role = await _myRole(room);
     if (!mounted) return;
-    if (status == 'live' && lessonId.isNotEmpty && role == 'host') {
+    final isHost = role == 'host';
+    final isLive = status == 'live';
+    final ended = status == 'ended' || status == 'completed' || status == 'cancelled';
+
+    if (isHost && lessonId.isNotEmpty && (isLive || ended)) {
+      // Continue/reopen the host lesson into the live classroom.
+      try {
+        final token = widget.storage.token;
+        await http.post(
+          widget.config.apiUri('/lessons/$lessonId/resume'),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        );
+      } catch (_) {}
+      if (!mounted) return;
       widget.onStartLesson?.call(lessonId);
       return;
     }
-    if (status == 'live' && lessonId.isNotEmpty) {
+
+    if (!isHost && lessonId.isNotEmpty && isLive) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => RoomParticipantScreen(
@@ -454,6 +471,21 @@ class _RoomsScreenState extends State<RoomsScreen> {
       await _loadRooms();
       return;
     }
+
+    if (!isHost && !isLive) {
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Class not active'),
+          content: const Text('This class is not active right now. Please wait for the host to start or continue the session.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context).pop(), child: const Text('OK')),
+          ],
+        ),
+      );
+      return;
+    }
+
     await _showMembers(room);
   }
 
@@ -615,16 +647,22 @@ class _RoomsScreenState extends State<RoomsScreen> {
               )
             else
               for (final room in _scheduled) ...<Widget>[
-                _RoomCard(
-                  room: room,
-                  scheduleLabel: _formatSchedule(room),
-                  highlighted: room['id'] == _highlightRoomId,
-                  onCopyInvite: () => _copyInvite(room),
-                  onCancel: () => _cancelRoom(room),
-                  onStart: () => _startRoom(room),
-                  onOpen: () => _openRoom(room),
-                  onMembers: () => _showMembers(room),
-                ),
+                Builder(builder: (context) {
+                  final role = (room['role'] as String? ?? '').toLowerCase();
+                  final status = (room['status'] as String? ?? '').toLowerCase();
+                  final isHost = role == 'host';
+                  final isLive = status == 'live';
+                  return _RoomCard(
+                    room: room,
+                    scheduleLabel: _formatSchedule(room),
+                    highlighted: room['id'] == _highlightRoomId,
+                    onCopyInvite: () => _copyInvite(room),
+                    onCancel: isHost ? () => _cancelRoom(room) : null,
+                    onStart: isHost && !isLive ? () => _startRoom(room) : null,
+                    onOpen: (!isHost || isLive) ? () => _openRoom(room) : null,
+                    onMembers: () => _showMembers(room),
+                  );
+                }),
                 const SizedBox(height: 10),
               ],
             const SizedBox(height: 14),
@@ -636,17 +674,23 @@ class _RoomsScreenState extends State<RoomsScreen> {
               )
             else
               for (final room in _recent) ...<Widget>[
-                _RoomCard(
-                  room: room,
-                  scheduleLabel: _formatSchedule(room),
-                  highlighted: room['id'] == _highlightRoomId,
-                  onCopyInvite: () => _copyInvite(room),
-                  onCancel: null,
-                  onOpen:
-                      room['status'] == 'live' ? () => _openRoom(room) : null,
-                  onMembers: () => _showMembers(room),
-                  onEnd: room['status'] == 'live' ? () => _endRoom(room) : null,
-                ),
+                Builder(builder: (context) {
+                  final role = (room['role'] as String? ?? '').toLowerCase();
+                  final status = (room['status'] as String? ?? '').toLowerCase();
+                  final isHost = role == 'host';
+                  final isLive = status == 'live';
+                  final ended = status == 'ended' || status == 'completed';
+                  return _RoomCard(
+                    room: room,
+                    scheduleLabel: _formatSchedule(room),
+                    highlighted: room['id'] == _highlightRoomId,
+                    onCopyInvite: () => _copyInvite(room),
+                    onCancel: null,
+                    onOpen: (isLive || (isHost && ended)) ? () => _openRoom(room) : null,
+                    onMembers: () => _showMembers(room),
+                    onEnd: isLive && isHost ? () => _endRoom(room) : null,
+                  );
+                }),
                 const SizedBox(height: 10),
               ],
           ],
@@ -910,12 +954,12 @@ class _RoomCard extends StatelessWidget {
                 FilledButton(
                     onPressed: onStart,
                     style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-                    child: const Text('Start')),
+                    child: Text(status == 'live' ? 'Continue session' : 'Start class')),
               if (onOpen != null)
                 FilledButton(
                     onPressed: onOpen,
                     style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-                    child: const Text('Open')),
+                    child: Text(status == 'live' ? 'Continue session' : 'Open')),
               if (onMembers != null)
                 OutlinedButton(
                     onPressed: onMembers,

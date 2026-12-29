@@ -777,7 +777,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
 
   List<_Benefit> _benefitsFor(TutoringProduct product) {
     final time = product.kind == 'subscription'
-        ? '${product.minutes} tutoring minutes every month'
+        ? (_isUnlimitedPlan(product) ? 'No tutoring time limit (monthly plan)' : '${product.minutes} tutoring minutes every month')
         : '${product.minutes} minutes of live tutoring';
     return <_Benefit>[
       _Benefit(Icons.timer_outlined, time),
@@ -893,7 +893,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
         if (savings != null) return '$label · $savings';
         return '$label · billed yearly';
       }
-      return '${product.minutes} min each month';
+      return _isUnlimitedPlan(product) ? 'No time limit each month' : '${product.minutes} min each month';
     }
 
     String renewalLine(TutoringProduct product) {
@@ -963,7 +963,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                     ? 'No package available'
                     : cta.kind == 'subscription'
                         ? 'Start ${cta.name} ${cta.isYearly ? 'yearly' : 'monthly'}'
-                        : 'Get ${cta.minutes} tutoring minutes',
+                        : (_isUnlimitedPlan(cta) ? 'Get ${cta.name} plan' : 'Get ${cta.minutes} tutoring minutes'),
                 loading: _busy,
                 onPressed: cta == null || _busy ? null : () => _purchase(cta),
               ),
@@ -989,7 +989,11 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
     );
   }
 
-  int _perHour(TutoringProduct product) {
+  
+bool _isUnlimitedPlan(TutoringProduct product) =>
+    product.kind == 'subscription' && product.minutes >= 600000;
+
+int _perHour(TutoringProduct product) {
     if (product.minutes <= 0) return product.priceMinor;
     return (product.priceMinor * 60) ~/ product.minutes;
   }

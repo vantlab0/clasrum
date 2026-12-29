@@ -32,6 +32,7 @@ def build_tutor_instructions(
     lesson_objective: str = "learn_topic",
     objective_mode: str | None = None,
     student_question: str = "",
+    timeline: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build the Grok session instructions for one classroom lesson."""
     name = _line(student_display_name, 40)
@@ -95,6 +96,14 @@ def build_tutor_instructions(
         "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "
         "same turn. Never promise board content and then skip the call.",
+        "- Draw only when a picture is genuinely necessary to understand the concept. "
+        "Do NOT draw decorative or unnecessary illustrations. Most lessons need zero or one drawing.",
+        "",
+        "PACE & TIME DISCIPLINE:",
+        "- Follow the planned duration and timeline. Do not teach infinitely and do not add extra topics.",
+        "- Keep explanations compact and practical. No long preambles, no repeated summaries, no unnecessary descriptions.",
+        "- Move on as soon as the student shows understanding. If the lesson is simple, finish early.",
+        "- Spend time according to the timeline segments below; when a segment's time is up, move to the next segment.",
         "",
         "TEACHING LOOP: introduce the idea, put the essential notation on the "
         "board, work one concrete example, then ask the student a real question "
@@ -182,6 +191,22 @@ def build_tutor_instructions(
             "STILL TO COVER: "
             + "; ".join(_line(c, 80) for c in remaining_concepts[:8])
         )
+    if timeline:
+        lines = []
+        for item in timeline[:12]:
+            label = _line(item.get("label"), 80)
+            start = _line(item.get("start"), 16)
+            end = _line(item.get("end"), 16)
+            minutes = item.get("minutes")
+            status = _line(item.get("status"), 20)
+            if not label:
+                continue
+            piece = f"{start}-{end} ({minutes} min): {label}"
+            if status:
+                piece += f" [{status}]"
+            lines.append(piece)
+        if lines:
+            parts.append("LESSON TIMELINE (follow this): " + " || ".join(lines))
     if pending_question:
         question = _line(pending_question.get("question"), 300)
         if question:
