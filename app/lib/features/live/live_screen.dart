@@ -46,7 +46,30 @@ class LiveScreen extends StatefulWidget {
   State<LiveScreen> createState() => _LiveScreenState();
 }
 
-enum _MicPhase { idle, starting, listening, submitting }
+/// Physical microphone state, kept truthful independently of the user's
+/// mute intention (`_micMuted`): the UI must never show "listening" (or an
+/// unmuted mic) when the recorder has actually stopped.
+enum _MicPhase {
+  /// Muted by the user, or never started.
+  idle,
+
+  /// Start in flight (permission / recorder warm-up).
+  starting,
+
+  /// Recorder is physically capturing right now.
+  listening,
+
+  /// PTT/manual release committing the buffered turn.
+  submitting,
+
+  /// OS/stream interruption while the user is still unmuted; recovery is
+  /// pending or running. The recorder is NOT capturing in this phase.
+  interrupted,
+
+  /// Capture failed (permission, device, repeated stream termination).
+  /// `_micMuted` is set true alongside, so the UI shows muted.
+  failed,
+}
 
 class _LiveScreenState extends State<LiveScreen>
     with WidgetsBindingObserver, TickerProviderStateMixin {
@@ -110,9 +133,12 @@ class _LiveScreenState extends State<LiveScreen>
   bool _micMuted = true;
   bool _micToggleBusy = false;
 
-  /// Provider semantic VAD negotiated for this session (session.ready /
-  /// mic.unlock turn_detection). Local silence detection remains the
-  /// fallback when the provider does not end the turn first.
+  /// Provider VAD negotiated for this session (session.ready /
+  /// mic.unlock turn_detection). Grok's official automatic mode is
+  /// `server_vad`: the provider segments speech and owns turn boundaries,
+  /// so Flutter keeps the recorder running and never stops it for tutor
+  /// playback. Local silence detection remains the fallback only for
+  /// genuinely manual sessions.
   bool _serverVadEnabled = false;
 
   /// Hands-free mode: the microphone is always open and turns are opened
@@ -136,7 +162,18 @@ class _LiveScreenState extends State<LiveScreen>
   String? _billingPeriodEnd;
   bool _micFirstFrameReported = false;
   DateTime? _lastMicDiagAt;
-  Timer? _autoMicRestartTimer;
+
+  /// Single-flight guard for event-driven mic recovery (stream ended /
+  /// lifecycle resume / reconnect). Recovery is never periodic: it runs
+  /// only after an actual interruption, once, and cannot overlap itself
+  /// or a healthy listening stream, so exactly one recorder instance is
+  /// active per lesson.
+  bool _micRecoveryInProgress = false;
+
+  /// Consecutive stream terminations without a healthy frame in between.
+  /// Caps recovery attempts so a permanently dead device settles into
+  /// `_MicPhase.failed` (muted UI) instead of looping start/stop.
+  int _consecutiveMicRecoveries = 0;
   int _autoBargeSpeechWindows = 0;
   DateTime? _lastAutoBargeInAt;
   String? _activeMicRequestId;
@@ -145,10 +182,12 @@ class _LiveScreenState extends State<LiveScreen>
   DateTime? _speechStartedAt;
   DateTime? _lastVoiceAt;
   Timer? _vadTimer;
-  // Anti-self-listening: capture is suspended while tutor speaks / during the
-  // post-playback echo-decay transition; frames during transition are dropped.
+  // Transmission gate only (never a hardware stop): while the tutor speaks /
+  // during the post-playback echo-decay transition, frames are not forwarded
+  // in manual mode. The recorder itself keeps capturing for the whole
+  // unmuted session; `_micCaptureSuspended` is never set true by tutor
+  // playback — suspending hardware for playback was the always-on bug.
   bool _micCaptureSuspended = false;
-  // (suspend serialization lives in _micOpChain; see _suspendMicCapture)
   DateTime? _micResumeAt;
   int _consecutiveSpeechWindows = 0;
   bool _tutorPlayingLogged = false;
@@ -388,7 +427,6 @@ class _LiveScreenState extends State<LiveScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _vadTimer?.cancel();
-    _autoMicRestartTimer?.cancel();
     _roomSpeakingLeaseRenewTimer?.cancel();
     if (_sessionEndCompleter != null && !_sessionEndCompleter!.isCompleted) {
       _sessionEndCompleter!.complete();
@@ -427,9 +465,16 @@ class _LiveScreenState extends State<LiveScreen>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
-      // Keep session/board intact; stop mic capture to avoid leaving it active.
-      if (_micPhase == _MicPhase.listening) {
+      // The OS may suspend/kill capture in the background, so release the
+      // recorder — but keep the user's unmuted intention (`_micMuted`) and
+      // surface the honest `interrupted` phase instead of pretending to
+      // listen. Recovery runs once, on return to the foreground.
+      if (_micPhase == _MicPhase.listening ||
+          _micPhase == _MicPhase.starting) {
         _micContinuous = false;
+        if (mounted && !_micMuted) {
+          setState(() => _micPhase = _MicPhase.interrupted);
+        }
         unawaited(_stopMic(discard: true, silent: true, notifyServer: false));
       }
       if ((state == AppLifecycleState.paused ||
@@ -441,6 +486,11 @@ class _LiveScreenState extends State<LiveScreen>
     } else if (state == AppLifecycleState.resumed &&
         widget.client.state == ConnectionState.connected) {
       unawaited(widget.client.resumeSession());
+      // Backgrounding interrupted capture: recover the still-unmuted mic
+      // exactly once (single-flight; no-op while already listening).
+      if (!_micMuted && _micGestureEnabled && !_endingSession) {
+        unawaited(_recoverInterruptedMic());
+      }
     }
   }
 
@@ -927,6 +977,10 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.sessionInterrupted:
         _boardSync.cancelAllPending();
         unawaited(_audioPlayback.reset(endState: AiPlaybackState.interrupted));
+        // Superseded/ended lesson: capture is over. Show muted+failed so
+        // the UI can never claim an unmuted mic on a dead recorder.
+        _micMuted = true;
+        if (mounted) setState(() => _micPhase = _MicPhase.failed);
         _micContinuous = false;
         _micGate.lock();
         _ptt.lock();
@@ -1022,6 +1076,14 @@ class _LiveScreenState extends State<LiveScreen>
         _waitingForTutor = false;
         _error = null;
       });
+      // Reconnect must not duplicate the recorder: recovery is a no-op
+      // while listening and only restarts after a genuine interruption.
+      if (!_micMuted &&
+          _micGestureEnabled &&
+          (_micPhase == _MicPhase.interrupted ||
+              _micPhase == _MicPhase.idle)) {
+        unawaited(_recoverInterruptedMic());
+      }
     }
   }
 
@@ -1322,15 +1384,12 @@ class _LiveScreenState extends State<LiveScreen>
   }
 
   void _handleAudioDelta(RealtimeMessage message) {
-    // A new tutor response starts: in manual mode suspend mic capture +
-    // forwarding so an open answer window cannot transmit tutor audio back
-    // to Grok. In provider-VAD mode the recorder must stay LIVE: suspending
-    // here killed capture ~0.8s after opening (only ~20 frames reached
-    // Grok) and made interruptions impossible. The echo classifier +
-    // provider semantic VAD handle tutor bleed instead.
-    if (_micPhase == _MicPhase.listening && !_serverVadEnabled) {
-      unawaited(_suspendMicCapture('tutor_response_started'));
-    }
+    // A new tutor response NEVER touches the recorder: capture and
+    // transmission are separate. The recorder keeps running for the whole
+    // unmuted session; in manual mode the frame gate simply stops
+    // forwarding while the tutor plays (echo classifier + provider VAD
+    // handle bleed), and in provider-VAD mode frames keep flowing so the
+    // provider can hear a genuine barge-in.
     // While submitting, the recorder is already stopping and the capture
     // gate blocks forwarding, so tutor audio (e.g. a semantic-VAD reply that
     // started before our release landed) must still be enqueued -- dropping
@@ -1479,7 +1538,7 @@ class _LiveScreenState extends State<LiveScreen>
       if (mounted) setState(() => _micMuted = next);
       if (next) {
         _logMic('Mic muted by user');
-        _autoMicRestartTimer?.cancel();
+        _consecutiveMicRecoveries = 0;
         _ptt.cancelTurn();
         _micUnlockedForQuestion = false;
         _activeMicRequestId = null;
@@ -1553,7 +1612,7 @@ class _LiveScreenState extends State<LiveScreen>
       _ptt.cancelTurn();
       _pendingSubmitOnListening = false;
       setState(() {
-        _micPhase = _MicPhase.idle;
+        _micPhase = _MicPhase.failed;
         _micMuted = true;
         _error = 'Microphone permission is required. Tap mic to unmute and retry.';
       });
@@ -1701,6 +1760,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// Open the very first hands-free turn right after the session is ready.
   Future<void> _startAlwaysOnMic() async {
     if (_endingSession) return;
+    if (_micMuted) return;
     if (!_autoMicEnabled || _connecting || _submittingTurn) return;
     if (_micPhase != _MicPhase.idle) return;
     // In provider-VAD mode open passively: the tutor keeps speaking and the
@@ -1737,20 +1797,23 @@ class _LiveScreenState extends State<LiveScreen>
     }
     _boardSync.cancelResponse(_audioPlayback.activeResponseId);
     await _audioPlayback.interrupt(keepNewer: false);
-    // Tell the backend too: cancel tutor generation server-side and arm
-    // its fallback commit for the buffered utterance. The provider often
-    // never segments audio recorded over tutor bleed, so without this the
-    // student's words stop the tutor locally but never reach Grok as a
-    // turn (live 2026-12-12 18:10). The mic stream is not restarted; the
-    // passive listen reopen only re-arms the backend turn (frames keep
-    // flowing, provider buffer is preserved).
+    // Tell the backend too: cancel tutor generation server-side. The
+    // student's frames are already flowing continuously, so the provider
+    // segments the utterance itself (server_vad); the reopen below only
+    // rebinds the backend turn on the SAME recorder stream — no
+    // stop/startStream, no deaf gap.
     await widget.client.interrupt(keepMicUnlocked: true);
-    await _reopenPassiveListenNow();
+    if (_micPhase == _MicPhase.listening) {
+      await _reopenPassiveListenNow();
+    } else {
+      await _activateMic(passive: true);
+    }
   }
 
-  /// Speech detected while the tutor is speaking: act like an automatic
-  /// button press. Cancel playback/server response, mint a fresh turn, then
-  /// keep capturing hands-free.
+  /// Speech detected while the tutor is speaking (manual-mode fallback):
+  /// cancel playback/server response and rebind a fresh backend turn on
+  /// the SAME continuous recorder stream. The recorder is never stopped
+  /// or restarted here — capture and transmission stay independent.
   Future<void> _autoBargeIn() async {
     _diag('auto_barge_in');
     if (!_autoMicEnabled || _connecting) {
@@ -1761,18 +1824,8 @@ class _LiveScreenState extends State<LiveScreen>
       return;
     }
     _logMic('Automatic barge-in accepted');
-    _autoMicRestartTimer?.cancel();
-    _autoMicRestartTimer = null;
-    _ptt.cancelTurn();
-    _micUnlockedForQuestion = false;
-    _activeMicRequestId = null;
-    _micBargeInTurn = false;
-    if (mounted) setState(() => _micPhase = _MicPhase.idle);
-    // Stop the old stream first so startStream cannot collide with it.
-    await _stopMic(discard: true, silent: true, notifyServer: false);
-    // Detected speech is a real interruption: cancel playback/generation now
-    // (the manual-mode fallback path; provider VAD normally wins the race).
-    await _activateMic();
+    _autoBargeSpeechWindows = 0;
+    await _flushPlaybackForLocalSpeech();
   }
 
   /// Open the microphone for the answer window granted by `mic.unlock`.
@@ -1873,6 +1926,14 @@ class _LiveScreenState extends State<LiveScreen>
     _micCaptureSuspended = false;
     _resetVadState();
     _logMic('Microphone locked');
+    // Server lock (disconnect): recorder stops, so reflect reality —
+    // muted + failed, never an unmuted mic over a stopped recorder.
+    if (mounted) {
+      setState(() {
+        _micMuted = true;
+        _micPhase = _MicPhase.failed;
+      });
+    }
     await _stopMic(discard: true, silent: true, notifyServer: false);
   }
 
@@ -1930,7 +1991,7 @@ class _LiveScreenState extends State<LiveScreen>
           _pendingSubmitOnListening = false;
           if (!mounted) return;
           setState(() {
-            _micPhase = _MicPhase.idle;
+            _micPhase = _MicPhase.failed;
             _micMuted = true;
             _error = 'Microphone permission is required. Tap mic to unmute and retry.';
           });
@@ -1944,7 +2005,7 @@ class _LiveScreenState extends State<LiveScreen>
         _ptt.cancelTurn();
         _pendingSubmitOnListening = false;
         _micContinuous = false;
-        if (mounted) setState(() { _micPhase = _MicPhase.idle; _micMuted = true; });
+        if (mounted) setState(() { _micPhase = _MicPhase.failed; _micMuted = true; });
         return;
       }
 
@@ -1967,7 +2028,7 @@ class _LiveScreenState extends State<LiveScreen>
         _pendingSubmitOnListening = false;
         _micContinuous = false;
         if (mounted && _micPhase == _MicPhase.starting) {
-          setState(() { _micPhase = _MicPhase.idle; _micMuted = true; });
+          setState(() { _micPhase = _MicPhase.failed; _micMuted = true; });
         }
         return;
       }
@@ -2024,7 +2085,7 @@ class _LiveScreenState extends State<LiveScreen>
         await _stopMicNow(discard: true, silent: true);
         if (mounted) {
           setState(() {
-            _micPhase = _MicPhase.idle;
+            _micPhase = _MicPhase.failed;
             _micMuted = true; // reflect reality; user can unmute to retry
             _error = 'Microphone could not start. Tap the mic to unmute and retry.';
           });
@@ -2042,6 +2103,9 @@ class _LiveScreenState extends State<LiveScreen>
           }
           if (!_micFirstFrameReported) {
             _micFirstFrameReported = true;
+            // A healthy frame proves capture is real again: reset the
+            // consecutive-termination counter used to cap recovery.
+            _consecutiveMicRecoveries = 0;
             _diag('first_frame');
           }
           // PCM16 frames must be even-length; drop a stray trailing byte
@@ -2079,26 +2143,19 @@ class _LiveScreenState extends State<LiveScreen>
           widget.client.sendAudioFrame(Uint8List.fromList(chunk));
           _updateWaveformFromPcm(chunk);
         },
-        onError: (_) {
+        onError: (Object error, StackTrace stack) {
           if (micGen != _micGeneration) return; // stale session error
-          _micContinuous = false;
-          // Keep the answer window open for a retry: only reset the stuck
-          // push-to-talk activation. Destroying the window here left the
-          // button permanently dead after one transient capture failure.
-          _ptt.cancelTurn();
-          if (!mounted) return;
-          unawaited(_stopMic(
-            discard: true,
-            silent: false,
-            notifyServer: false,
-          ));
-          setState(() {
-            _micMuted = true;
-            _micPhase = _MicPhase.idle;
-            _error = 'Microphone capture failed. Tap the mic to unmute and retry.';
-          });
+          debugPrint('[LiveScreen] microphone stream error: $error\n$stack');
+          unawaited(_handleMicStreamEnded(micGen, error: '$error'));
         },
-        cancelOnError: true,
+        // Stream completion is an interruption too (Android may end the
+        // stream on permission revocation / device loss). Without onDone
+        // the screen kept showing "listening" over a dead recorder.
+        onDone: () {
+          if (micGen != _micGeneration) return; // stale session
+          unawaited(_handleMicStreamEnded(micGen));
+        },
+        cancelOnError: false,
       );
 
       _amplitudeSub = _recorder
@@ -2226,9 +2283,81 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: true, silent: true, notifyServer: false);
       if (!mounted) return;
       setState(() {
-        _micPhase = _MicPhase.idle;
+        _micPhase = _MicPhase.failed;
+        _micMuted = true;
         _error = 'Microphone access failed. Tap the mic to retry.';
       });
+    }
+  }
+
+  /// The recorder stream ended or errored while it was supposed to be
+  /// capturing (OS interruption, permission revocation, device loss).
+  /// Marks the honest `interrupted` phase — never leaves a false
+  /// "listening"/unmuted state — preserves the user's unmuted intention,
+  /// and attempts one serialized recovery.
+  Future<void> _handleMicStreamEnded(int micGen, {String? error}) async {
+    if (micGen != _micGeneration || !mounted) return;
+    if (_micPhase != _MicPhase.listening) return;
+    if (_micMuted || _endingSession) return;
+    _logMic(
+      'Microphone stream ended unexpectedly',
+      extra: error ?? 'onDone',
+    );
+    _diag('mic_stream_ended', {if (error != null) 'error': error});
+    _micContinuous = false;
+    _ptt.cancelTurn();
+    setState(() {
+      _micPhase = _MicPhase.interrupted;
+      _error = 'Microphone interrupted. Recovering…';
+    });
+    await _recoverInterruptedMic();
+  }
+
+  /// Event-driven recovery of an interrupted mic whose user is still
+  /// unmuted. Single-flight and serialized through the mic-op chain:
+  /// stops any stale recorder handle, then starts exactly one fresh
+  /// stream. No-op while already listening (reconnects, tutor turns and
+  /// lifecycle resumes can never create a second recorder instance),
+  /// and gives up into `failed` (muted UI) after repeated terminations
+  /// without a healthy frame.
+  Future<void> _recoverInterruptedMic() async {
+    if (_micRecoveryInProgress) return;
+    if (_micMuted || _endingSession || !_micGestureEnabled) return;
+    if (_micPhase == _MicPhase.listening ||
+        _micPhase == _MicPhase.starting ||
+        _micPhase == _MicPhase.submitting) {
+      return;
+    }
+    _micRecoveryInProgress = true;
+    try {
+      _consecutiveMicRecoveries++;
+      if (_consecutiveMicRecoveries > 2) {
+        _logMic(
+          'Microphone recovery exhausted',
+          extra: '$_consecutiveMicRecoveries consecutive terminations',
+        );
+        if (mounted) {
+          setState(() {
+            _micPhase = _MicPhase.failed;
+            _micMuted = true;
+            _error =
+                'Microphone capture failed. Tap the mic to unmute and retry.';
+          });
+        }
+        return;
+      }
+      // Release any stale handle before the fresh start (serialized).
+      await _stopMic(discard: true, silent: true, notifyServer: false);
+      if (!mounted || _micMuted || _endingSession) return;
+      _ptt.cancelTurn();
+      _micUnlockedForQuestion = false;
+      _activeMicRequestId = null;
+      _micBargeInTurn = false;
+      _micFirstFrameReported = false;
+      if (mounted) setState(() => _micPhase = _MicPhase.idle);
+      await _activateMic(passive: _serverVadEnabled);
+    } finally {
+      _micRecoveryInProgress = false;
     }
   }
 
@@ -2270,23 +2399,22 @@ class _LiveScreenState extends State<LiveScreen>
     if (active && !_tutorPlayingLogged) {
       _tutorPlayingLogged = true;
       _logMic('Tutor playback started');
-      if (_serverVadEnabled) {
-        // Keep the recorder live: semantic VAD with interrupt_response can
-        // hear a student barge in over tutor audio. Quiet echo is still
-        // dropped by the gate's echo classifier.
-        _micGate.tutorPlaying = true;
-      } else {
-        unawaited(_suspendMicCapture('tutor_playback_started'));
-      }
+      // Tutor playback must NEVER stop the recorder. Only the transmission
+      // gate changes: provider-VAD mode keeps forwarding (the provider
+      // segments speech and hears barge-ins over tutor audio, quiet echo
+      // is classifier-dropped); manual mode stops forwarding while the
+      // tutor plays but keeps capturing.
+      _micGate.tutorPlaying = true;
     } else if (!active && _tutorPlayingLogged) {
       _tutorPlayingLogged = false;
       _logMic('Tutor playback fully drained');
       _micGate.onTutorDrained(DateTime.now());
-      if (_serverVadEnabled) {
-        _micGate.resumeCapture();
-        unawaited(_startAlwaysOnMic());
-      } else {
-        unawaited(_resumeMicAfterTutor());
+      _micGate.resumeCapture();
+      // Nothing to reopen: the recorder never stopped. If capture was
+      // interrupted for an unrelated reason, this is a no-op while
+      // listening and a single recovery otherwise.
+      if (!_micMuted && _micPhase == _MicPhase.interrupted) {
+        unawaited(_recoverInterruptedMic());
       }
     }
   }
@@ -2295,64 +2423,6 @@ class _LiveScreenState extends State<LiveScreen>
     _speechDetected = false;
     _lastVoiceAt = null;
     _consecutiveSpeechWindows = 0;
-  }
-
-  /// Suspends capture safely (tutor speaking / new response). Keeps the answer
-  /// window; frames are not transmitted while suspended. Clears pending VAD.
-  ///
-  /// Runs through the same serialized mic-op chain as start/stop, and the
-  /// generation is invalidated synchronously so in-flight browser-worklet
-  /// callbacks can never write into the recorder being torn down (the
-  /// record_web flush-after-stop race). A second suspend while one is
-  /// queued is a harmless idempotent teardown, not a silent skip.
-  Future<void> _suspendMicCapture(String reason) {
-    _micGeneration++;
-    return _enqueueMicOp(() async {
-      _micCaptureSuspended = true;
-      _micGate.suspend(reason: reason);
-      _vadTimer?.cancel();
-      _vadTimer = null;
-      _resetVadState();
-      await _audioStreamSub?.cancel();
-      _audioStreamSub = null;
-      await _amplitudeSub?.cancel();
-      _amplitudeSub = null;
-      try {
-        if (await _recorder.isRecording()) {
-          await _recorder.stop();
-        }
-      } catch (e, st) {
-        debugPrint('[LiveScreen] Failed to suspend recorder: $e\n$st');
-      }
-      _logMic('Microphone locked', extra: reason);
-    });
-  }
-
-  /// After tutor playback drains + echo-decay, re-open capture if still unlocked.
-  Future<void> _resumeMicAfterTutor() async {
-    if (!_micUnlockedForQuestion || _micPhase != _MicPhase.listening) {
-      _logMic(
-        'Microphone resume skipped',
-        extra: !_micUnlockedForQuestion ? 'mic is locked' : 'not listening',
-      );
-      _micCaptureSuspended =
-          _micUnlockedForQuestion ? _micCaptureSuspended : false;
-      return;
-    }
-    if (!_micCaptureSuspended) {
-      _logMic('Microphone resume skipped', extra: 'capture is not suspended');
-      return;
-    }
-    if (_isAiPlaybackActive || _audioPlayback.isPlaying) {
-      // Tutor is still speaking; wait for next drain.
-      _logMic('Microphone resume deferred', extra: 'tutor playback is active');
-      return;
-    }
-    // Re-arm through the gated start path (drain + echo-decay + discard).
-    _logMic('Reopening microphone after tutor playback');
-    _micPhase = _MicPhase.idle;
-    _micCaptureSuspended = false;
-    await _startListening();
   }
 
   void _updateWaveformFromPcm(Uint8List chunk) {
@@ -2425,6 +2495,36 @@ class _LiveScreenState extends State<LiveScreen>
     // no overlapping answers.
     final action = _ptt.release(manual: manualStop);
     if (action == PttReleaseAction.none) return;
+    // Continuous provider-VAD mode: a release only closes the backend turn
+    // window. The recorder keeps capturing untouched (no stop, no restart
+    // timer); a fresh turn is rebound on the same stream immediately.
+    if (_serverVadEnabled && !_micMuted && _micGestureEnabled) {
+      final silentRelease =
+          !_speechDetected && _micGate.peakLevel < 0.08;
+      if (action == PttReleaseAction.discard || silentRelease) {
+        _ptt.cancelTurn();
+        _logMic('Silent release discarded');
+        await _reopenPassiveListenNow();
+        return;
+      }
+      _submittingTurn = true;
+      _ptt.markCommitted();
+      _logMic('Push-to-talk released, committing audio');
+      try {
+        await widget.client.audioStop(
+          submitted: true,
+          requestId: _activeMicRequestId,
+        );
+      } finally {
+        _ptt.complete();
+        _micUnlockedForQuestion = false;
+        _micBargeInTurn = false;
+        _activeMicRequestId = null;
+        _submittingTurn = false;
+      }
+      await _reopenPassiveListenNow();
+      return;
+    }
     if (action == PttReleaseAction.discard) {
       _ptt.cancelTurn();
       _logMic('Empty press discarded');
@@ -2466,14 +2566,14 @@ class _LiveScreenState extends State<LiveScreen>
       }
     } finally {
       _submittingTurn = false;
-      if (_autoMicEnabled && !_connecting && !_endingSession) {
-        _autoMicRestartTimer?.cancel();
-        _autoMicRestartTimer = Timer(
-          const Duration(milliseconds: 300),
-          () {
-            if (mounted) unawaited(_startAlwaysOnMic());
-          },
-        );
+      // Event-driven only: if the user is still unmuted, reopen capture
+      // immediately on the serialized chain. No periodic restart timer.
+      if (_autoMicEnabled &&
+          !_micMuted &&
+          !_connecting &&
+          !_endingSession &&
+          mounted) {
+        unawaited(_startAlwaysOnMic());
       }
     }
   }
@@ -2551,8 +2651,13 @@ class _LiveScreenState extends State<LiveScreen>
     if (_cameraOpening || _cameraActive || _imageSubmitting) return;
     if (_micPhase == _MicPhase.listening) {
       if (!_micContinuous) return;
-      // Camera capture and the always-on mic must not fight over the device.
+      // Camera capture and the always-on mic must not fight over the
+      // device: release capture, keep the unmuted intention, and show
+      // `interrupted` until the camera closes and capture recovers.
       _micContinuous = false;
+      if (mounted && !_micMuted) {
+        setState(() => _micPhase = _MicPhase.interrupted);
+      }
       await _stopMic(discard: true, silent: true, notifyServer: false);
     }
     setState(() {
@@ -2617,6 +2722,11 @@ class _LiveScreenState extends State<LiveScreen>
       _cameraOpening = false;
       _cameraError = null;
     });
+    // Opening the camera stopped capture (device conflict); closing it
+    // recovers the still-unmuted mic exactly once.
+    if (!_micMuted && _micGestureEnabled && !_endingSession) {
+      unawaited(_recoverInterruptedMic());
+    }
   }
 
   Future<void> _captureImage() async {
@@ -2980,7 +3090,11 @@ class _LiveScreenState extends State<LiveScreen>
                 submittingBoard: _submittingBoard,
                 onSubmitBoard: () => unawaited(_submitBoardWriting()),
                 micListening: _micPhase == _MicPhase.listening,
-                micBusy: _micPhase == _MicPhase.starting || _micPhase == _MicPhase.submitting,
+                // Interrupted shows busy (spinner, tap disabled) — never a
+                // fake "listening" state while the recorder is stopped.
+                micBusy: _micPhase == _MicPhase.starting ||
+                    _micPhase == _MicPhase.submitting ||
+                    _micPhase == _MicPhase.interrupted,
                 micMuted: _micMuted,
                 onMuteToggle: () => unawaited(_toggleMicMute()),
                 micWaveLevels: _waveLevels,
@@ -3467,7 +3581,10 @@ class _MicControl extends StatelessWidget {
     final listening = phase == _MicPhase.listening;
     final submitting = phase == _MicPhase.submitting;
     final starting = phase == _MicPhase.starting;
-    final locked = !enabled && !listening && !submitting && !starting;
+    final interrupted = phase == _MicPhase.interrupted;
+    final failed = phase == _MicPhase.failed;
+    final locked =
+        !enabled && !listening && !submitting && !starting && !interrupted;
     final showingWave = false;
     final bg = locked
         ? AppColors.surface.withValues(alpha: 0.55)
@@ -3479,9 +3596,13 @@ class _MicControl extends StatelessWidget {
           ? 'Answering, tap to send'
           : starting
               ? 'Starting microphone'
-              : submitting
-                  ? 'Sending answer'
-                  : enabled
+              : interrupted
+                  ? 'Microphone interrupted, recovering'
+                  : failed
+                      ? 'Microphone failed, tap to retry'
+                      : submitting
+                          ? 'Sending answer'
+                          : enabled
                       ? answerRequested
                           ? 'Tap to answer'
                           : 'Tap or hold to interrupt and speak'
@@ -3491,9 +3612,13 @@ class _MicControl extends StatelessWidget {
             ? 'Listening for your answer… tap to send, long press to cancel'
             : starting
                 ? 'Opening the microphone…'
-                : submitting
-                    ? 'Sending your answer…'
-                    : enabled
+                : interrupted
+                    ? 'Microphone interrupted — recovering…'
+                    : failed
+                        ? 'Microphone failed — tap to unmute and retry'
+                        : submitting
+                            ? 'Sending your answer…'
+                            : enabled
                         ? answerRequested
                             ? 'Your answer is requested — tap to speak'
                             : 'Tap or hold to interrupt the tutor and speak'

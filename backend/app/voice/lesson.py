@@ -660,8 +660,10 @@ class LessonVoiceSession:
             output_sample_rate=self.settings.grok_live_output_sample_rate,
             vad_silence_ms=self.settings.grok_live_vad_silence_ms,
             vad_threshold=self.settings.grok_live_vad_threshold,
-            # Server VAD (semantic/voice activity detection) with threshold
-            # configured in settings to avoid noise triggering turns.
+            # Provider server_vad with threshold configured in settings to
+            # avoid noise triggering turns. This is Grok's only automatic
+            # turn-detection mode (official schema); the negotiated echo is
+            # verified in GrokSession.connect before we advertise it.
             server_vad=True,
             resumption=self.settings.grok_live_resumption,
             kickoff_text=kickoff,
@@ -687,10 +689,12 @@ class LessonVoiceSession:
             await self.websocket.close(code=CLOSE_PROVIDER_UNAVAILABLE)
             return False
         logger.info(
-            "grok session established lesson=%s lease=%s model=%s",
+            "grok session established lesson=%s lease=%s model=%s "
+            "negotiated_turn_detection=%s",
             self.lesson_id,
             self.lease_id,
             self.settings.grok_live_model,
+            self.grok.provider_turn_detection,
         )
         return True
 
@@ -710,13 +714,16 @@ class LessonVoiceSession:
                     "output_sample_rate": self.settings.grok_live_output_sample_rate,
                     "format": "pcm16",
                     "channels": 1,
-                    "turn_detection": "manual",
+                    # The Grok session above is configured with provider
+                    # server_vad (verified against the session.updated echo
+                    # in grok.py). Advertise exactly that: telling Flutter
+                    # "manual" here made it stop the physical recorder
+                    # whenever the tutor started speaking.
+                    "turn_detection": "server_vad",
                     "mic_locked": False,
                 },
             },
         )
-        # Push-to-talk: the mic is available, but the student presses the mic
-        # button to speak. No server VAD auto-barge-in from background noise.
         await _send_json(
             self.websocket,
             {
@@ -725,7 +732,7 @@ class LessonVoiceSession:
                 "request_id": "grok-live",
                 "reason": "lesson_started",
                 "requires_answer": False,
-                "turn_detection": "manual",
+                "turn_detection": "server_vad",
             },
         )
 
@@ -856,13 +863,21 @@ class LessonVoiceSession:
                 except (TypeError, ValueError):
                     self.layout_viewport = None
         elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:
-            # In push-to-talk/manual mode the client decides turn boundaries.
-            # A submitted stop commits buffered audio and requests a response.
+            # audio.start/stop only mark the client-perceived turn window.
+            # Turn boundaries belong to whoever owns VAD: with provider
+            # server_vad Grok commits the buffer and creates the response
+            # itself on speech_stopped, so a client "submitted" stop must
+            # NOT also commit/request a response (double response, and it
+            # can cut off audio the provider is still segmenting). Only in
+            # manual mode (turn_detection null) does a submitted stop commit.
             if mtype == CLIENT_AUDIO_START:
                 self._student_turn_open = True
             if mtype == CLIENT_AUDIO_STOP:
                 self._student_turn_open = False
-                if message.get("submitted") and self.grok:
+                provider_vad = bool(
+                    self.grok and self.grok.config.server_vad
+                )
+                if message.get("submitted") and self.grok and not provider_vad:
                     try:
                         await self.grok.commit_audio()
                     except Exception:  # pragma: no cover - best effort
@@ -1234,7 +1249,9 @@ class LessonVoiceSession:
                         "request_id": f"q_{uuid.uuid4().hex[:10]}",
                         "reason": "tutor_question",
                         "requires_answer": True,
-                        "turn_detection": "manual",
+                        # Same continuous Grok session: provider server_vad
+                        # owns turn boundaries for the answer too.
+                        "turn_detection": "server_vad",
                     },
                 )
         room_id = await self._ensure_room_id()

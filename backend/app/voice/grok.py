@@ -91,6 +91,13 @@ class GrokSessionConfig:
     output_sample_rate: int = 24000
     vad_silence_ms: int = 800
     vad_threshold: float = 0.5
+    #: Audio (ms) kept before detected speech so short onsets ("hmm", a quick
+    #: interruption) are not clipped. Official ``RealtimeTurnDetection`` field.
+    vad_prefix_padding_ms: int = 300
+    #: xAI Grok Live supports exactly one automatic turn-detection mode,
+    #: ``server_vad`` (or ``null`` for manual). There is no ``semantic_vad``
+    #: type, ``eagerness`` or ``interrupt_response`` field in the official
+    #: schema — those are OpenAI Realtime concepts and must not be sent.
     server_vad: bool = True
     resumption: bool = True
     #: Optional seeded user turn to make the tutor start teaching.
@@ -118,6 +125,11 @@ class GrokSession:
         self._send_lock = asyncio.Lock()
         self.conversation_id: str | None = None
         self.session_id: str | None = None
+        #: Turn detection actually negotiated with the provider, captured
+        #: from the ``session.updated``/``session.created`` echo. ``None``
+        #: until the handshake confirms it; callers must not treat the
+        #: requested config as proof of the negotiated mode.
+        self.provider_turn_detection: dict[str, Any] | None = None
         self.connected_at: float = 0.0
         self.last_event_at: float = 0.0
         self.reconnect_attempts = 0
@@ -156,10 +168,11 @@ class GrokSession:
         # Apply our configuration immediately; session.created may arrive
         # before or after it, and is consumed by the handshake loop if so.
         await self.update_session()
-        await self._wait_for(
+        updated = await self._wait_for(
             {"session.updated"},
             max(1.0, float(self.settings.grok_live_handshake_timeout_seconds)),
         )
+        self._verify_negotiated_turn_detection(updated)
         if self.config.kickoff_text and not self._started:
             # Seed the first turn only once: a reconnect must not re-greet or
             # re-teach from the beginning.
@@ -191,6 +204,7 @@ class GrokSession:
                 session = event.get("session")
                 if isinstance(session, dict):
                     self.session_id = str(session.get("id") or "") or None
+                    self._capture_turn_detection(session)
                 continue
             if etype in types:
                 return event
@@ -232,11 +246,54 @@ class GrokSession:
             session["turn_detection"] = {
                 "type": "server_vad",
                 "threshold": float(self.config.vad_threshold),
+                "prefix_padding_ms": int(self.config.vad_prefix_padding_ms),
                 "silence_duration_ms": int(self.config.vad_silence_ms),
             }
         else:
             session["turn_detection"] = None
         return session
+
+    def _capture_turn_detection(self, session: dict[str, Any]) -> None:
+        """Record the provider-echoed turn detection, if it echoes one.
+
+        The official session object carries it at the top level; tolerate
+        the nested ``audio.input.turn_detection`` shape as well.
+        """
+        candidate = session.get("turn_detection")
+        if not isinstance(candidate, dict):
+            audio = session.get("audio")
+            inp = audio.get("input") if isinstance(audio, dict) else None
+            nested = inp.get("turn_detection") if isinstance(inp, dict) else None
+            candidate = nested if isinstance(nested, dict) else None
+        if candidate is not None:
+            self.provider_turn_detection = dict(candidate)
+
+    def _verify_negotiated_turn_detection(self, session_updated: dict[str, Any]) -> None:
+        """Fail the handshake if the provider negotiated a different mode.
+
+        Only an explicit echo can contradict us: when the provider echoes
+        ``turn_detection`` we require the exact mode we configured, so the
+        lesson layer never advertises provider VAD that Grok did not apply.
+        """
+        session = session_updated.get("session")
+        if isinstance(session, dict):
+            self._capture_turn_detection(session)
+        negotiated = self.provider_turn_detection
+        if negotiated is None:
+            logger.info(
+                "grok session.updated carried no turn_detection echo; "
+                "requested server_vad=%s assumed applied",
+                self.config.server_vad,
+            )
+            return
+        expected_type = "server_vad" if self.config.server_vad else None
+        actual_type = negotiated.get("type")
+        if actual_type != expected_type:
+            raise GrokProtocolError(
+                "Grok negotiated turn_detection=%r, expected %r"
+                % (actual_type, expected_type)
+            )
+        logger.info("grok negotiated turn_detection=%s", negotiated)
 
     async def update_session(self, *, instructions: str | None = None) -> None:
         if instructions is not None:

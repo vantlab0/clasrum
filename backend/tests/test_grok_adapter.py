@@ -97,9 +97,58 @@ async def test_connect_sends_session_update_with_tools_and_vad() -> None:
     assert payload["tools"][0]["name"] == "write_to_board"
     assert payload["turn_detection"]["type"] == "server_vad"
     assert payload["turn_detection"]["silence_duration_ms"] == 700
+    assert payload["turn_detection"]["prefix_padding_ms"] == 300
+    # No negotiated echo in this handshake -> nothing captured yet.
+    assert session.provider_turn_detection is None
     assert payload["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 16000}
     assert payload["audio"]["output"]["format"] == {"type": "audio/pcm", "rate": 24000}
     await session.close()
+
+
+async def test_negotiated_turn_detection_echo_is_captured_and_verified() -> None:
+    fake = FakeSocket(
+        [
+            {"type": "session.created", "session": {"id": "sess_1"}},
+            {
+                "type": "session.updated",
+                "session": {
+                    "id": "sess_1",
+                    "turn_detection": {"type": "server_vad", "threshold": 0.4},
+                },
+            },
+        ]
+    )
+
+    async def connector(url, additional_headers=None):
+        return fake
+
+    session = GrokSession(_settings(), config=_session_config(), connector=connector)
+    await session.connect()
+    assert session.provider_turn_detection == {"type": "server_vad", "threshold": 0.4}
+    await session.close()
+
+
+async def test_negotiated_turn_detection_mismatch_fails_handshake() -> None:
+    # The provider must never silently run manual turns while the lesson
+    # layer advertises server_vad to Flutter.
+    fake = FakeSocket(
+        [
+            {"type": "session.created", "session": {"id": "sess_1"}},
+            {
+                "type": "session.updated",
+                "session": {"id": "sess_1", "turn_detection": {"type": "manual"}},
+            },
+        ]
+    )
+
+    async def connector(url, additional_headers=None):
+        return fake
+
+    from app.voice.grok import GrokProtocolError
+
+    session = GrokSession(_settings(), config=_session_config(), connector=connector)
+    with pytest.raises(GrokProtocolError):
+        await session.connect()
 
 
 async def test_missing_api_key_is_a_clean_configuration_error() -> None:
