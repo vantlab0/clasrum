@@ -1,0 +1,466 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      @font-face { font-family: "Inter"; src: url("assets/fonts/Inter-Regular.ttf"); font-weight: 400; }
+      @font-face { font-family: "Inter"; src: url("assets/fonts/Inter-SemiBold.ttf"); font-weight: 600; }
+      @font-face { font-family: "Inter"; src: url("assets/fonts/Inter-Bold.ttf"); font-weight: 700; }
+      @font-face { font-family: "Chalk"; src: url("assets/fonts/PatrickHand-Regular.ttf"); }
+      @font-face { font-family: "Script"; src: url("assets/fonts/Caveat-VariableFont_wght.ttf"); font-weight: 400 700; }
+
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: #ffffff; font-family: "Inter", sans-serif; color: #0a0a0a; }
+      #root { position: relative; width: 100%; height: 100%; perspective: 1800px; overflow: hidden; }
+      .clip { position: absolute; inset: 0; }
+      .scene { position: absolute; inset: 0; }
+      .mono { font-family: ui-monospace, "JetBrains Mono", monospace; }
+      .chalk { font-family: "Chalk", cursive; }
+      .voicecap {
+        position: absolute; left: 64px; bottom: 48px; z-index: 30;
+        font-size: 24px; font-weight: 500; letter-spacing: -0.01em; opacity: 0;
+      }
+      .voicecap.dark { color: #777; }
+      .voicecap.light { color: rgba(255,255,255,0.88); }
+
+      /* ---------- S1 glyph intro ---------- */
+      #s1 { background: #efefef; }
+      #slash-main { position: absolute; left: 50%; top: 50%; font-size: 210px; font-weight: 400; color: #3c3c3c; }
+      .slash-mini { position: absolute; font-size: 64px; font-weight: 400; color: #555; opacity: 0; }
+      #s1-center { position: absolute; left: 0; right: 0; top: 44%; text-align: center; font-size: 84px; font-weight: 500; letter-spacing: -0.04em; color: #0a0a0a; }
+      .mtok { position: absolute; font-family: ui-monospace, monospace; color: #0a0a0a; opacity: 0; white-space: nowrap; }
+      .pcard { position: absolute; width: 330px; height: 214px; border-radius: 16px; overflow: hidden; box-shadow: 0 30px 70px rgba(0,0,0,0.28); opacity: 0; background: #111; }
+      .pcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .pcard .duo { position: absolute; inset: 0; background: #1d6bff; mix-blend-mode: overlay; opacity: 0.62; }
+
+      /* ---------- S2 orb ---------- */
+      #s2 { background: #ffffff; }
+      #s2-orb {
+        position: absolute; left: 50%; top: 44%; width: 190px; height: 190px; margin: -95px 0 0 -95px; border-radius: 50%;
+        background: radial-gradient(circle at 32% 28%, #ffefb0 0%, #ffb347 34%, #ff6a3d 66%, #d92b1f 100%);
+        box-shadow: inset -18px -22px 44px rgba(120,10,0,0.45), inset 10px 12px 30px rgba(255,255,255,0.55), 0 30px 80px rgba(217,43,31,0.35);
+        opacity: 0;
+      }
+      #s2-text { position: absolute; left: 0; right: 0; top: 42%; text-align: center; font-size: 96px; font-weight: 500; letter-spacing: -0.045em; color: #0a0a0a; opacity: 0; }
+
+      /* ---------- S3 reading isn't learning ---------- */
+      #s3 { background: #ffffff; overflow: hidden; }
+      #streak { position: absolute; left: 0; right: 0; top: 46%; height: 170px; transform-origin: left center;
+        background: linear-gradient(90deg, rgba(0,82,255,0) 0%, #0052ff 30%, #5ceeff 55%, #0052ff 80%, rgba(0,82,255,0) 100%); }
+      #kinetic-row { position: absolute; left: 0; top: 38%; white-space: nowrap; display: flex; align-items: center; gap: 26px; }
+      #kinetic-text { font-size: 185px; font-weight: 500; letter-spacing: -0.05em; color: #0a0a0a; }
+      #kinetic-orb { width: 74px; height: 74px; border-radius: 50%; flex: none;
+        background: radial-gradient(circle at 32% 28%, #c8fbff 0%, #3fd9ff 38%, #0052ff 100%);
+        box-shadow: inset -8px -10px 22px rgba(0,30,120,0.5), inset 6px 8px 16px rgba(255,255,255,0.6); }
+
+      /* ---------- S4 blackboard ---------- */
+      #s4 { background: #ffffff; }
+      #board-card { position: absolute; left: 250px; top: 96px; width: 1420px; height: 860px; border-radius: 26px; overflow: hidden; background: #000;
+        box-shadow: 0 50px 130px rgba(0,0,0,0.35); }
+      #board-img-wrap { position: absolute; inset: 0; }
+      #board-img-wrap img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      #board-header { position: absolute; right: 34px; top: 26px; z-index: 6; background: rgba(6,6,6,0.82); border: 1px solid #333; color: #fff;
+        font-size: 29px; font-weight: 600; letter-spacing: -0.01em; padding: 12px 24px; border-radius: 999px; opacity: 0; }
+      #board-header b { color: #65a9ff; font-weight: 600; }
+      .bline { position: absolute; z-index: 6; color: #fff; opacity: 0; white-space: nowrap; }
+      #bl-eq1 { left: 46px; top: 352px; font-size: 62px; }
+      #bl-eq2 { left: 46px; top: 440px; font-size: 62px; color: #65a9ff; }
+      #bl-note { left: 46px; top: 552px; font-size: 34px; color: #ffc857; font-family: ui-monospace, monospace; }
+      #deriv-underline { position: absolute; left: 46px; top: 524px; width: 250px; height: 7px; border-radius: 4px; background: #ff3038; z-index: 6; transform-origin: left center; transform: scaleX(0); }
+      #parabola-svg { position: absolute; right: 70px; bottom: 120px; z-index: 6; opacity: 0; }
+
+      /* ---------- S5 orbs ---------- */
+      #s5 { background: #08090c; overflow: hidden; }
+      #s5-board-bg { position: absolute; inset: 0; opacity: 0.22; }
+      #s5-board-bg img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      #orb-row { position: absolute; left: 0; right: 0; top: 44%; display: flex; justify-content: center; align-items: flex-start; }
+      .orb10-cell { width: 150px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+      .orb10 { width: 96px; height: 96px; border-radius: 50%;
+        background: radial-gradient(circle at 32% 28%, #ffefb0 0%, #ffb347 36%, #ff6a3d 68%, #d92b1f 100%);
+        box-shadow: inset -10px -12px 26px rgba(120,10,0,0.45), inset 6px 8px 18px rgba(255,255,255,0.5), 0 18px 44px rgba(0,0,0,0.5);
+        opacity: 0; }
+      .orb10-label { font-size: 19px; font-weight: 600; color: rgba(255,255,255,0.92); letter-spacing: -0.01em; opacity: 0; }
+
+      /* ---------- S6 beyond answers ---------- */
+      #s6 { background: #fafafa; overflow: hidden; }
+      #sparkle { position: absolute; left: 180px; top: 300px; width: 56px; height: 56px; opacity: 0; }
+      .cap-line { position: absolute; left: 180px; font-size: 58px; font-weight: 500; letter-spacing: -0.035em; color: #0a0a0a; opacity: 0; white-space: nowrap; }
+      .bigexpr { position: absolute; right: -190px; font-size: 168px; font-weight: 500; letter-spacing: -0.04em; color: #111; opacity: 0; white-space: nowrap; }
+
+      /* ---------- S7 brand reveal ---------- */
+      #s7 { background: #ffffff; overflow: hidden; }
+      #s7-mesh { position: absolute; inset: -10%; opacity: 0;
+        background:
+          radial-gradient(900px 620px at 28% 30%, #008cff 0%, rgba(0,140,255,0) 62%),
+          radial-gradient(1000px 700px at 74% 66%, #5df2ff 0%, rgba(93,242,255,0) 58%),
+          radial-gradient(700px 500px at 82% 18%, rgba(255,48,56,0.5) 0%, rgba(255,48,56,0) 60%),
+          linear-gradient(120deg, #003ee6 0%, #008cff 52%, #00c2ff 100%); }
+      #s7-line1 { position: absolute; left: 0; right: 0; top: 42%; text-align: center; font-size: 92px; font-weight: 500; letter-spacing: -0.045em; color: #0a0a0a; }
+      #s7-line1 .bdot { display: inline-block; width: 34px; height: 34px; border-radius: 50%; vertical-align: middle; margin: 0 10px;
+        background: radial-gradient(circle at 32% 28%, #c8fbff 0%, #3fd9ff 40%, #0052ff 100%); box-shadow: inset -4px -5px 12px rgba(0,30,120,0.5); }
+      #s7-line2 { position: absolute; left: 0; right: 0; top: 42%; text-align: center; font-size: 92px; font-weight: 500; letter-spacing: -0.045em; color: #0a0a0a; opacity: 0;
+        display: flex; align-items: center; justify-content: center; gap: 26px; }
+      #blob { width: 150px; height: 118px; background: radial-gradient(circle at 34% 28%, #c8fbff 0%, #3fd9ff 42%, #0052ff 100%);
+        border-radius: 58% 42% 55% 45% / 52% 58% 42% 48%; box-shadow: inset -12px -16px 30px rgba(0,30,120,0.45), inset 8px 10px 22px rgba(255,255,255,0.55); }
+      #s7-logo-wrap { position: absolute; left: 50%; top: 50%; display: flex; align-items: center; gap: 34px; opacity: 0; }
+      #s7-logo { width: 300px; height: 300px; border-radius: 62px; overflow: hidden; box-shadow: 0 40px 100px rgba(0,0,60,0.45); flex: none; }
+      #s7-logo img { width: 100%; height: 100%; display: block; }
+      #s7-wordmark { font-size: 118px; font-weight: 700; letter-spacing: -0.04em; color: #ffffff; white-space: nowrap; overflow: hidden; width: 0; }
+      #s7-flash { position: absolute; inset: 0; background: #ffffff; opacity: 0; z-index: 20; }
+
+      /* ---------- S8 montage ---------- */
+      #s8 { background: #08090c; }
+      .shotcard { position: absolute; border-radius: 22px; overflow: hidden; background: #000; box-shadow: 0 40px 110px rgba(0,0,0,0.7); opacity: 0; }
+      .shotcard img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .shotcard .duo { position: absolute; inset: 0; background: #1d6bff; mix-blend-mode: overlay; opacity: 0.6; }
+      .shotcard .tag { position: absolute; left: 22px; bottom: 20px; background: rgba(6,6,6,0.85); border: 1px solid #333; color: #fff;
+        font-size: 22px; font-weight: 600; padding: 9px 20px; border-radius: 999px; }
+
+      /* ---------- S9 learn -> understand ---------- */
+      #s9 { background: #fafafa; overflow: hidden; }
+      #s9-word { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-size: 150px; font-weight: 500; letter-spacing: -0.045em; color: #0a0a0a; }
+      .glitch-copy { position: absolute; left: 0; right: 0; top: 40%; text-align: center; font-size: 150px; font-weight: 500; letter-spacing: -0.045em; opacity: 0; }
+      #s9-r { color: #ff3038; } #s9-b { color: #0052ff; }
+      .mfrag { position: absolute; opacity: 0; white-space: nowrap; }
+
+      /* ---------- S10 live classroom ---------- */
+      #s10 { background: #08090c; display: flex; align-items: center; justify-content: center; perspective: 1600px; }
+      #s10-card { position: relative; width: 1580px; height: 988px; border-radius: 24px; overflow: hidden; background: #000;
+        box-shadow: 0 60px 150px rgba(0,0,0,0.75); transform-style: preserve-3d; }
+      #s10-img { position: absolute; inset: 0; }
+      #s10-img img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      #s10-glow { position: absolute; left: 48%; top: 17%; width: 28%; height: 38%; border-radius: 18px; border: 3px solid #65a9ff;
+        box-shadow: 0 0 44px rgba(101,169,255,0.85), inset 0 0 44px rgba(101,169,255,0.45); opacity: 0; z-index: 5; }
+      #s10-write { position: absolute; left: 58%; top: 50%; z-index: 6; font-size: 54px; color: #ff8a91; white-space: nowrap;
+        clip-path: inset(0 100% 0 0); }
+      #s10-chip { position: absolute; left: 50%; bottom: 34px; z-index: 7; background: rgba(6,6,6,0.88);
+        border: 1px solid #3d3d3d; color: #fff; font-size: 26px; font-weight: 600; padding: 13px 30px; border-radius: 999px; opacity: 0; white-space: nowrap; }
+      #s10-chip b { color: #65a9ff; font-weight: 600; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="21.125" data-width="1920" data-height="1080">
+
+      <!-- 1 · Glyph intro + collage 0–1.625 -->
+      <section id="s1" class="clip scene" data-start="0" data-duration="1.625" data-track-index="0">
+        <div id="slash-main">/</div>
+        <div id="s1-mtokens"></div>
+        <div id="s1-cards"></div>
+        <div id="s1-center"></div>
+        <div class="voicecap dark" id="vc1">You've spent years trying to understand…</div>
+      </section>
+
+      <!-- 2 · Orb / learn something 1.625–3.625 -->
+      <section id="s2" class="clip scene" data-start="1.625" data-duration="2" data-track-index="1">
+        <div id="s2-orb"></div>
+        <div id="s2-text"></div>
+        <div class="voicecap dark" id="vc2">…complex things. But honestly,</div>
+      </section>
+
+      <!-- 3 · Reading isn't learning 3.75–5.5 -->
+      <section id="s3" class="clip scene" data-start="3.75" data-duration="1.75" data-track-index="2">
+        <div id="streak"></div>
+        <div id="kinetic-row"><div id="kinetic-text">reading isn't learning</div><div id="kinetic-orb"></div></div>
+        <div class="voicecap dark" id="vc3">…reading alone isn't always enough.</div>
+      </section>
+
+      <!-- 4 · Interactive blackboard 5.667–8.125 -->
+      <section id="s4" class="clip scene" data-start="5.667" data-duration="2.458" data-track-index="3">
+        <div id="board-card">
+          <div id="board-img-wrap"><img src="assets/img/board.png" alt="MingBai live blackboard" /></div>
+          <div id="board-header">Understanding <b>Calculus</b></div>
+          <div class="bline chalk" id="bl-eq1">f(x) = x²</div>
+          <div class="bline chalk" id="bl-eq2">f′(x) = 2x</div>
+          <div id="deriv-underline"></div>
+          <div class="bline" id="bl-note">same board · explanation → diagram</div>
+          <svg id="parabola-svg" width="360" height="240" viewBox="0 0 360 240">
+            <path d="M20 20 L20 220 L345 220" fill="none" stroke="#e8e5da" stroke-width="3"/>
+            <path id="parab-path" d="M55 205 Q180 235 305 45" fill="none" stroke="#65a9ff" stroke-width="6" stroke-linecap="round"/>
+            <circle cx="180" cy="128" r="9" fill="#ff3038"/>
+          </svg>
+        </div>
+        <div class="voicecap dark" id="vc4">You need someone to actually teach you.</div>
+      </section>
+
+      <!-- 5 · Orb multiplication 8.25–10.125 -->
+      <section id="s5" class="clip scene" data-start="8.25" data-duration="1.875" data-track-index="4">
+        <div id="s5-board-bg"><img src="assets/img/board.png" alt="" /></div>
+        <div id="orb-row"></div>
+        <div class="voicecap light" id="vc5">Not just another AI…</div>
+      </section>
+
+      <!-- 6 · Beyond simple answers 10.25–13 -->
+      <section id="s6" class="clip scene" data-start="10.25" data-duration="2.75" data-track-index="5">
+        <svg id="sparkle" viewBox="0 0 100 100"><path d="M50 2 L58 42 L98 50 L58 58 L50 98 L42 58 L2 50 L42 42 Z" fill="#0a0a0a"/></svg>
+        <div class="cap-line" id="cap1" style="top:390px">Answers</div>
+        <div class="cap-line" id="cap2" style="top:465px">Just answers…</div>
+        <div class="cap-line" id="cap3" style="top:565px">But learning</div>
+        <div class="cap-line" id="cap4" style="top:640px">takes understanding.</div>
+        <div class="bigexpr" style="top:150px">x² + 2x</div>
+        <div class="bigexpr" style="top:360px">∫ f(x)dx</div>
+        <div class="bigexpr" style="top:570px">dy/dx</div>
+        <div class="bigexpr" style="top:780px">√(a²+b²)</div>
+      </section>
+
+      <!-- 7 · Brand reveal 13.25–16.167 -->
+      <section id="s7" class="clip scene" data-start="13.25" data-duration="2.917" data-track-index="6">
+        <div id="s7-mesh"></div>
+        <div id="s7-line1">that's <span class="bdot"></span> why</div>
+        <div id="s7-line2">we <div id="blob"></div> built</div>
+        <div id="s7-logo-wrap">
+          <div id="s7-logo"><img src="assets/img/logo.png" alt="MingBai logo" /></div>
+          <div id="s7-wordmark">MingBai</div>
+        </div>
+        <div id="s7-flash"></div>
+        <div class="voicecap dark" id="vc7" style="z-index:25">That's why we built MingBai.</div>
+      </section>
+
+      <!-- 8 · Modern learning montage 16.333–18 -->
+      <section id="s8" class="clip scene" data-start="16.333" data-duration="1.667" data-track-index="7"></section>
+
+      <!-- 9 · Learn -> Understand 18.167–19.5 -->
+      <section id="s9" class="clip scene" data-start="18.167" data-duration="1.333" data-track-index="8">
+        <div class="glitch-copy" id="s9-r">Understand</div>
+        <div class="glitch-copy" id="s9-b">Understand</div>
+        <div id="s9-word">Learn</div>
+        <div id="s9-frags"></div>
+        <div class="voicecap dark" id="vc9">…where learning comes to life.</div>
+      </section>
+
+      <!-- 10 · Live classroom reveal 19.667–21.125 -->
+      <section id="s10" class="clip scene" data-start="19.667" data-duration="1.458" data-track-index="9">
+        <div id="s10-card">
+          <div id="s10-img"><img src="assets/img/board.png" alt="MingBai live classroom blackboard" /></div>
+          <div id="s10-glow"></div>
+          <div id="s10-write" class="chalk">= 5/6 ✓</div>
+          <div id="s10-chip">MingBai — <b>don't just get answers. Understand how.</b></div>
+        </div>
+      </section>
+
+      <audio id="soundtrack" src="assets/audio/soundtrack.mp3" data-start="0" data-duration="21.125" data-track-index="10" data-volume="0.9"></audio>
+    </div>
+
+    <script>
+      window.__timelines = window.__timelines || {};
+      const tl = gsap.timeline({ paused: true });
+
+      /* ---- deterministic scramble: seeded, precomputed frames via tl.set ---- */
+      function scramble(el, target, start, dur) {
+        dur = dur || 0.25;
+        const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789/#%&@!?+=";
+        let seed = 987654321;
+        const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+        const steps = Math.max(1, Math.round(dur / 0.04));
+        for (let sstep = 0; sstep <= steps; sstep++) {
+          const p = sstep / steps;
+          const lock = Math.floor(target.length * p);
+          let out = target.slice(0, lock);
+          for (let i = lock; i < target.length; i++) out += (target[i] === " " ? " " : chars[Math.floor(rnd() * chars.length)]);
+          tl.set(el, { textContent: out }, start + sstep * 0.04);
+        }
+        tl.set(el, { textContent: target }, start + dur);
+      }
+
+      /* ================= S1 ================= */
+      const s1center = document.getElementById("s1-center");
+      tl.set("#slash-main", { xPercent: -50, yPercent: -54 }, 0);
+      tl.fromTo("#slash-main", { opacity: 0, scale: 0.6, xPercent: -50, yPercent: -54 }, { opacity: 1, scale: 1, xPercent: -50, yPercent: -54, duration: 0.125, ease: "power2.out" }, 0);
+      const slashPos = [[30,22],[14,58],[70,16],[90,52],[46,78],[90,34],[8,82]];
+      slashPos.forEach((pos, i) => {
+        const d = document.createElement("div");
+        d.className = "slash-mini"; d.textContent = "/"; d.style.left = pos[0] + "%"; d.style.top = pos[1] + "%";
+        document.getElementById("s1").appendChild(d);
+        tl.fromTo(d, { opacity: 0, scale: 0.4, rotation: -30 }, { opacity: 0.75, scale: 1, rotation: 12, duration: 0.22, ease: "power3.out" }, 0.125 + i * 0.02);
+      });
+      tl.to("#slash-main", { opacity: 0, scale: 1.6, xPercent: -50, yPercent: -54, duration: 0.2, ease: "power2.in" }, 0.3);
+      scramble(s1center, "< You >", 0.25, 0.2);
+      tl.set(s1center, { opacity: 1 }, 0.25);
+      scramble(s1center, "< You've studied >", 0.42, 0.24);
+      const mtoks = [
+        ["∫ f(x) dx", 6, 38, 44], ["x² + y²", 76, 18, 40], ["F = ma", 8, 68, 38],
+        ["∂f/∂x", 76, 58, 42], ["E = mc²", 20, 84, 36], ["lim x→∞", 68, 84, 36]
+      ];
+      mtoks.forEach((m, i) => {
+        const d = document.createElement("div");
+        d.className = "mtok"; d.setAttribute("data-layout-ignore", ""); d.textContent = m[0];
+        d.style.left = m[1] + "%"; d.style.top = m[2] + "%"; d.style.fontSize = m[3] + "px";
+        document.getElementById("s1-mtokens").appendChild(d);
+        tl.fromTo(d, { opacity: 0, y: 24, rotation: i % 2 ? 3 : -3 }, { opacity: 0.55, y: 0, rotation: 0, duration: 0.25, ease: "power3.out" }, 0.625 + i * 0.045);
+      });
+      scramble(s1center, "understand", 0.9, 0.24);
+      tl.set(s1center, { fontSize: "128px" }, 0.9);
+      // four orbiting cards (real screenshots, duotone -> color)
+      const cardDefs = [
+        { src: "assets/img/board.png", x: 180, y: 110, rot: -7, pos: "50% 20%" },
+        { src: "assets/img/home.png", x: 1330, y: 130, rot: 6, pos: "50% 30%" },
+        { src: "assets/img/board.png", x: 210, y: 720, rot: 5, pos: "68% 32%" },
+        { src: "assets/img/home.png", x: 1290, y: 700, rot: -6, pos: "30% 60%" }
+      ];
+      const cardEls = cardDefs.map((c, i) => {
+        const d = document.createElement("div");
+        d.className = "pcard";
+        d.innerHTML = '<img src="' + c.src + '" style="object-position:' + c.pos + '" alt="" /><div class="duo"></div>';
+        document.getElementById("s1-cards").appendChild(d);
+        tl.set(d, { left: "50%", top: "50%", xPercent: -50, yPercent: -50, scale: 0.2, opacity: 0, rotation: 0 }, 0);
+        return d;
+      });
+      cardDefs.forEach((c, i) => {
+        const el = cardEls[i];
+        tl.fromTo(el, { opacity: 0, scale: 0.2, x: 0, y: 0 }, { opacity: 1, scale: 1, x: c.x - 795, y: c.y - 433, rotation: c.rot, duration: 0.375, ease: "power3.out" }, 1.125 + i * 0.07);
+        tl.to(el.querySelector(".duo"), { opacity: 0, duration: 0.3, ease: "power2.out" }, 1.3 + i * 0.06);
+      });
+      tl.to(cardEls, { scale: 0.04, opacity: 0, x: 0, y: 0, rotation: 0, duration: 0.12, ease: "power3.in", stagger: 0.015 }, 1.5);
+      tl.to("#s1", { opacity: 0, duration: 0.1 }, 1.56);
+      tl.fromTo("#vc1", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 0.05);
+
+      /* ================= S2 ================= */
+      tl.fromTo("#s2-orb", { opacity: 0, scale: 0.4 }, { opacity: 1, scale: 1, duration: 0.3, ease: "back.out(1.8)" }, 1.7);
+      tl.to("#s2-orb", { x: -330, duration: 0.35, ease: "power3.inOut" }, 2.0);
+      tl.set("#s2-text", { opacity: 1 }, 2.0);
+      scramble(document.getElementById("s2-text"), "learn", 2.0, 0.25);
+      scramble(document.getElementById("s2-text"), "learn something", 2.333, 0.35);
+      tl.to("#s2-orb", { scale: 0, opacity: 0, duration: 0.167, ease: "power2.in" }, 3.16);
+      scramble(document.getElementById("s2-text"), "but honestly", 3.167, 0.4);
+      tl.fromTo("#vc2", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 1.7);
+      tl.to("#s2", { opacity: 0, duration: 0.1 }, 3.55);
+
+      /* ================= S3 ================= */
+      tl.fromTo("#streak", { scaleX: 0, transformOrigin: "left center" }, { scaleX: 1, duration: 0.3, ease: "power3.inOut" }, 3.75);
+      tl.set("#streak", { transformOrigin: "right center" }, 4.05);
+      tl.to("#streak", { scaleX: 0, duration: 0.2, ease: "power3.in" }, 4.05);
+      tl.fromTo("#kinetic-row", { x: 560, filter: "blur(18px)", opacity: 0.4 },
+        { x: -60, filter: "blur(0px)", opacity: 1, duration: 0.95, ease: "power3.out" }, 4.375);
+      tl.to("#kinetic-row", { x: -1750, duration: 0.167, ease: "expo.in" }, 5.333);
+      tl.fromTo("#vc3", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 3.8);
+
+      /* ================= S4 ================= */
+      tl.fromTo("#board-card", { opacity: 0, y: 60, scale: 0.94 }, { opacity: 1, y: 0, scale: 1, duration: 0.35, ease: "power3.out" }, 5.7);
+      tl.fromTo("#board-img-wrap", { scale: 1.12, x: 24, y: -14 }, { scale: 1.02, x: 0, y: 10, duration: 2.42, ease: "none" }, 5.667);
+      tl.fromTo("#board-header", { opacity: 0, y: -26 }, { opacity: 1, y: 0, duration: 0.3, ease: "power3.out" }, 5.833);
+      [["#bl-eq1", 5.9], ["#bl-eq2", 6.4], ["#bl-note", 6.9]].forEach(([sel, t0]) => {
+        tl.fromTo(sel, { opacity: 0, clipPath: "inset(0 100% 0 0)" }, { opacity: 1, clipPath: "inset(0 0% 0 0)", duration: 0.55, ease: "power2.inOut" }, t0);
+      });
+      tl.fromTo("#deriv-underline", { scaleX: 0 }, { scaleX: 1, duration: 0.4, ease: "power3.inOut" }, 7.0);
+      const parab = document.getElementById("parab-path");
+      const plen = 420;
+      parab.style.strokeDasharray = plen; parab.style.strokeDashoffset = plen;
+      tl.set("#parabola-svg", { opacity: 1 }, 7.1);
+      tl.to(parab, { strokeDashoffset: 0, duration: 0.9, ease: "power2.inOut" }, 7.1);
+      tl.to("#board-card", { x: -26, duration: 0.5, ease: "power2.inOut" }, 7.5);
+      tl.to("#bl-eq1", { x: -30, duration: 0.5, ease: "power2.inOut" }, 7.5);
+      tl.fromTo("#vc4", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 5.75);
+
+      /* ================= S5 ================= */
+      tl.fromTo("#s5-board-bg", { opacity: 0, scale: 1.08 }, { opacity: 0.22, scale: 1, duration: 0.4, ease: "power2.out" }, 8.25);
+      const orbLabels = ["Listen", "Explain", "Write", "Draw", "Demonstrate", "Connect", "Visualize", "Practice", "Understand", "Learn"];
+      const orbCells = [];
+      orbLabels.forEach((lab, i) => {
+        const cell = document.createElement("div"); cell.className = "orb10-cell";
+        const orb = document.createElement("div"); orb.className = "orb10";
+        const lb = document.createElement("div"); lb.className = "orb10-label"; lb.setAttribute("data-layout-ignore", ""); lb.textContent = lab;
+        cell.appendChild(orb); cell.appendChild(lb);
+        document.getElementById("orb-row").appendChild(cell);
+        orbCells.push({ orb, lb });
+      });
+      tl.fromTo(orbCells[4].orb, { opacity: 0, scale: 0.3 }, { opacity: 1, scale: 1, duration: 0.125, ease: "back.out(1.8)" }, 8.25);
+      orbCells.forEach((c, i) => {
+        if (i === 4) return;
+        tl.fromTo(c.orb, { opacity: 0, scale: 0.2, x: (4 - i) * 40 }, { opacity: 1, scale: 1, x: 0, duration: 0.3, ease: "back.out(1.6)" }, 8.375 + Math.abs(i - 4) * 0.05);
+      });
+      orbCells.forEach((c, i) => {
+        tl.to(c.lb, { opacity: 0.9, duration: 0.25, ease: "power2.out" }, 9.0 + i * 0.04);
+        tl.to(c.orb, { scaleY: 2.1, duration: 0.125, ease: "power2.inOut" }, 9.5);
+      });
+      tl.to("#orb-row", { rotation: -16, x: 2300, duration: 0.375, ease: "expo.in" }, 9.75);
+      tl.fromTo("#vc5", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 8.3);
+
+      /* ================= S6 ================= */
+      tl.fromTo("#sparkle", { opacity: 0, scale: 0.3, rotation: -40 }, { opacity: 1, scale: 1, rotation: 0, duration: 0.3, ease: "back.out(1.8)" }, 10.3);
+      [["#cap1", 10.5], ["#cap2", 10.75], ["#cap3", 11.25], ["#cap4", 12.0]].forEach(([sel, t0], i) => {
+        tl.fromTo(sel, { opacity: 0, y: 34 }, { opacity: 1, y: 0, duration: 0.35, ease: "power3.out" }, t0);
+        if (i > 0) tl.to(sel, { opacity: 0.28, duration: 0.25 }, t0 + 0.55);
+      });
+      tl.set("#cap4", { opacity: 1 }, 12.6);
+      document.querySelectorAll(".bigexpr").forEach((el, i) => {
+        tl.fromTo(el, { opacity: 0, x: 220 }, { opacity: 0.92, x: 0, duration: 0.6, ease: "power3.out" }, 10.4 + i * 0.22);
+        tl.to(el, { x: -36, duration: 1.6, ease: "none" }, 11.2 + i * 0.22);
+      });
+
+      /* ================= S7 ================= */
+      tl.fromTo("#s7-line1", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.3, ease: "power3.out" }, 13.3);
+      tl.fromTo("#s7-line2", { opacity: 0, y: 40 }, { opacity: 1, y: 0, duration: 0.3, ease: "power3.out" }, 13.7);
+      tl.fromTo("#blob", { scale: 0.4, borderRadius: "58% 42% 55% 45% / 52% 58% 42% 48%" },
+        { scale: 1.25, borderRadius: "45% 55% 48% 52% / 60% 42% 58% 40%", duration: 0.5, ease: "power2.inOut" }, 13.7);
+      tl.to(["#s7-line1", "#s7-line2"], { opacity: 0, duration: 0.15 }, 14.0);
+      tl.fromTo("#s7-mesh", { opacity: 0, clipPath: "circle(0% at 50% 50%)" },
+        { opacity: 1, clipPath: "circle(78% at 50% 50%)", duration: 0.5, ease: "expo.inOut" }, 14.167);
+      tl.set("#s7-logo-wrap", { xPercent: -50, yPercent: -50 }, 0);
+      tl.fromTo("#s7-logo-wrap", { opacity: 0, scale: 0.5, xPercent: -50, yPercent: -50 }, { opacity: 1, scale: 1, xPercent: -50, yPercent: -50, duration: 0.5, ease: "back.out(1.7)" }, 14.25);
+      tl.to("#s7-logo-wrap", { x: -330, duration: 0.45, ease: "power3.inOut" }, 14.833);
+      tl.fromTo("#s7-wordmark", { width: 0 }, { width: 560, duration: 0.5, ease: "power3.inOut" }, 14.9);
+      tl.to("#s7-wordmark", { width: 0, duration: 0.45, ease: "power3.inOut" }, 15.4);
+      tl.to("#s7-logo-wrap", { x: 0, duration: 0.4, ease: "power3.inOut" }, 15.45);
+      tl.fromTo("#vc7", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 13.35);
+      tl.to("#vc7", { opacity: 0, duration: 0.15 }, 14.02);
+      tl.fromTo("#s7-flash", { opacity: 0 }, { opacity: 1, duration: 0.167, ease: "power1.in" }, 16.0);
+
+      /* ================= S8 montage ================= */
+      const shots = [
+        { src: "assets/img/board.png", pos: "18% 8%", tag: "Studying the hard stuff", t: 16.333, d: 0.5 },
+        { src: "assets/img/home.png", pos: "50% 12%", tag: "Ask MingBai anything", t: 16.833, d: 0.334 },
+        { src: "assets/img/board.png", pos: "66% 30%", tag: "Watch it teach on the board", t: 17.167, d: 0.333 },
+        { src: "assets/img/connected.png", pos: "50% 50%", tag: "Talk to your tutor, live", t: 17.5, d: 0.333 },
+        { src: "assets/img/board.png", pos: "50% 45%", tag: "Rooms — learn together", t: 17.833, d: 0.167 }
+      ];
+      shots.forEach((s, i) => {
+        const d = document.createElement("div");
+        d.className = "shotcard";
+        d.style.left = "360px"; d.style.top = "150px"; d.style.width = "1200px"; d.style.height = "780px";
+        d.innerHTML = '<img src="' + s.src + '" style="object-position:' + s.pos + '" alt="" /><div class="duo"></div><div class="tag">' + s.tag + "</div>";
+        document.getElementById("s8").appendChild(d);
+        tl.fromTo(d, { opacity: 0, scale: 1.22, rotationY: -10, z: -220 }, { opacity: 1, scale: 1, rotationY: i % 2 ? 4 : -4, z: 0, duration: 0.22, ease: "power3.out" }, s.t);
+        tl.to(d.querySelector(".duo"), { opacity: 0, duration: 0.22, ease: "power2.out" }, s.t + 0.08);
+        tl.to(d, { opacity: 0, scale: 0.92, duration: 0.09, ease: "power2.in" }, s.t + s.d - 0.09);
+      });
+
+      /* ================= S9 ================= */
+      tl.fromTo("#s9-word", { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.3, ease: "back.out(1.7)" }, 18.2);
+      tl.set("#s9-r", { x: -7, opacity: 0.85 }, 18.5); tl.set("#s9-b", { x: 7, opacity: 0.85 }, 18.5);
+      tl.set("#s9-word", { x: 3 }, 18.55);
+      tl.set("#s9-r", { x: 6, opacity: 0 }, 18.62); tl.set("#s9-b", { x: -6, opacity: 0 }, 18.62);
+      tl.set("#s9-word", { x: 0 }, 18.68);
+      tl.set("#s9-r", { x: -5, opacity: 0.7 }, 18.7); tl.set("#s9-b", { x: 5, opacity: 0.7 }, 18.7);
+      tl.set("#s9-r", { opacity: 0 }, 18.75); tl.set("#s9-b", { opacity: 0 }, 18.75);
+      scramble(document.getElementById("s9-word"), "Understand", 18.75, 0.24);
+      tl.set("#s9-word", { fontWeight: 500 }, 18.75);
+      tl.fromTo("#vc9", { opacity: 0 }, { opacity: 1, duration: 0.2 }, 18.25);
+      const frags = [
+        ["∫ x² dx", 8, 16, 52], ["F = ma", 82, 14, 48], ["E = mc²", 12, 78, 46],
+        ["x²", 86, 74, 60], ["√x", 24, 28, 44], ["dy/dx", 74, 30, 44],
+        ["lim x→∞", 16, 58, 40], ["a² + b²", 78, 56, 42], ["θ", 40, 12, 52],
+        ["π r²", 58, 86, 46], ["∑", 44, 82, 54]
+      ];
+      frags.forEach((f, i) => {
+        const d = document.createElement("div");
+        d.className = "mfrag mono"; d.textContent = f[0];
+        d.style.left = f[1] + "%"; d.style.top = f[2] + "%"; d.style.fontSize = f[3] + "px"; d.style.color = "#111";
+        document.getElementById("s9-frags").appendChild(d);
+        tl.fromTo(d, { opacity: 0, scale: 0.6, y: 18 }, { opacity: 0.85, scale: 1, y: 0, duration: 0.32, ease: "back.out(1.8)" }, 18.35 + i * 0.09);
+      });
+
+      /* ================= S10 ================= */
+      tl.fromTo("#s10-card", { opacity: 0, scale: 0.88, rotationX: 8 }, { opacity: 1, scale: 1, rotationX: 0, duration: 0.3, ease: "power3.out" }, 19.7);
+      tl.fromTo("#s10-img", { scale: 1.06 }, { scale: 1.85, transformOrigin: "63% 30%", duration: 0.55, ease: "expo.out" }, 19.833);
+      tl.fromTo("#s10-glow", { opacity: 0 }, { opacity: 1, duration: 0.33, ease: "power2.out" }, 20.167);
+      tl.fromTo("#s10-write", { clipPath: "inset(0 100% 0 0)" }, { clipPath: "inset(0 0% 0 0)", duration: 0.33, ease: "power2.inOut" }, 20.2);
+      tl.to("#s10-img", { scale: 1, duration: 0.45, ease: "power3.inOut" }, 20.667);
+      tl.to("#s10-card", { rotationY: -13, rotationX: 5, scale: 0.86, duration: 0.45, ease: "power3.inOut" }, 20.667);
+      tl.fromTo("#s10-chip", { opacity: 0, y: 26, xPercent: -50 }, { opacity: 1, y: 0, xPercent: -50, duration: 0.3, ease: "power3.out" }, 20.85);
+
+      window.__timelines["main"] = tl;
+      tl.seek(0);
+    </script>
+  </body>
+</html>
