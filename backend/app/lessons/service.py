@@ -480,6 +480,19 @@ async def end_lesson(
         lesson.elapsed_seconds = int(lesson.duration_minutes or 0) * 60
     else:
         lesson.elapsed_seconds = 0
+
+    # Keep linked room in sync when the host lesson ends.
+    try:
+        from sqlalchemy import select
+        from app.db.models import Room as _Room
+        room = (await db.execute(select(_Room).where(_Room.lesson_id == lesson.id))).scalar_one_or_none()
+        if room is not None and room.status not in {"ended", "completed", "cancelled"}:
+            room.status = "ended"
+            room.ended_at = now
+            room.updated_at = now
+    except Exception:
+        logger.exception("failed to sync room status for ended lesson %s", lesson.id)
+
     await db.flush()
     return lesson
 
