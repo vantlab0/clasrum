@@ -32,26 +32,50 @@
   <title>MingBai</title>
   <link rel="manifest" href="manifest.json">
   <style>
-    html, body { height: 100%; margin: 0; background: #ffffff; }
+    html, body { height: 100%; margin: 0; background: #fbf7f7; }
     #loading {
       position: fixed;
       inset: 0;
       display: grid;
       place-items: center;
-      background: #ffffff;
+      background: radial-gradient(circle at 50% 40%, rgba(214,69,69,0.10), rgba(255,255,255,0.92) 45%, rgba(247,244,244,0.98) 100%);
       z-index: 9999;
+      overflow: hidden;
     }
-    #loading img {
+    #loading .logo {
       width: 154px;
       height: 154px;
       object-fit: cover;
       border-radius: 22%;
+      position: relative;
+      z-index: 2;
+      box-shadow: 0 10px 30px rgba(214,69,69,0.08);
+    }
+    #loading .bg-icon {
+      position: absolute;
+      color: #d64545;
+      opacity: 0.10;
+      font-size: 28px;
+      line-height: 1;
+      user-select: none;
+      pointer-events: none;
+      font-family: Georgia, "Times New Roman", serif;
     }
   </style>
 </head>
 <body>
   <div id="loading" aria-label="Loading MingBai">
-    <img src="icons/Icon-192.png" alt="MingBai logo">
+    <span class="bg-icon" style="top:8%;left:10%;font-size:30px;">&#8721;</span>
+    <span class="bg-icon" style="top:16%;right:14%;font-size:26px;">&#960;</span>
+    <span class="bg-icon" style="top:28%;left:22%;font-size:24px;">&#8734;</span>
+    <span class="bg-icon" style="top:34%;right:24%;font-size:32px;">&#9883;</span>
+    <span class="bg-icon" style="top:52%;left:8%;font-size:26px;">&#8730;</span>
+    <span class="bg-icon" style="top:58%;right:10%;font-size:28px;">&#955;</span>
+    <span class="bg-icon" style="top:72%;left:18%;font-size:24px;">&#916;</span>
+    <span class="bg-icon" style="top:78%;right:22%;font-size:30px;">&#956;</span>
+    <span class="bg-icon" style="top:14%;left:46%;font-size:22px;">E=mc&#178;</span>
+    <span class="bg-icon" style="top:82%;left:44%;font-size:22px;">&#937;</span>
+    <img class="logo" src="icons/Icon-192.png" alt="MingBai logo">
   </div>
   <!--
     You can customize the "flutter_bootstrap.js" script.

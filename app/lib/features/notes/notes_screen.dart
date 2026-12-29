@@ -1847,6 +1847,12 @@ class _SectionsView extends StatelessWidget {
       child: PageTurnView.builder(
         itemCount: items.length,
         style: const PageTurnStyle(backgroundColor: Color(0xFFF7F4F4)),
+        drag: const PageTurnDrag(
+          dragBoxFraction: 0.45,
+          dragProgressThreshold: 0.18,
+          flickSpeed: 0.08,
+          maxSpeedUp: 2.0,
+        ),
         itemBuilder: (context, i) {
           final section = items[i];
           final heading = section['heading'] as String?;
@@ -2104,29 +2110,6 @@ class _BodyText extends StatelessWidget {
   }
 }
 
-class _InlineMathText extends StatelessWidget {
-  const _InlineMathText(this.text, {this.dark = false});
-  final String text;
-  final bool dark;
-  @override
-  Widget build(BuildContext context) {
-    final color = dark ? const Color(0xFF1F1A1A) : AppColors.white;
-    final spans = <InlineSpan>[];
-    final pattern = RegExp(r'(\\\((.+?)\\\)|\$(.+?)\$)');
-    int start = 0;
-    for (final m in pattern.allMatches(text)) {
-      if (m.start > start) spans.add(TextSpan(text: text.substring(start, m.start)));
-      final math = (m.group(2) ?? m.group(3) ?? '').trim();
-      if (math.isNotEmpty) {
-        spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Math.tex(math, mathStyle: MathStyle.text, textStyle: TextStyle(color: color, fontSize: 16), onErrorFallback: (_) => Text(math, style: TextStyle(color: color, fontSize: 15, fontFamily: 'monospace'))))));
-      }
-      start = m.end;
-    }
-    if (start < text.length) spans.add(TextSpan(text: text.substring(start)));
-    if (spans.isEmpty) return SelectableText(text, style: TextStyle(color: color, fontSize: 16, height: 1.75));
-    return SelectableText.rich(TextSpan(style: TextStyle(color: color, fontSize: 16, height: 1.75), children: spans));
-  }
-}
 
 class _MarkdownTable extends StatelessWidget {
   const _MarkdownTable(this.lines, {this.dark = false});

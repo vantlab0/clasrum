@@ -125,8 +125,15 @@ class _AppShellState extends State<AppShell> {
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => Scaffold(
-          backgroundColor: AppColors.background,
-          appBar: AppBar(title: const Text('Notes')),
+          backgroundColor: const Color(0xFFF7F4F4),
+          appBar: AppBar(
+            backgroundColor: Colors.white.withValues(alpha: 0.88),
+            surfaceTintColor: Colors.transparent,
+            elevation: 0,
+            scrolledUnderElevation: 0,
+            foregroundColor: const Color(0xFF1F1A1A),
+            title: const Text('Notes', style: TextStyle(color: Color(0xFF1F1A1A), fontWeight: FontWeight.w700)),
+          ),
           body: NotesScreen(
             config: widget.config,
             storage: widget.storage,
