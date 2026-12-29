@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>MingBai 30s motion preview</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Caveat:wght@600;700&family=Inter:wght@500;600;700;800&display=swap" rel="stylesheet">
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html,body { width:1280px; height:720px; overflow:hidden; background:#070708; font-family:'Inter',system-ui,sans-serif; }
+  #stage { position:relative; width:1280px; height:720px; overflow:hidden; background:radial-gradient(1200px 600px at 50% 30%, #17181c 0%, #070708 65%); color:#fff; }
+  .scene { position:absolute; inset:0; }
+  .chalk { font-family:'Caveat', cursive; color:#f5f2e8; }
+  /* HOOK */
+  #hook { display:flex; flex-direction:column; align-items:center; justify-content:center; }
+  #hook-stuck { font-size:150px; font-weight:700; letter-spacing:-2px; }
+  #hook-stuck .hl { display:inline-block; will-change:transform,opacity; }
+  #hook-q { color:#B42332; }
+  #hook-watch { font-size:64px; margin-top:10px; opacity:0; }
+  /* PHONE */
+  #phone-scene { display:flex; align-items:flex-start; justify-content:center; }
+  #phone-wrap { position:relative; width:1280px; height:720px; transform-origin:720px 315px; }
+  #phone { position:absolute; left:470px; top:78px; width:340px; height:564px; background:#f8f7f5; border-radius:34px; box-shadow:0 30px 80px rgba(0,0,0,.65), inset 0 0 0 1px #e7e4de; overflow:hidden; color:#28313d; }
+  #phone .notch { width:110px; height:22px; background:#111; border-radius:0 0 14px 14px; margin:0 auto; }
+  #phone .hello { padding:26px 24px 0; font-size:21px; font-weight:800; color:#28313d; }
+  #phone .sub { padding:4px 24px 0; font-size:12.5px; color:#6b7280; font-weight:500; }
+  #phone .topicbox { margin:18px 20px 0; background:#fff; border:1.5px solid #d9d4cc; border-radius:18px; padding:14px 16px; min-height:86px; }
+  #phone .topiclabel { font-size:10px; letter-spacing:1.4px; font-weight:700; color:#9aa0a6; }
+  #topic-text { font-size:19px; font-weight:700; color:#28313d; margin-top:6px; min-height:24px; }
+  #topic-caret { display:inline-block; width:2px; height:18px; background:#B42332; vertical-align:-3px; margin-left:2px; }
+  #phone .plusrow { display:flex; justify-content:space-between; align-items:center; margin:16px 20px 0; }
+  #phone .plusbtn { width:44px; height:44px; border-radius:50%; border:1.5px solid #d9d4cc; background:#fff; color:#B42332; font-size:24px; font-weight:600; display:flex; align-items:center; justify-content:center; }
+  #start-btn { position:relative; background:#B42332; color:#fff; font-size:16px; font-weight:700; width:132px; height:52px; border-radius:999px; display:flex; align-items:center; justify-content:center; gap:8px; box-shadow:0 10px 24px rgba(180,35,50,.45); }
+  #start-btn .arrow { font-size:17px; }
+  #phone .recent { margin:26px 24px 0; }
+  #phone .recent h4 { font-size:13px; font-weight:700; }
+  #phone .rcard { margin-top:10px; background:#fff; border:1px solid #e5e1d8; border-radius:14px; padding:11px 13px; font-size:12px; font-weight:600; color:#3c4654; display:flex; justify-content:space-between; }
+  #phone .rcard span { color:#9aa0a6; font-weight:500; }
+  #ripple-a,#ripple-b { position:absolute; left:720px; top:315px; width:60px; height:60px; margin:-30px 0 0 -30px; border-radius:50%; border:3px solid #B42332; opacity:0; pointer-events:none; }
+  #cursor { position:absolute; left:0; top:0; width:34px; height:40px; z-index:40; opacity:0; filter:drop-shadow(0 3px 6px rgba(0,0,0,.5)); pointer-events:none; }
+  /* BOARD + ROOM */
+  #board-card { position:absolute; background:#101312; border:1px solid #2b2f2c; border-radius:18px; box-shadow:0 24px 70px rgba(0,0,0,.6); overflow:hidden; }
+  #board-head { display:flex; justify-content:space-between; align-items:center; padding:12px 18px; border-bottom:1px solid #232723; }
+  #board-title { font-size:15px; font-weight:700; color:#e8e5da; }
+  #board-live { font-size:11px; color:#b9beb9; font-weight:600; }
+  #board-live b { color:#B42332; }
+  #board-body { position:relative; height:calc(100% - 46px); padding:20px 26px; }
+  #board-scroll { position:absolute; inset:0; padding:20px 26px; will-change:transform; }
+  #line1 { font-size:44px; font-weight:700; }
+  #eq { font-size:46px; font-weight:700; margin-top:14px; white-space:nowrap; }
+  #eq .tok { display:inline-block; }
+  #eq-final { color:#ff5a68; }
+  #eq-underline { height:5px; background:#B42332; border-radius:3px; margin-top:8px; width:0; }
+  #pie-row { display:flex; gap:26px; align-items:center; margin-top:20px; overflow:hidden; }
+  #pie-inner { display:flex; gap:26px; align-items:center; }
+  .pie-label { font-size:22px; color:#e8e5da; }
+  #wave { position:absolute; right:22px; top:14px; display:flex; gap:4px; align-items:flex-end; height:30px; }
+  #wave .bar { width:6px; background:#B42332; border-radius:3px; }
+  #mic-pill { position:absolute; left:50%; bottom:16px; transform:translateX(-50%); background:#1e211e; border:1px solid #343834; color:#e8e5da; border-radius:999px; padding:8px 18px; font-size:13px; font-weight:600; display:flex; gap:8px; align-items:center; }
+  #mic-pill .dot { width:9px; height:9px; border-radius:50%; background:#8a8f8a; }
+  #mic-pill.on .dot { background:#B42332; }
+  #student-tick { position:absolute; right:30px; bottom:70px; width:120px; height:70px; }
+  #room-panel { position:absolute; right:34px; top:64px; width:452px; opacity:0; }
+  #room-title { font-size:30px; font-weight:800; color:#fff; }
+  #room-count { font-size:15px; color:#c9cdc9; font-weight:600; margin-top:4px; }
+  #counter-word { color:#ff5a68; }
+  #grid { display:grid; grid-template-columns:repeat(5,78px); gap:7px; margin-top:12px; }
+  .tile { width:78px; height:54px; border-radius:12px; background:#191b19; border:1px solid #2e332e; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:3px; opacity:0; will-change:transform,opacity; }
+  .tile .av { width:27px; height:27px; border-radius:50%; background:#e8e5da; color:#17181c; font-size:12px; font-weight:800; display:flex; align-items:center; justify-content:center; }
+  .tile .nm { font-size:9.5px; color:#aeb4ae; font-weight:600; }
+  #sync-note { margin-top:14px; font-size:15px; color:#e8e5da; font-weight:600; opacity:0; }
+  #reaction-row { position:absolute; right:26px; top:64px; display:flex; gap:8px; }
+  .react { width:34px; height:34px; border-radius:50%; background:#B42332; color:#fff; font-size:17px; font-weight:800; display:flex; align-items:center; justify-content:center; opacity:0; }
+  #feel-line { position:absolute; left:0; right:0; bottom:20px; text-align:center; font-size:34px; font-weight:800; color:#fff; }
+  #feel-line .fw { display:inline-block; opacity:0; margin:0 5px; }
+  #feel-line .fw.red { color:#ff5a68; }
+  /* END */
+  #end { display:flex; flex-direction:column; align-items:center; justify-content:center; opacity:0; }
+  #logo { font-size:96px; font-weight:800; letter-spacing:-3px; }
+  #logo .lg { display:inline-block; }
+  #logo .dotred { color:#B42332; }
+  #logo-underline { height:6px; background:#B42332; border-radius:3px; width:0; margin-top:2px; }
+  #tagline { font-size:24px; color:#c9cdc9; font-weight:600; margin-top:18px; }
+  #cta-wrap { position:relative; margin-top:30px; }
+  #cta { background:#B42332; color:#fff; font-size:21px; font-weight:800; padding:18px 44px; border-radius:999px; box-shadow:0 14px 34px rgba(180,35,50,.5); }
+  #cta-ring-a,#cta-ring-b { position:absolute; left:50%; top:50%; width:70px; height:70px; margin:-35px 0 0 -35px; border-radius:50%; border:3px solid #B42332; opacity:0; }
+  #url { margin-top:22px; font-size:18px; color:#9aa0a6; font-weight:600; }
+  #caption { position:absolute; left:0; right:0; bottom:14px; text-align:center; font-size:17px; font-weight:600; color:rgba(255,255,255,.92); text-shadow:0 2px 10px #000; z-index:50; pointer-events:none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <!-- HOOK -->
+  <div class="scene" id="hook">
+    <div id="hook-stuck" class="chalk"></div>
+    <div id="hook-watch" class="chalk">Watch this.</div>
+  </div>
+
+  <!-- PHONE / CLICK -->
+  <div class="scene" id="phone-scene" style="opacity:0">
+    <div id="phone-wrap">
+      <div id="phone">
+        <div class="notch"></div>
+        <div class="hello">What do you want to learn?</div>
+        <div class="sub">Ask a question, or paste a problem.</div>
+        <div class="topicbox">
+          <div class="topiclabel">TOPIC</div>
+          <div id="topic-text"><span id="topic-str"></span><span id="topic-caret"></span></div>
+        </div>
+        <div class="plusrow">
+          <div class="plusbtn">+</div>
+          <div id="start-btn">Start <span class="arrow">→</span></div>
+        </div>
+        <div class="recent">
+          <h4>Recent sessions</h4>
+          <div class="rcard">Fractions basics <span>Yesterday</span></div>
+          <div class="rcard">Photosynthesis <span>Tuesday</span></div>
+        </div>
+      </div>
+      <div id="ripple-a"></div><div id="ripple-b"></div>
+      <div id="cursor">
+        <svg width="34" height="40" viewBox="0 0 34 40"><path d="M4 2 L4 30 L13 22 L18 34 L24 31 L19 20 L30 20 Z" fill="#fff" stroke="#111" stroke-width="2" stroke-linejoin="round"/></svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- BOARD + ROOM -->
+  <div class="scene" id="board-scene" style="opacity:0">
+    <div id="board-card">
+      <div id="board-head">
+        <div id="board-title">Fractions: 1/2 + 1/3</div>
+        <div id="board-live"><b>● LIVE</b> · Exit classroom</div>
+      </div>
+      <div id="board-body">
+        <div id="board-scroll">
+          <div id="line1" class="chalk"></div>
+          <div id="eq" class="chalk"></div>
+          <div id="eq-underline"></div>
+          <div id="pie-row"><div id="pie-inner"></div></div>
+          <svg id="student-tick" viewBox="0 0 120 70"><path id="tick-path" d="M8 38 L42 62 L112 8" fill="none" stroke="#B42332" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+        <div id="wave"><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div><div class="bar"></div></div>
+        <div id="mic-pill"><span class="dot"></span><span id="mic-pill-text">Mic muted — tap to unmute</span></div>
+      </div>
+    </div>
+    <div id="reaction-row"></div>
+    <div id="room-panel">
+      <div id="room-title">One board. <span style="color:#ff5a68">Everyone.</span></div>
+      <div id="room-count">Students in room: <span id="counter-num">0</span> <span id="counter-word"></span></div>
+      <div id="grid"></div>
+      <div id="sync-note">Same board, same moment — for every student. ✓</div>
+    </div>
+    <div id="feel-line"></div>
+  </div>
+
+  <!-- END -->
+  <div class="scene" id="end">
+    <div id="logo"></div>
+    <div id="logo-underline"></div>
+    <div id="tagline">Learn live, on the board.</div>
+    <div id="cta-wrap">
+      <div id="cta-ring-a"></div><div id="cta-ring-b"></div>
+      <div id="cta">Start learning →</div>
+    </div>
+    <div id="url">mingbai.vantlabltd.com</div>
+  </div>
+
+  <div id="caption"></div>
+</div>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const clamp01 = x => Math.max(0, Math.min(1, x));
+  const seg = (t,a,b) => clamp01((t-a)/(b-a));
+  const lerp = (a,b,p) => a + (b-a)*p;
+  const easeOutCubic = p => 1 - Math.pow(1-p,3);
+  const easeInOutCubic = p => p<.5 ? 4*p*p*p : 1 - Math.pow(-2*p+2,3)/2;
+  const easeOutBack = (p,s=1.9) => { const c=s; return 1 + (c+1)*Math.pow(p-1,3) + c*Math.pow(p-1,2); };
+
+  // Build hook letters
+  const stuckWord = 'Stuck';
+  const stuckEl = $('hook-stuck');
+  stuckWord.split('').forEach((ch,i)=>{
+    const s=document.createElement('span'); s.className='hl'; s.textContent=ch; stuckEl.appendChild(s);
+  });
+  const q=document.createElement('span'); q.className='hl'; q.id='hook-q'; q.textContent='?'; stuckEl.appendChild(q);
+  const hookLetters=[...stuckEl.children];
+
+  // Build equation tokens
+  const eqEl=$('eq');
+  const eqTokens=[
+    ['1/2',false],[' + ',false],['1/3',false],[' = ',false],
+    ['3/6',false],[' + ',false],['2/6',false],[' = ',false],['5/6',true]
+  ];
+  const eqSpans=eqTokens.map(([txt,fin])=>{
+    const s=document.createElement('span'); s.className='tok'+(fin?'':''); if(fin) s.id='eq-final';
+    s.textContent=txt.replace(/ /g,'\u00A0'); s.style.opacity=0; eqEl.appendChild(s); return s;
+  });
+
+  // Build pie diagram (two 6-slice pies, 5/6 shaded)
+  function pieSVG(shaded){
+    const cx=60, cy=60, r=54; let paths='';
+    for(let i=0;i<6;i++){
+      const a1=(i*60-90)*Math.PI/180, a2=((i+1)*60-90)*Math.PI/180;
+      const x1=cx+r*Math.cos(a1), y1=cy+r*Math.sin(a1), x2=cx+r*Math.cos(a2), y2=cy+r*Math.sin(a2);
+      const fill = i<shaded ? '#B42332' : '#22261f';
+      paths+=`<path d="M${cx} ${cy} L${x1.toFixed(1)} ${y1.toFixed(1)} A${r} ${r} 0 0 1 ${x2.toFixed(1)} ${y2.toFixed(1)} Z" fill="${fill}" stroke="#e8e5da" stroke-width="2.5"/>`;
+    }
+    return `<svg width="120" height="120" viewBox="0 0 120 120">${paths}</svg>`;
+  }
+  $('pie-inner').innerHTML = pieSVG(3) + `<div class="pie-label chalk">+</div>` + pieSVG(2) +
+    `<div class="pie-label chalk">=</div>` + pieSVG(5) +
+    `<div><div class="pie-label chalk" style="font-size:26px">Total shaded<br>parts = <b style="color:#ff5a68">5 of 6</b></div></div>`;
+
+  // Build 39 tiles
+  const names=['Amara','Ben','Cleo','David','Efe','Femi','Grace','Hassan','Ivy','Jonas','Kemi','Liam','Maya','Noah','Ola','Priya','Quinn','Ruth','Sam','Tara','Umar','Vera','Wale','Xena','Yemi','Zoe','Ade','Bola','Chidi','Dara','Emeka','Funmi','Goke','Halima','Ife','Jide','Kelechi','Lola','Musa'];
+  const grid=$('grid');
+  const tiles=names.map((n,i)=>{
+    const d=document.createElement('div'); d.className='tile';
+    d.innerHTML=`<div class="av">${n[0]}</div><div class="nm">${n}</div>`;
+    grid.appendChild(d); return d;
+  });
+
+  // Reaction ticks
+  const reactRow=$('reaction-row');
+  const reacts=[];
+  for(let i=0;i<6;i++){ const d=document.createElement('div'); d.className='react'; d.textContent='✓'; reactRow.appendChild(d); reacts.push(d); }
+
+  // Feel line words
+  const feelEl=$('feel-line');
+  const feelWords=[['Ask',0],['out',0],['loud.',0],['Get',1],['unstuck',1],['—',0],['live.',1]];
+  const feelSpans=feelWords.map(([w,red])=>{
+    const s=document.createElement('span'); s.className='fw'+(red?' red':''); s.textContent=w; feelEl.appendChild(s); return s;
+  });
+
+  // Logo letters
+  const logoEl=$('logo');
+  const logoSpans='MingBai'.split('').map((ch,i)=>{
+    const s=document.createElement('span'); s.className='lg'+(i===0?' dotred':''); s.textContent=ch; logoEl.appendChild(s); return s;
+  });
+
+  const waveBars=[...document.querySelectorAll('#wave .bar')];
+  const tickPath=$('tick-path');
+  const tickLen=140; tickPath.style.strokeDasharray=tickLen;
+
+  const captions=[
+    [0,'Stuck?'],[2.6,'Press Start.'],[7.5,'It speaks. It writes. It draws.'],
+    [16,'Bring the whole class.'],[22.6,'One board — live for everyone.'],
+    [23.4,'Ask out loud. Get unstuck.'],[27,'Start learning — MingBai']
+  ];
+  let lastCaption='';
+
+  const TOPIC='Fractions: 1/2 + 1/3';
+  const BTN_X=720, BTN_Y=315;
+
+  window.__setTime = function(t){
+    // --- HOOK ---
+    const hookOp = 1 - seg(t,2.55,2.95);
+    $('hook').style.opacity = hookOp;
+    hookLetters.forEach((el,i)=>{
+      const p=easeOutBack(seg(t,0.35+i*0.13,0.85+i*0.13));
+      const shakeDecay = (t>1.9 && t<2.4) ? Math.sin((t-1.9)*42)*7*(1-seg(t,1.9,2.4)) : 0;
+      el.style.opacity = seg(t,0.35+i*0.13,0.5+i*0.13);
+      const bounce = (el.id==='hook-q') ? Math.sin(Math.max(0,t-1.1)*3)*3*Math.exp(-Math.max(0,t-1.1)*1.2) : 0;
+      el.style.transform=`translate(${(p<0?-20:0)+shakeDecay}px, ${lerp(46,0,Math.min(1,p)) + bounce}px) scale(${lerp(0.5,1,Math.min(1.15,Math.max(0,p)))})`;
+    });
+    const wp=easeOutBack(seg(t,2.15,2.6));
+    $('hook-watch').style.opacity=seg(t,2.15,2.35);
+    $('hook-watch').style.transform=`translateY(${lerp(26,0,Math.min(1,wp))}px) scale(${lerp(0.7,1,Math.min(1.1,Math.max(0,wp)))})`;
+
+    // --- PHONE / CLICK ---
+    const phoneVis = seg(t,2.5,2.75) * (1-seg(t,7.15,7.65));
+    $('phone-scene').style.opacity = phoneVis;
+    const rise=easeOutBack(seg(t,2.6,3.7),1.4);
+    const squash = (t>3.7&&t<4.15) ? Math.sin((t-3.7)*22)*0.02*(1-seg(t,3.7,4.15)) : 0;
+    const zoom=1+0.95*easeInOutCubic(seg(t,6.05,7.45));
+    $('phone-wrap').style.transform=`translateY(${lerp(540,0,Math.min(1,Math.max(0,rise)))}px) scale(${(zoom)*(1+squash)})`;
+    // topic typing
+    const typeCount=Math.floor(seg(t,3.9,5.5)*TOPIC.length);
+    $('topic-str').textContent=TOPIC.slice(0,typeCount);
+    $('topic-caret').style.opacity = (t>3.7&&t<6.2&&Math.floor(t*2)%2===0)?1:((t>=6.2)?0:1);
+    // cursor path
+    const cp=easeInOutCubic(seg(t,4.8,5.9));
+    let cx=lerp(1030,BTN_X,cp), cy=lerp(150,BTN_Y,cp)-Math.sin(cp*Math.PI)*54;
+    const antic = seg(t,5.9,6.0)*(1-seg(t,6.0,6.08));
+    cx-=14*antic; cy-=10*antic;
+    const clicked = (t>=6.0&&t<6.25)?1:0;
+    const cur=$('cursor');
+    cur.style.opacity = seg(t,4.75,5.0)*(1-seg(t,7.0,7.4));
+    cur.style.transform=`translate(${cx}px,${cy}px) scale(${clicked?0.82:1})`;
+    // button press (real curve: to .965 in 140ms)
+    const pressP = t<6.0?0:(t<6.14? seg(t,6.0,6.14) : 1-seg(t,6.14,6.4));
+    $('start-btn').style.transform=`scale(${1-0.035*pressP})`;
+    // ripples
+    [['ripple-a',0],['ripple-b',0.22]].forEach(([id,off])=>{
+      const rp=seg(t,6.05+off,7.0+off), el=$(id);
+      el.style.opacity=(rp>0&&rp<1)?String(0.85*(1-rp)):'0';
+      const s=1+rp*5.2; el.style.transform=`scale(${s})`;
+    });
+
+    // --- BOARD ---
+    const boardVis = seg(t,7.35,7.75) * (1-seg(t,26.3,26.9));
+    $('board-scene').style.opacity=boardVis;
+    const roomP=easeInOutCubic(seg(t,16.0,17.2));
+    const card=$('board-card');
+    const left=lerp(90,36,roomP), width=lerp(1100,700,roomP), top=lerp(64,84,roomP), height=lerp(530,492,roomP);
+    card.style.left=left+'px'; card.style.top=top+'px'; card.style.width=width+'px'; card.style.height=height+'px';
+    // board content writing
+    const line1='Same-size pieces first';
+    const l1c=Math.floor(seg(t,8.2,10.6)*line1.length);
+    $('line1').textContent=line1.slice(0,l1c);
+    const eqStarts=[11.0,11.35,11.7,12.35,12.75,13.05,13.35,13.7,14.05];
+    eqSpans.forEach((el,i)=>{
+      const p=easeOutBack(seg(t,eqStarts[i],eqStarts[i]+0.35));
+      el.style.opacity=seg(t,eqStarts[i],eqStarts[i]+0.12);
+      el.style.transform=`translateY(${lerp(18,0,Math.min(1,Math.max(0,p)))}px) scale(${lerp(0.75,1,Math.min(1.12,Math.max(0,p)))})`;
+    });
+    $('eq-underline').style.width=(470*seg(t,14.15,14.85))+'px';
+    const pieP=seg(t,11.6,14.2);
+    $('pie-inner').style.transform=`translateX(${lerp(-560,0,easeOutCubic(pieP))}px)`;
+    $('pie-inner').style.opacity=seg(t,11.6,12.0);
+    $('pie-row').style.opacity=seg(t,11.6,12.0);
+    // tutor bars
+    const speaking = t>7.6&&t<15.8;
+    waveBars.forEach((b,i)=>{
+      const h=speaking?(9+17*Math.abs(Math.sin(t*5.5+i*1.3))):6;
+      b.style.height=h+'px';
+    });
+    // mic pill
+    const micOn=t>=14.5;
+    $('mic-pill').className=micOn?'on':'';
+    $('mic-pill').id='mic-pill';
+    $('mic-pill-text').textContent=micOn?'Mic on — tap to mute':'Mic muted — tap to unmute';
+    const micPop=easeOutBack(seg(t,14.5,14.95));
+    $('mic-pill').style.transform=`translateX(-50%) scale(${lerp(0.8,1,Math.min(1.12,Math.max(0,micPop)))})`;
+    // student tick draws
+    const tickP=seg(t,15.0,15.7);
+    tickPath.style.strokeDashoffset=String(tickLen*(1-tickP));
+    // board camera pan right following content
+    $('board-scroll').style.transform=`translateX(${-45*easeInOutCubic(seg(t,14.6,16.4))*(1-roomP)}px)`;
+
+    // --- ROOM ---
+    const rpVis=seg(t,16.1,16.7);
+    $('room-panel').style.opacity=rpVis;
+    let count=0;
+    const flash = t>=22.35&&t<23.05;
+    tiles.forEach((el,i)=>{
+      const st=16.35+i*0.12;
+      if(t>=st) count++;
+      const p=easeOutBack(seg(t,st,st+0.38));
+      el.style.opacity=seg(t,st,st+0.1);
+      el.style.transform=`scale(${lerp(0.4,1,Math.min(1.15,Math.max(0,p)))}) translateY(${lerp(16,0,Math.min(1,Math.max(0,p)))}px)`;
+      el.style.borderColor=flash?'#B42332':'#2e332e';
+      el.style.boxShadow=flash?'0 0 0 2px #B42332':'none';
+    });
+    $('counter-num').textContent=String(count);
+    const landed = t>=21.9;
+    $('counter-word').textContent=landed?'· You + 39 students':'';
+    const lp=easeOutBack(seg(t,21.9,22.4));
+    $('room-count').style.transform=`scale(${landed?lerp(0.85,1,Math.min(1.12,Math.max(0,lp))):1})`;
+    $('sync-note').style.opacity=seg(t,22.4,22.9);
+
+    // reactions + feel line (restraint: 6 ticks)
+    reacts.forEach((el,i)=>{
+      const p=easeOutBack(seg(t,23.7+i*0.2,24.1+i*0.2));
+      el.style.opacity=seg(t,23.7+i*0.2,23.85+i*0.2);
+      el.style.transform=`scale(${lerp(0.4,1,Math.min(1.15,Math.max(0,p)))})`;
+    });
+    feelSpans.forEach((el,i)=>{
+      const st=23.5+i*0.5;
+      const p=easeOutBack(seg(t,st,st+0.35));
+      el.style.opacity=seg(t,st,st+0.1);
+      el.style.transform=`translateY(${lerp(20,0,Math.min(1,Math.max(0,p)))}px) scale(${lerp(0.7,1,Math.min(1.12,Math.max(0,p)))})`;
+    });
+
+    // --- END CARD ---
+    const endOp=seg(t,26.5,27.1);
+    $('end').style.opacity=endOp;
+    logoSpans.forEach((el,i)=>{
+      const p=easeOutBack(seg(t,27.05+i*0.09,27.5+i*0.09));
+      el.style.opacity=seg(t,27.05+i*0.09,27.2+i*0.09);
+      el.style.transform=`translateY(${lerp(30,0,Math.min(1,Math.max(0,p)))}px) scale(${lerp(0.6,1,Math.min(1.12,Math.max(0,p)))})`;
+    });
+    $('logo-underline').style.width=(345*seg(t,27.7,28.4))+'px';
+    const ctaP=easeOutBack(seg(t,28.15,28.65));
+    $('cta').style.transform=`scale(${lerp(0.7,1,Math.min(1.15,Math.max(0,ctaP)))})`;
+    $('tagline').style.opacity=seg(t,27.6,28.1);
+    $('url').style.opacity=seg(t,28.4,28.9);
+    [['cta-ring-a',0],['cta-ring-b',0.35]].forEach(([id,off])=>{
+      const rp=seg(t,28.25+off,29.5+off), el=$(id);
+      el.style.opacity=(rp>0&&rp<1)?String(0.8*(1-rp)):'0';
+      el.style.transform=`scale(${1+rp*1.7})`;
+    });
+
+    // caption
+    let cap='';
+    for(const [ct,txt] of captions){ if(t>=ct) cap=txt; }
+    if(cap!==lastCaption){ $('caption').textContent=cap; lastCaption=cap; }
+  };
+  window.__setTime(0);
+})();
+</script>
+</body>
+</html>
