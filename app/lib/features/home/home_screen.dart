@@ -558,21 +558,23 @@ class _HomeScreenState extends State<HomeScreen> {
     await widget.storage.markLessonOpened(id);
     if (mounted) setState(() {});
     final status = (lesson['status'] as String? ?? '').toLowerCase();
+    // Continue means re-enter the live classroom (even for ended sessions).
+    // The backend reopens ended lessons in place so board/transcript context
+    // is preserved and the tutor can pick up where the session left off.
     if (status == 'completed' || status == 'abandoned') {
-      // Closed sessions never re-enter a live tutor session; the saved
-      // board stays readable instead.
-      if (!mounted) return;
-      await Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => LessonBoardScreen(
-            config: widget.config,
-            storage: widget.storage,
-            lessonId: id,
-            title: _lessonTitle(lesson),
-          ),
-        ),
-      );
-      return;
+      // Best-effort reopen so the session is live before WS connect.
+      try {
+        final token = widget.storage.token;
+        await http.post(
+          widget.config.apiUri('/lessons/$id/resume'),
+          headers: <String, String>{
+            'Content-Type': 'application/json',
+            if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+          },
+        );
+      } catch (_) {
+        // WS connect also reopens ended sessions; ignore transient failures.
+      }
     }
     widget.onStartLesson(id);
   }

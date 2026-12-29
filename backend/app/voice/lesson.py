@@ -511,13 +511,19 @@ class LessonVoiceSession:
                 await self.websocket.close(code=CLOSE_FORBIDDEN)
                 return False
             if lesson.status in {"completed", "abandoned"}:
-                await _send_error(
-                    self.websocket,
-                    "conflict",
-                    "This session has ended and cannot be reopened.",
-                )
-                await self.websocket.close(code=CLOSE_LESSON_ENDED)
-                return False
+                # The student explicitly chose to continue an ended session.
+                # Reopen it in place so board state/transcript/checkpoint are
+                # preserved and the live tutor can resume with full context.
+                previous_status = lesson.status
+                lesson.status = "live"
+                lesson.ended_at = None
+                lesson.last_activity_at = datetime.now(timezone.utc)
+                lesson.session_metadata = {
+                    **(lesson.session_metadata or {}),
+                    "reopened_at": datetime.now(timezone.utc).isoformat(),
+                    "reopened_from_status": previous_status,
+                }
+                await db.flush()
             self.student_id = student.id
             self.student_display_name = str(getattr(student, "display_name", "") or "")
         return True

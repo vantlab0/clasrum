@@ -108,7 +108,11 @@ class _RegisterScreenState extends State<RegisterScreen> {
     if (_loading) return;
     FocusScope.of(context).unfocus();
     setState(() => _error = null);
-    if (!_formKey.currentState!.validate()) return;
+    final valid = _formKey.currentState!.validate();
+    if (!valid) {
+      setState(() => _error = 'Please complete the highlighted fields to create your account.');
+      return;
+    }
 
     final auth = AuthScope.maybeOf(context)?.authService;
     if (auth == null) {

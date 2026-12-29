@@ -387,15 +387,20 @@ async def resume_lesson(
 
     Returns ``(lesson, board_snapshot, transcript_cursor, needs_notes_prompt)``.
 
-    Ended lessons (completed/abandoned) are permanently closed: resuming one
-    for a live session is a conflict. Their board/transcript remain readable
-    through the normal GET endpoints.
+    Ended lessons can be continued: reopen in place so board/transcript/
+    checkpoint context is preserved and the tutor can pick up where it left off.
     """
+    reopened_from = None
     if lesson.status in ENDED_STATUSES:
-        raise errors.conflict(
-            "This session has ended and cannot be reopened.",
-            details={"lesson_id": lesson.id, "status": lesson.status},
-        )
+        reopened_from = lesson.status
+        lesson.status = LessonStatus.PAUSED
+        lesson.ended_at = None
+        meta = dict(lesson.session_metadata or {})
+        meta.update({
+            "reopened_at": utcnow().isoformat(),
+            "reopened_from_status": reopened_from,
+        })
+        lesson.session_metadata = meta
     prompt = await needs_notes_prompt(db, lesson)
     state = await graph_service.load_lesson_state(lesson.id)
     if state is None:
