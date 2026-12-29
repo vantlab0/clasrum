@@ -906,6 +906,8 @@ class CreateRoomRequest(WireModel):
 
 class RoomSummary(WireModel):
     id: str
+    host_student_id: str = ""
+    role: str | None = None
     topic: str
     subject_category: str | None = None
     learning_level: str

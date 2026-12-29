@@ -97,10 +97,11 @@ async def _ensure_host_membership(db: AsyncSession, room: Room) -> RoomMember:
     return member
 
 
-def _room_summary(room: Room, *, participant_count: int = 0) -> dtos.RoomSummary:
+def _room_summary(room: Room, *, participant_count: int = 0, role: str | None = None) -> dtos.RoomSummary:
     return dtos.RoomSummary(
         id=room.id,
         host_student_id=room.host_student_id,
+        role=role,
         topic=room.topic,
         subject_category=room.subject_category,
         learning_level=room.learning_level,
@@ -124,8 +125,15 @@ def _room_summary(room: Room, *, participant_count: int = 0) -> dtos.RoomSummary
     )
 
 
-async def room_to_summary(db: AsyncSession, room: Room) -> dtos.RoomSummary:
-    return _room_summary(room, participant_count=await _active_member_count(db, room.id))
+async def room_to_summary(db: AsyncSession, room: Room, *, viewer_id: str | None = None) -> dtos.RoomSummary:
+    role = None
+    if viewer_id:
+        if viewer_id == room.host_student_id:
+            role = "host"
+        else:
+            member = await get_room_member(db, room.id, viewer_id)
+            role = member.role if member and member.status in _ACTIVE_MEMBER_STATUSES else None
+    return _room_summary(room, participant_count=await _active_member_count(db, room.id), role=role)
 
 
 async def room_to_detail(db: AsyncSession, room: Room) -> dtos.RoomDetail:
@@ -193,7 +201,7 @@ async def list_rooms(db: AsyncSession, student: User) -> dtos.RoomListResponse:
     scheduled: list[dtos.RoomSummary] = []
     recent: list[dtos.RoomSummary] = []
     for room in rooms:
-        summary = await room_to_summary(db, room)
+        summary = await room_to_summary(db, room, viewer_id=student.id)
         if room.status in _SCHEDULED_STATUSES:
             scheduled.append(summary)
         else:
