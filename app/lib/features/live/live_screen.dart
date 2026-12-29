@@ -2380,9 +2380,9 @@ class _LiveScreenState extends State<LiveScreen>
 
   void _evaluateVad(DateTime now) {
     if (_micPhase != _MicPhase.listening || _submittingTurn) return;
-    // Always-on passive listening: keep mic open continuously. Do not
-    // auto-finish/stop on silence or max duration; server/VAD turn signals
-    // or explicit user mute control the lifecycle.
+    // Always-on mic: while unmuted/continuous, keep capture open.
+    // No local silence/max-duration auto-stop or discard/restart cycle.
+    if (_micContinuous && !_micMuted) return;
     if (_micPassiveListen) return;
     if (_serverVadEnabled && _micGestureEnabled) {
       // Continuous provider-VAD mode: the provider segments speech and its
@@ -2431,9 +2431,6 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: true, silent: true);
       await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
-      if (!_micMuted && _micContinuous && _autoMicEnabled && !_endingSession && !_connecting && _micPhase == _MicPhase.idle && !_submittingTurn) {
-        unawaited(_activateMic(passive: true));
-      }
       return;
     }
     if (!_speechDetected && _micGate.peakLevel < 0.08) {
@@ -2446,9 +2443,6 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: true, silent: true);
       await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
-      if (!_micMuted && _micContinuous && _autoMicEnabled && !_endingSession && !_connecting && _micPhase == _MicPhase.idle && !_submittingTurn) {
-        unawaited(_activateMic(passive: true));
-      }
       return;
     }
     _submittingTurn = true;
