@@ -34,7 +34,7 @@ void main() {
     expect(permissionAt, greaterThan(activateStart));
     expect(interruptAt, greaterThan(permissionAt),
         reason: 'a denied mic must not cancel a healthy tutor turn');
-    expect(liveScreen, contains('Microphone permission is required to speak.'));
+    expect(liveScreen, contains('Microphone permission is required. Tap mic to unmute and retry.'));
   });
 
   test('full board continues the continuous world instead of paging', () {

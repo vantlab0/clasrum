@@ -81,10 +81,10 @@ class MicCaptureGate {
     required double tutorLevel,
     required bool serverVad,
   }) {
-    final base = serverVad ? 0.4 : 0.18;
+    final base = serverVad ? 0.55 : 0.28;
     final level =
         tutorLevel.isFinite ? tutorLevel.clamp(0.0, 1.0) : 0.0;
-    final echoFloor = level * (serverVad ? 0.9 : 0.65);
+    final echoFloor = level * (serverVad ? 1.0 : 0.75);
     return echoFloor > base ? echoFloor : base;
   }
 

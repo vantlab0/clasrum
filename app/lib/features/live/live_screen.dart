@@ -212,9 +212,9 @@ class _LiveScreenState extends State<LiveScreen>
   StreamSubscription<String>? _errSub;
   StreamSubscription<RealtimeMessage>? _msgSub;
 
-  static const Duration _silenceThreshold = Duration(milliseconds: 1400);
+  static const Duration _silenceThreshold = Duration(milliseconds: 1800);
   static const Duration _maxListeningDuration = Duration(seconds: 20);
-  static const double _speechDbThreshold = -52; // sensitive to quiet voices
+  static const double _speechDbThreshold = -48; // earpiece-friendly, still above noise floor
   /// Acoustic echo-decay after native output drains before mic re-opens.
   /// Keep this generous to prevent tutor speaker audio from being picked up.
   static const Duration defaultEchoDecay = Duration(milliseconds: 1200);
@@ -222,7 +222,7 @@ class _LiveScreenState extends State<LiveScreen>
   /// Short residual decay after an explicit barge-in: playback was stopped
   /// (not drained naturally), so only the room tail remains. Frames are
   /// gated (not forwarded) during it while the recorder is already running.
-  static const Duration bargeInEchoDecay = Duration(milliseconds: 300);
+  static const Duration bargeInEchoDecay = Duration(milliseconds: 500);
 
   /// Configurable acoustic echo-decay period (Dart API; not user UI).
   Duration echoDecay = defaultEchoDecay;
@@ -232,7 +232,7 @@ class _LiveScreenState extends State<LiveScreen>
   static const int _minSpeechWindows = 3;
 
   /// Extra confidence margin above the noise floor for genuine speech.
-  static const double _speechConfidenceMarginDb = 6.0;
+  static const double _speechConfidenceMarginDb = 8.0;
 
   @override
   void initState() {
@@ -2150,7 +2150,7 @@ class _LiveScreenState extends State<LiveScreen>
           tutorLevel: _tutorAudioLevel,
           serverVad: _serverVadEnabled,
         );
-        final bargeWindowsNeeded = _serverVadEnabled ? 3 : 2;
+        final bargeWindowsNeeded = _serverVadEnabled ? 4 : 3;
         // Do not locally interrupt AI during passive/unmuted listening; let
         // server VAD handle turn-taking to avoid false echo-triggered cracks.
         if (!_micPassiveListen &&
@@ -2380,6 +2380,10 @@ class _LiveScreenState extends State<LiveScreen>
 
   void _evaluateVad(DateTime now) {
     if (_micPhase != _MicPhase.listening || _submittingTurn) return;
+    // Always-on passive listening: keep mic open continuously. Do not
+    // auto-finish/stop on silence or max duration; server/VAD turn signals
+    // or explicit user mute control the lifecycle.
+    if (_micPassiveListen) return;
     if (_serverVadEnabled && _micGestureEnabled) {
       // Continuous provider-VAD mode: the provider segments speech and its
       // speech_stopped drives turn boundaries (mic.lock -> reopen). Local
@@ -2427,6 +2431,9 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: true, silent: true);
       await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
+      if (!_micMuted && _micContinuous && _autoMicEnabled && !_endingSession && !_connecting && _micPhase == _MicPhase.idle && !_submittingTurn) {
+        unawaited(_activateMic(passive: true));
+      }
       return;
     }
     if (!_speechDetected && _micGate.peakLevel < 0.08) {
@@ -2439,6 +2446,9 @@ class _LiveScreenState extends State<LiveScreen>
       await _stopMic(discard: true, silent: true);
       await _releaseRoomSpeakingLease();
       if (mounted) setState(() => _micPhase = _MicPhase.idle);
+      if (!_micMuted && _micContinuous && _autoMicEnabled && !_endingSession && !_connecting && _micPhase == _MicPhase.idle && !_submittingTurn) {
+        unawaited(_activateMic(passive: true));
+      }
       return;
     }
     _submittingTurn = true;
