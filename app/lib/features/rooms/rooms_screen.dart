@@ -693,15 +693,17 @@ class _RoomsScreenState extends State<RoomsScreen> {
                   final hostId = (room['host_student_id'] as String? ?? '');
                   final isHost = role == 'host' || (_myId != null && _myId!.isNotEmpty && hostId == _myId);
                   final isLive = status == 'live';
-                  final ended = status == 'ended' || status == 'completed';
+                  final ended = status == 'ended' || status == 'completed' || status == 'cancelled';
+                  final hasLesson = (room['lesson_id']?.toString().isNotEmpty ?? false);
+                  final canOpenParticipant = !isHost && isLive && hasLesson;
                   return _RoomCard(
                     room: room,
                     scheduleLabel: _formatSchedule(room),
                     highlighted: room['id'] == _highlightRoomId,
                     onCopyInvite: () => _copyInvite(room),
                     onCancel: null,
-                    onStart: isHost && ended && (room['lesson_id']?.toString().isNotEmpty ?? false) ? () => _openRoom(room) : null,
-                    onOpen: (!isHost && isLive) ? () => _openRoom(room) : null,
+                    onStart: isHost && !isLive && hasLesson && ended ? () => _openRoom(room) : null,
+                    onOpen: (isHost && isLive && hasLesson) || canOpenParticipant ? () => _openRoom(room) : null,
                     onMembers: () => _showMembers(room),
                     onEnd: isLive && isHost ? () => _endRoom(room) : null,
                   );
