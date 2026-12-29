@@ -434,11 +434,14 @@ def generate_offline(context: NoteContext) -> NotesResult:
 # ---------------------------------------------------------------------------
 
 _NOTES_SYSTEM_PROMPT = (
-    "You are an expert tutor writing structured lesson notes for a student. "
-    "Use ONLY the lesson plan, transcript and board content supplied by the "
-    "user. Never invent facts, definitions, dates or examples that are not "
-    "grounded in that material. Write clear study notes in the requested JSON "
-    "schema. Return JSON only, with no markdown fences and no commentary."
+    "You are an expert tutor writing structured, beautiful lesson notes for a student. "
+    "Use ONLY the lesson plan, transcript and board content supplied by the user. "
+    "Never invent facts, definitions, dates or examples that are not grounded in that material. "
+    "Make every section/page feel complete and worth reading: avoid tiny or half-empty sections. "
+    "Use clear markdown in body: short paragraphs, bullet lists, tables when useful, and ==highlight== for key terms. "
+    "Use LaTeX for math (inline $...$ in body when needed, or the latex field for a key equation). "
+    "When a simple visual genuinely helps, include diagram_svg as a small self-contained valid SVG (no external images/fonts/scripts). "
+    "Return JSON only, with no markdown fences and no commentary."
 )
 
 _NOTES_JSON_SCHEMA = {
@@ -464,6 +467,7 @@ _NOTES_JSON_SCHEMA = {
                     "heading": {"type": "string"},
                     "body": {"type": "string"},
                     "latex": {"type": ["string", "null"]},
+                    "diagram_svg": {"type": ["string", "null"]},
                 },
             },
         },
@@ -521,10 +525,11 @@ def _build_user_prompt(context: NoteContext, settings: Settings) -> str:
         f"Board content (element_id | type | text):\n{board_text or '(empty board)'}\n\n"
         f"Assessment records:\n{chr(10).join(assessment_lines) or '(none)'}\n\n"
         f"Transcript:\n{transcript_text or '(no transcript)'}\n\n"
-        "Return JSON with: a short title; 3-8 sections (heading + markdown body, "
-        "optional latex for a single equation); 3-6 key takeaways; 3-6 revision "
-        "questions; and board_references containing the element_id values your "
-        "notes cite. Only cite element ids that appear in the board content."
+        "Return JSON with: a short title; 4-8 content sections; 3-6 key takeaways; 3-6 revision questions; "
+        "and board_references containing element_id values you cite (only ids from board content). "
+        "Each section must have heading + substantial markdown body (fill the page: explanation, examples, bullets, and/or a table). "
+        "Use ==highlight== for key terms. Include LaTeX when useful (inline $...$ and/or latex field for a key equation). "
+        "When helpful include diagram_svg with a simple self-contained valid SVG (labels/shapes/arrows), otherwise null."
     )
 
 
@@ -575,8 +580,15 @@ def _normalise_payload(
         latex = raw.get("latex")
         if latex is not None and not isinstance(latex, str):
             latex = None
+        diagram_svg = raw.get("diagram_svg")
+        if diagram_svg is not None and not isinstance(diagram_svg, str):
+            diagram_svg = None
+        if isinstance(diagram_svg, str):
+            diagram_svg = diagram_svg.strip()[:20000] or None
+            if diagram_svg and "<svg" not in diagram_svg.lower():
+                diagram_svg = None
         sections.append(
-            {"heading": heading, "body": body, "latex": latex or None}
+            {"heading": heading, "body": body, "latex": latex or None, "diagram_svg": diagram_svg}
         )
     if not sections:
         raise NotesGenerationError("notes model returned no usable sections")

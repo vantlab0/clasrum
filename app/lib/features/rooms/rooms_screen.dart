@@ -36,6 +36,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
   List<Map<String, dynamic>> _scheduled = const <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _recent = const <Map<String, dynamic>>[];
   String? _highlightRoomId;
+  String? _myId;
 
   @override
   void initState() {
@@ -96,18 +97,28 @@ class _RoomsScreenState extends State<RoomsScreen> {
       _error = null;
     });
     try {
-      final response = await http.get(
-        widget.config.apiUri('/rooms'),
-        headers: await _authHeaders(),
-      );
+      final headers = await _authHeaders();
+      final results = await Future.wait<http.Response>([
+        http.get(widget.config.apiUri('/rooms'), headers: headers),
+        http.get(widget.config.apiUri('/me'), headers: headers),
+      ]);
+      final response = results[0];
+      final meRes = results[1];
       if (response.statusCode != 200) {
         throw _apiError(response);
       }
       final data = _decodeBody(response);
+      String? myId;
+      if (meRes.statusCode == 200) {
+        final me = _decodeBody(meRes);
+        final id = me['id']?.toString();
+        if (id != null && id.isNotEmpty) myId = id;
+      }
       if (!mounted) return;
       setState(() {
         _scheduled = _roomList(data['scheduled']);
         _recent = _roomList(data['recent']);
+        _myId = myId ?? _myId;
         _loading = false;
       });
     } catch (e) {
@@ -437,7 +448,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final lessonId = (room['lesson_id'] as String? ?? '').trim();
     final role = await _myRole(room);
     if (!mounted) return;
-    final isHost = role == 'host';
+    final hostId = (room['host_student_id'] as String? ?? '').trim();
+    final isHost = role == 'host' || (_myId != null && _myId!.isNotEmpty && hostId == _myId);
     final isLive = status == 'live';
     final ended = status == 'ended' || status == 'completed' || status == 'cancelled';
 
@@ -650,7 +662,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 Builder(builder: (context) {
                   final role = (room['role'] as String? ?? '').toLowerCase();
                   final status = (room['status'] as String? ?? '').toLowerCase();
-                  final isHost = role == 'host';
+                  final hostId = (room['host_student_id'] as String? ?? '');
+                  final isHost = role == 'host' || (_myId != null && _myId!.isNotEmpty && hostId == _myId);
                   final isLive = status == 'live';
                   return _RoomCard(
                     room: room,
@@ -677,7 +690,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
                 Builder(builder: (context) {
                   final role = (room['role'] as String? ?? '').toLowerCase();
                   final status = (room['status'] as String? ?? '').toLowerCase();
-                  final isHost = role == 'host';
+                  final hostId = (room['host_student_id'] as String? ?? '');
+                  final isHost = role == 'host' || (_myId != null && _myId!.isNotEmpty && hostId == _myId);
                   final isLive = status == 'live';
                   final ended = status == 'ended' || status == 'completed';
                   return _RoomCard(
@@ -686,7 +700,8 @@ class _RoomsScreenState extends State<RoomsScreen> {
                     highlighted: room['id'] == _highlightRoomId,
                     onCopyInvite: () => _copyInvite(room),
                     onCancel: null,
-                    onOpen: (isLive || (isHost && ended)) ? () => _openRoom(room) : null,
+                    onStart: isHost && ended && (room['lesson_id']?.toString().isNotEmpty ?? false) ? () => _openRoom(room) : null,
+                    onOpen: (!isHost && isLive) ? () => _openRoom(room) : null,
                     onMembers: () => _showMembers(room),
                     onEnd: isLive && isHost ? () => _endRoom(room) : null,
                   );
@@ -954,7 +969,7 @@ class _RoomCard extends StatelessWidget {
                 FilledButton(
                     onPressed: onStart,
                     style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-                    child: Text(status == 'live' ? 'Continue session' : 'Start class')),
+                    child: Text((status == 'live' || status == 'ended' || status == 'completed') ? 'Continue session' : 'Start session')),
               if (onOpen != null)
                 FilledButton(
                     onPressed: onOpen,

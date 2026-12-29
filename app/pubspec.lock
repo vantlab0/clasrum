@@ -448,6 +448,14 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "3.0.0"
+  page_turn_animation:
+    dependency: "direct main"
+    description:
+      name: page_turn_animation
+      sha256: be1f63ea773e2fccab6dcc1d06ac6f02372fddb0071e362a6095ea03da6d1828
+      url: "https://pub.dev"
+    source: hosted
+    version: "1.1.1"
   path:
     dependency: transitive
     description:

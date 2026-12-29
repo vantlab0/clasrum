@@ -3,7 +3,8 @@ import 'dart:convert' as convert;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
-import 'package:flutter_math_fork/flutter_math.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'package:page_turn_animation/page_turn_animation.dart';
 import '../../core/widgets/translucent_popup.dart';
 import 'package:http/http.dart' as http;
 
@@ -1569,10 +1570,16 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   @override
   Widget build(BuildContext context) {
     final title = _note?['title'] as String? ?? widget.title ?? 'Lesson Notes';
+    const accent = Color(0xFFD64545);
     return Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: const Color(0xFFF7F4F4),
       appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+        backgroundColor: Colors.white.withValues(alpha: 0.88),
+        surfaceTintColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        foregroundColor: const Color(0xFF1F1A1A),
+        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFF1F1A1A), fontWeight: FontWeight.w700)),
         actions: _editing
             ? <Widget>[
                 TextButton(
@@ -1582,7 +1589,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
                             _editing = false;
                             _saveError = null;
                           }),
-                  child: const Text('Cancel'),
+                  child: const Text('Cancel', style: TextStyle(color: accent)),
                 ),
                 TextButton(
                   onPressed: _saving ? null : _save,
@@ -1590,16 +1597,16 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
                       ? const SizedBox(
                           width: 16,
                           height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: accent),
                         )
-                      : const Text('Save'),
+                      : const Text('Save', style: TextStyle(color: accent, fontWeight: FontWeight.w700)),
                 ),
               ]
             : <Widget>[
                 IconButton(
                   tooltip: 'Edit note',
                   onPressed: () => setState(() => _editing = true),
-                  icon: const Icon(Icons.edit_outlined),
+                  icon: const Icon(Icons.edit_outlined, color: accent),
                 ),
               ],
       ),
@@ -1632,6 +1639,18 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
     }
     final sections = (note['sections'] as List?)?.cast<dynamic>() ?? const <dynamic>[];
     final markdown = note['content_markdown'] as String? ?? '';
+    final hasSectionPages = !_editing && sections.isNotEmpty;
+    if (hasSectionPages) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Expanded(child: _reader(sections, markdown)),
+          ],
+        ),
+      );
+    }
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
       child: SizedBox(
@@ -1665,10 +1684,9 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   Widget _metaRow(Map<String, dynamic> note) {
     final parts = <String>[
       if ((note['subject']?.toString() ?? '').isNotEmpty) note['subject'].toString(),
-      if ((note['updated_at']?.toString() ?? '').isNotEmpty)
-        'Updated ${note['updated_at'].toString().substring(0, 10)}',
       if ((note['status']?.toString() ?? '').isNotEmpty) note['status'].toString(),
     ];
+    if (parts.isEmpty) return const SizedBox.shrink();
     return Text(
       parts.join(' · '),
       style: const TextStyle(color: AppColors.muted, fontSize: 11.5),
@@ -1694,9 +1712,10 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
         TextField(
           controller: _titleController,
           enabled: !_saving,
-          style: const TextStyle(color: AppColors.white, fontSize: 20, fontWeight: FontWeight.w600),
+          style: const TextStyle(color: Color(0xFF1F1A1A), fontSize: 20, fontWeight: FontWeight.w600),
           decoration: const InputDecoration(
             labelText: 'Title',
+            labelStyle: TextStyle(color: Color(0xFF8A7F7F)),
             border: InputBorder.none,
             enabledBorder: InputBorder.none,
             focusedBorder: InputBorder.none,
@@ -1704,7 +1723,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
           ),
         ),
         const SizedBox(height: 8),
-        const Divider(color: AppColors.border, height: 1),
+        const Divider(color: Color(0x1AD64545), height: 1),
         const SizedBox(height: 12),
         TextField(
           controller: _contentController,
@@ -1712,7 +1731,7 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
           minLines: 16,
           maxLines: null,
           keyboardType: TextInputType.multiline,
-          style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75),
+          style: const TextStyle(color: Color(0xFF1F1A1A), fontSize: 16, height: 1.75),
           decoration: const InputDecoration(
             hintText: 'Write your note...',
             border: InputBorder.none,
@@ -1807,85 +1826,94 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
   }
 }
 
-/// Reader for a note's sections.
-///
-/// Two or more sections become horizontally swipeable pages with a
-/// fade/scale transition; each page scrolls vertically on its own. A single
-/// section keeps the plain vertical rendering.
-class _SectionsView extends StatefulWidget {
+/// Full-page note reader with realistic page-turn swipe effect.
+class _SectionsView extends StatelessWidget {
   const _SectionsView({required this.sections});
   final List<dynamic> sections;
-  @override
-  State<_SectionsView> createState() => _SectionsViewState();
-}
 
-class _SectionsViewState extends State<_SectionsView> {
-  int _index = 0;
-  List<Map<String, dynamic>> get _sections => widget.sections
+  List<Map<String, dynamic>> get _sections => sections
       .whereType<Map<Object?, Object?>>()
-      .map((raw) => Map<String, dynamic>.from(raw)).toList(growable: false);
+      .map((raw) => Map<String, dynamic>.from(raw))
+      .toList(growable: false);
 
   @override
   Widget build(BuildContext context) {
-    final sections = _sections;
-    if (sections.isEmpty) return const Text('No note content available.', style: TextStyle(color: AppColors.muted));
-    return LayoutBuilder(builder: (context, constraints) {
-      final wide = constraints.maxWidth >= 900;
-      final h = (MediaQuery.of(context).size.height * 0.72).clamp(420.0, 900.0);
-      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: <Widget>[
-        Row(children: [
-          Text('Section ${_index + 1} of ${sections.length}', style: const TextStyle(color: AppColors.muted, fontSize: 12, fontWeight: FontWeight.w600)),
-          const Spacer(),
-          IconButton(tooltip: 'Previous', onPressed: _index > 0 ? () => setState(() => _index -= 1) : null, icon: const Icon(Icons.chevron_left, color: AppColors.white)),
-          IconButton(tooltip: 'Next', onPressed: _index < sections.length - 1 ? () => setState(() => _index += 1) : null, icon: const Icon(Icons.chevron_right, color: AppColors.white)),
-        ]),
-        const SizedBox(height: 8),
-        SizedBox(
-          height: h,
-          child: PageView.builder(
-            itemCount: sections.length,
-            onPageChanged: (i) => setState(() => _index = i),
-            itemBuilder: (context, i) {
-              final section = sections[i];
-              final heading = section['heading'] as String?;
-              final body = section['body'] as String? ?? '';
-              final latex = section['latex'] as String?;
-              return AnimatedSwitcher(
-                duration: const Duration(milliseconds: 250),
-                child: SingleChildScrollView(
-                  key: ValueKey<int>(i),
-                  padding: EdgeInsets.symmetric(horizontal: wide ? 24 : 4, vertical: 8),
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text('${i + 1}/${sections.length}', style: TextStyle(color: Colors.white.withValues(alpha: 0.35), fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 1.2)),
-                    if (heading != null && heading.trim().isNotEmpty) ...[
-                      const SizedBox(height: 8),
-                      Text(heading, style: const TextStyle(color: AppColors.white, fontSize: 28, fontWeight: FontWeight.w700, height: 1.2)),
-                    ],
-                    const SizedBox(height: 16),
-                    if (body.trim().isNotEmpty) _BodyText(body),
-                    if (latex != null && latex.trim().isNotEmpty) ...[
-                      const SizedBox(height: 14),
-                      Container(
-                        width: double.infinity, padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
-                        child: SingleChildScrollView(scrollDirection: Axis.horizontal,
-                          child: Math.tex(latex, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
-                            onErrorFallback: (_) => SelectableText(latex, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace')))),
+    final items = _sections;
+    if (items.isEmpty) {
+      return const Text('No note content available.', style: TextStyle(color: AppColors.muted));
+    }
+    const accent = Color(0xFFD64545);
+    return SizedBox.expand(
+      child: PageTurnView.builder(
+        itemCount: items.length,
+        style: const PageTurnStyle(backgroundColor: Color(0xFFF7F4F4)),
+        itemBuilder: (context, i) {
+          final section = items[i];
+          final heading = section['heading'] as String?;
+          final body = section['body'] as String? ?? '';
+          final latex = section['latex'] as String?;
+          final diagramSvg = section['diagram_svg'] as String?;
+          return Container(
+            color: const Color(0xFFF7F4F4),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(8, 10, 8, 28),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    height: 4,
+                    width: 56,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(99)),
+                  ),
+                  if (heading != null && heading.trim().isNotEmpty) ...[
+                    Text(
+                      heading,
+                      style: const TextStyle(
+                        color: Color(0xFF1F1A1A),
+                        fontSize: 30,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
                       ),
-                    ],
-                  ]),
-                ),
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 14),
-        Row(mainAxisAlignment: MainAxisAlignment.center, children: List<Widget>.generate(sections.length, (i) {
-          final active = i == _index;
-          return AnimatedContainer(duration: const Duration(milliseconds: 220), margin: const EdgeInsets.symmetric(horizontal: 4), width: active ? 20 : 7, height: 7, decoration: BoxDecoration(color: active ? Colors.white : Colors.white24, borderRadius: BorderRadius.circular(99)));
-        })),
-      ]);
-    });
+                    ),
+                    const SizedBox(height: 14),
+                  ],
+                  if (body.trim().isNotEmpty) _BodyText(body, dark: true),
+                  if (diagramSvg != null && diagramSvg.trim().isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    _DiagramBlock(svg: diagramSvg),
+                  ],
+                  if (latex != null && latex.trim().isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.72),
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0x1AD64545)),
+                      ),
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Math.tex(
+                          latex,
+                          mathStyle: MathStyle.display,
+                          textStyle: const TextStyle(color: Color(0xFF1F1A1A), fontSize: 18),
+                          onErrorFallback: (_) => SelectableText(
+                            latex,
+                            style: const TextStyle(color: Color(0xFF1F1A1A), fontSize: 15, fontFamily: 'monospace'),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 
@@ -1932,8 +1960,47 @@ class _MenuItem extends StatelessWidget {
 }
 
 class _BodyText extends StatelessWidget {
-  const _BodyText(this.text);
+  const _BodyText(this.text, {this.dark = false});
   final String text;
+  final bool dark;
+
+  Color get _text => dark ? const Color(0xFF1F1A1A) : AppColors.white;
+  Color get _muted => dark ? const Color(0xFF5A5555) : AppColors.muted;
+  Color get _accent => const Color(0xFFD64545);
+
+  List<InlineSpan> _inlineSpans(String input, {TextStyle? base}) {
+    final style = base ?? TextStyle(color: _text, fontSize: 16, height: 1.75);
+    final spans = <InlineSpan>[];
+    final re = RegExp(r'(\*\*(.+?)\*\*|==(.*?)==|`(.+?)`|\$(.+?)\$)');
+    int start = 0;
+    for (final m in re.allMatches(input)) {
+      if (m.start > start) spans.add(TextSpan(text: input.substring(start, m.start), style: style));
+      final bold = m.group(2);
+      final hl = m.group(3);
+      final code = m.group(4);
+      final math = m.group(5);
+      if (bold != null) {
+        spans.add(TextSpan(text: bold, style: style.copyWith(fontWeight: FontWeight.w700)));
+      } else if (hl != null) {
+        spans.add(TextSpan(text: hl, style: style.copyWith(backgroundColor: _accent.withValues(alpha: 0.14), color: _text, fontWeight: FontWeight.w600)));
+      } else if (code != null) {
+        spans.add(TextSpan(text: code, style: style.copyWith(fontFamily: 'monospace', backgroundColor: _text.withValues(alpha: 0.06))));
+      } else if (math != null) {
+        spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Math.tex(math, mathStyle: MathStyle.text, textStyle: style.copyWith(fontSize: (style.fontSize ?? 16) * 0.95), onErrorFallback: (_) => Text(math, style: style.copyWith(fontFamily: 'monospace'))))));
+      }
+      start = m.end;
+    }
+    if (start < input.length) spans.add(TextSpan(text: input.substring(start), style: style));
+    if (spans.isEmpty) spans.add(TextSpan(text: input, style: style));
+    return spans;
+  }
+
+  Widget _richParagraph(String text, {TextStyle? base}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: SelectableText.rich(TextSpan(children: _inlineSpans(text, base: base))),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1947,7 +2014,7 @@ class _BodyText extends StatelessWidget {
       if (trimmed.startsWith('|') && i + 1 < lines.length && lines[i + 1].trim().contains('---')) {
         final tableLines = <String>[];
         while (i < lines.length && lines[i].trim().startsWith('|')) { tableLines.add(lines[i].trim()); i++; }
-        out.add(_MarkdownTable(tableLines));
+        out.add(_MarkdownTable(tableLines, dark: dark));
         out.add(const SizedBox(height: 10));
         continue;
       }
@@ -1972,10 +2039,10 @@ class _BodyText extends StatelessWidget {
         final expr = buf.toString().trim();
         if (expr.isNotEmpty) {
           out.add(Container(width: double.infinity, padding: const EdgeInsets.all(14), margin: const EdgeInsets.only(bottom: 10),
-            decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: Colors.white10)),
+            decoration: BoxDecoration(color: dark ? Colors.white.withValues(alpha: 0.72) : Colors.white.withValues(alpha: 0.04), borderRadius: BorderRadius.circular(14), border: Border.all(color: dark ? const Color(0x1AD64545) : Colors.white10)),
             child: SingleChildScrollView(scrollDirection: Axis.horizontal,
-              child: Math.tex(expr, mathStyle: MathStyle.display, textStyle: const TextStyle(color: AppColors.white, fontSize: 18),
-                onErrorFallback: (_) => SelectableText(expr, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace'))))));
+              child: Math.tex(expr, mathStyle: MathStyle.display, textStyle: TextStyle(color: _text, fontSize: 18),
+                onErrorFallback: (_) => SelectableText(expr, style: TextStyle(color: _text, fontSize: 15, fontFamily: 'monospace'))))));
         }
         continue;
       }
@@ -1990,9 +2057,9 @@ class _BodyText extends StatelessWidget {
             borderRadius: BorderRadius.circular(16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Image.network(url, fit: BoxFit.cover, width: double.infinity,
-                loadingBuilder: (context, child, progress) => progress == null ? child : Container(height: 180, color: Colors.white10, alignment: Alignment.center, child: const CircularProgressIndicator(strokeWidth: 2, color: Colors.white54)),
-                errorBuilder: (_, __, ___) => Container(height: 120, color: Colors.white10, alignment: Alignment.center, child: Text(alt.isEmpty ? 'Image' : alt, style: const TextStyle(color: AppColors.muted)))),
-              if (alt.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(alt, style: const TextStyle(color: AppColors.muted, fontSize: 12, fontStyle: FontStyle.italic))),
+                loadingBuilder: (context, child, progress) => progress == null ? child : Container(height: 180, color: dark ? Colors.black12 : Colors.white10, alignment: Alignment.center, child: CircularProgressIndicator(strokeWidth: 2, color: _accent)),
+                errorBuilder: (_, __, ___) => Container(height: 120, color: dark ? Colors.black12 : Colors.white10, alignment: Alignment.center, child: Text(alt.isEmpty ? 'Image' : alt, style: TextStyle(color: _muted)))),
+              if (alt.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 6), child: Text(alt, style: TextStyle(color: _muted, fontSize: 12, fontStyle: FontStyle.italic))),
             ]),
           ),
         ));
@@ -2002,7 +2069,7 @@ class _BodyText extends StatelessWidget {
       final headingMatch = RegExp(r'^(#{1,6})\s+(.*)$').firstMatch(trimmed);
       if (headingMatch != null) {
         final level = headingMatch.group(1)!.length;
-        out.add(Padding(padding: const EdgeInsets.only(top: 6, bottom: 8), child: Text(headingMatch.group(2)!.trim(), style: TextStyle(color: AppColors.white, fontSize: level <= 2 ? 22 : 18, fontWeight: FontWeight.w700, height: 1.25))));
+        out.add(Padding(padding: const EdgeInsets.only(top: 6, bottom: 8), child: Text(headingMatch.group(2)!.trim(), style: TextStyle(color: _text, fontSize: level <= 2 ? 22 : 18, fontWeight: FontWeight.w700, height: 1.25))));
         i++; continue;
       }
 
@@ -2014,8 +2081,8 @@ class _BodyText extends StatelessWidget {
           if (!isList) break;
           final clean = t.replaceFirst(RegExp(r'^([-*]|\d+\.)\s*'), '');
           out.add(Padding(padding: const EdgeInsets.only(left: 2, bottom: 8), child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            const Text('•  ', style: TextStyle(color: AppColors.muted, height: 1.7, fontSize: 16)),
-            Expanded(child: _InlineMathText(clean)),
+            Text('•  ', style: TextStyle(color: _accent, height: 1.7, fontSize: 16, fontWeight: FontWeight.w700)),
+            Expanded(child: SelectableText.rich(TextSpan(children: _inlineSpans(clean)))),
           ])));
           i++;
         }
@@ -2031,17 +2098,19 @@ class _BodyText extends StatelessWidget {
         para.write(t);
         i++;
       }
-      out.add(Padding(padding: const EdgeInsets.only(bottom: 10), child: _InlineMathText(para.toString())));
+      out.add(_richParagraph(para.toString()));
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: out);
   }
 }
 
 class _InlineMathText extends StatelessWidget {
-  const _InlineMathText(this.text);
+  const _InlineMathText(this.text, {this.dark = false});
   final String text;
+  final bool dark;
   @override
   Widget build(BuildContext context) {
+    final color = dark ? const Color(0xFF1F1A1A) : AppColors.white;
     final spans = <InlineSpan>[];
     final pattern = RegExp(r'(\\\((.+?)\\\)|\$(.+?)\$)');
     int start = 0;
@@ -2049,19 +2118,20 @@ class _InlineMathText extends StatelessWidget {
       if (m.start > start) spans.add(TextSpan(text: text.substring(start, m.start)));
       final math = (m.group(2) ?? m.group(3) ?? '').trim();
       if (math.isNotEmpty) {
-        spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Math.tex(math, mathStyle: MathStyle.text, textStyle: const TextStyle(color: AppColors.white, fontSize: 16), onErrorFallback: (_) => Text(math, style: const TextStyle(color: AppColors.white, fontSize: 15, fontFamily: 'monospace'))))));
+        spans.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 2), child: Math.tex(math, mathStyle: MathStyle.text, textStyle: TextStyle(color: color, fontSize: 16), onErrorFallback: (_) => Text(math, style: TextStyle(color: color, fontSize: 15, fontFamily: 'monospace'))))));
       }
       start = m.end;
     }
     if (start < text.length) spans.add(TextSpan(text: text.substring(start)));
-    if (spans.isEmpty) return SelectableText(text, style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75));
-    return SelectableText.rich(TextSpan(style: const TextStyle(color: AppColors.white, fontSize: 16, height: 1.75), children: spans));
+    if (spans.isEmpty) return SelectableText(text, style: TextStyle(color: color, fontSize: 16, height: 1.75));
+    return SelectableText.rich(TextSpan(style: TextStyle(color: color, fontSize: 16, height: 1.75), children: spans));
   }
 }
 
 class _MarkdownTable extends StatelessWidget {
-  const _MarkdownTable(this.lines);
+  const _MarkdownTable(this.lines, {this.dark = false});
   final List<String> lines;
+  final bool dark;
   List<String> _splitRow(String row) {
     var r = row.trim();
     if (r.startsWith('|')) r = r.substring(1);
@@ -2073,15 +2143,49 @@ class _MarkdownTable extends StatelessWidget {
     if (lines.isEmpty) return const SizedBox.shrink();
     final header = _splitRow(lines.first);
     final body = lines.length > 2 ? lines.sublist(2).map(_splitRow).toList() : <List<String>>[];
+    final border = dark ? const Color(0x1AD64545) : Colors.white12;
+    final inner = dark ? const Color(0x14000000) : Colors.white10;
+    final headBg = dark ? const Color(0x14D64545) : Colors.white.withValues(alpha: 0.06);
+    final text = dark ? const Color(0xFF1F1A1A) : AppColors.white;
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: SingleChildScrollView(scrollDirection: Axis.horizontal, child: Container(
-        decoration: BoxDecoration(border: Border.all(color: Colors.white12), borderRadius: BorderRadius.circular(12)),
-        child: Table(defaultColumnWidth: const IntrinsicColumnWidth(), border: TableBorder.symmetric(inside: const BorderSide(color: Colors.white10)), children: [
-          TableRow(decoration: BoxDecoration(color: Colors.white.withValues(alpha: 0.06)), children: header.map((c) => Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: const TextStyle(color: Colors.white, fontWeight: FontWeight.w700, fontSize: 13)))).toList()),
-          for (final row in body) TableRow(children: List<Widget>.generate(header.length, (i) { final c = i < row.length ? row[i] : ''; return Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: const TextStyle(color: AppColors.white, fontSize: 13, height: 1.5))); })),
+        decoration: BoxDecoration(border: Border.all(color: border), borderRadius: BorderRadius.circular(12), color: dark ? Colors.white.withValues(alpha: 0.72) : null),
+        child: Table(defaultColumnWidth: const IntrinsicColumnWidth(), border: TableBorder.symmetric(inside: BorderSide(color: inner)), children: [
+          TableRow(decoration: BoxDecoration(color: headBg), children: header.map((c) => Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: TextStyle(color: text, fontWeight: FontWeight.w700, fontSize: 13)))).toList()),
+          for (final row in body) TableRow(children: List<Widget>.generate(header.length, (i) { final c = i < row.length ? row[i] : ''; return Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10), child: Text(c, style: TextStyle(color: text, fontSize: 13, height: 1.5))); })),
         ]),
       )),
+    );
+  }
+}
+
+class _DiagramBlock extends StatelessWidget {
+  const _DiagramBlock({required this.svg});
+  final String svg;
+  @override
+  Widget build(BuildContext context) {
+    const accent = Color(0xFFD64545);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.78),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0x1AD64545)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Diagram', style: TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.w800, letterSpacing: 0.8)),
+          const SizedBox(height: 10),
+          SvgPicture.string(
+            svg,
+            fit: BoxFit.contain,
+            placeholderBuilder: (_) => const SizedBox(height: 120, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
+          ),
+        ],
+      ),
     );
   }
 }
