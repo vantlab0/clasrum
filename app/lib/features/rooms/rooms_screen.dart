@@ -232,7 +232,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
   }
 
   String _formatSchedule(Map<String, dynamic> room) {
-    final raw = room['scheduled_start'] ?? room['scheduled_at'] ?? room['start_time'];
+    final raw = room['scheduled_start_at'] ?? room['scheduled_start'] ?? room['scheduled_at'] ?? room['start_time'];
     if (raw is String && raw.isNotEmpty) {
       final dt = DateTime.tryParse(raw)?.toLocal();
       if (dt != null) {
