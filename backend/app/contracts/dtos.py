@@ -853,7 +853,7 @@ class CreateRoomRequest(WireModel):
     objective_mode: str | None = Field(default=None, max_length=32)
     teaching_mode: Literal["solution_only", "detailed"] = "detailed"
     learning_description: str | None = Field(default=None, max_length=8000)
-    member_capacity: Literal[2, 5, 10, 15, 20, 30] = 5
+    member_capacity: Literal[2, 5, 10, 15, 20, 30, 40] = 5
     duration_minutes: Literal[15, 30, 45, 60, 90, 120] = 30
     scheduled_start_at: OptUTCDateTime = None
     access_mode: Literal["invite_only", "link"] = "invite_only"

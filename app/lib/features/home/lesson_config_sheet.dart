@@ -1002,7 +1002,7 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
           spacing: 8,
           runSpacing: 8,
           children: <Widget>[
-            for (final value in const <int>[2, 5, 10, 15, 20, 30])
+            for (final value in const <int>[2, 5, 10, 15, 20, 30, 40])
               _ChoicePill(
                 label: '$value',
                 selected: _memberCapacity == value,

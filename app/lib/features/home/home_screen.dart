@@ -874,7 +874,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                     const SizedBox(height: 12),
                     _buildRecentSessions(),
-                    const SizedBox(height: 24),
+                    const SizedBox(height: 14),
                     _buildInsightsCharts(),
                   ],
                 ),
@@ -1213,14 +1213,6 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           const SizedBox(height: 10),
         ],
-        if (lessons.length > 3)
-          Align(
-            alignment: Alignment.center,
-            child: TextButton(
-              onPressed: () => _showAllSessions(lessons),
-              child: const Text('View all sessions', style: TextStyle(color: AppColors.primary, fontWeight: FontWeight.w600)),
-            ),
-          ),
       ],
     );
   }
