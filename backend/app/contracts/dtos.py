@@ -352,6 +352,9 @@ class PlanConcept(WireModel):
     order: int = 0
     status: str = "pending"
     objectives: list[str] = Field(default_factory=list)
+    estimated_minutes: int | None = None
+    description: str = ""
+
 
 
 class LessonPlan(WireModel):

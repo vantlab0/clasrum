@@ -236,6 +236,216 @@ def _board_cursor_lines(events: Any, *, limit: int = 2) -> list[str]:
     lines.reverse()
     return lines[-limit:]
 
+def _coerce_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return int(value)
+    if isinstance(value, str):
+        stripped = value.strip()
+        if stripped.lstrip("-").isdigit():
+            return int(stripped)
+    return None
+
+
+def _concept_minutes(concept: Mapping[str, Any], index: int, per_concept_minutes: list[Any]) -> int | None:
+    for key in ("estimated_minutes", "minutes", "duration_minutes"):
+        minutes = _coerce_int(concept.get(key))
+        if minutes is not None and minutes > 0:
+            return minutes
+    if index < len(per_concept_minutes):
+        minutes = _coerce_int(per_concept_minutes[index])
+        if minutes is not None and minutes > 0:
+            return minutes
+    return None
+
+
+def _stage_names_for_concept(
+    teaching_stages: list[Any], concept_id: str, *, fallback: str = "teach"
+) -> list[str]:
+    names: list[str] = []
+    for stage in teaching_stages:
+        if not isinstance(stage, Mapping):
+            continue
+        ids = stage.get("concept_ids")
+        if not isinstance(ids, list) or concept_id not in {str(x) for x in ids}:
+            continue
+        name = str(stage.get("name") or "").strip()
+        if name and name not in names:
+            names.append(name)
+    return names or [fallback]
+
+
+def build_lesson_timeline(detail: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Deterministic pacing timeline from plan + teaching state.
+
+    Prefers planner timing (estimated_minutes/timing_budget) and degrades
+    compatibly for legacy plans that only carry concept titles/status.
+    """
+    plan = detail.get("plan") if isinstance(detail.get("plan"), Mapping) else {}
+    concepts = [c for c in (plan.get("concepts") or []) if isinstance(c, Mapping)]
+    teaching = detail.get("teaching_state") if isinstance(detail.get("teaching_state"), Mapping) else {}
+    current_id = str(teaching.get("current_concept_id") or "").strip() or None
+    if not current_id:
+        for c in concepts:
+            if str(c.get("status") or "") != "completed":
+                current_id = str(c.get("id") or "").strip() or None
+                if current_id:
+                    break
+
+    total_minutes = max(1, _coerce_int(detail.get("duration_minutes")) or 1)
+    timing = plan.get("timing_budget") if isinstance(plan.get("timing_budget"), Mapping) else {}
+    warmup_minutes = max(0, _coerce_int(timing.get("warmup_minutes")) or 0)
+    wrapup_minutes = max(0, _coerce_int(timing.get("wrapup_minutes")) or 0)
+    per_concept_budget = (
+        timing.get("per_concept_minutes")
+        if isinstance(timing.get("per_concept_minutes"), list)
+        else []
+    )
+    teaching_stages = plan.get("teaching_stages") if isinstance(plan.get("teaching_stages"), list) else []
+
+    if not concepts:
+        label = str(detail.get("topic") or "Lesson").strip() or "Lesson"
+        return [
+            {
+                "label": label,
+                "start": "00:00",
+                "end": f"{total_minutes:02d}:00",
+                "minutes": total_minutes,
+                "status": "current",
+                "stage": "teach",
+            }
+        ]
+
+    minutes: list[int] = []
+    for index, concept in enumerate(concepts):
+        minutes.append(_concept_minutes(concept, index, per_concept_budget) or 0)
+
+    has_any = any(m > 0 for m in minutes)
+    has_budget = bool(timing) or any(
+        _coerce_int(concept.get("estimated_minutes")) is not None for concept in concepts
+    )
+    reserve_wrapup = wrapup_minutes if (has_budget and wrapup_minutes > 0) else 0
+    reserve_warmup = 0
+    first_id = str(concepts[0].get("id") or "")
+    if has_budget and warmup_minutes > 0 and not first_id.endswith("_warmup"):
+        reserve_warmup = warmup_minutes
+
+    available = max(len(concepts), total_minutes - reserve_warmup - reserve_wrapup)
+    if not has_any:
+        base = max(1, available // len(concepts))
+        extra = max(0, available - base * len(concepts))
+        minutes = [base + (1 if i < extra else 0) for i in range(len(concepts))]
+    else:
+        for i, m in enumerate(minutes):
+            if m <= 0:
+                minutes[i] = 1
+        ssum = sum(minutes) or len(concepts)
+        if ssum != available:
+            scaled = [max(1, int(round(m * available / ssum))) for m in minutes]
+            diff = available - sum(scaled)
+            j = 0
+            while diff != 0 and scaled:
+                idx = j % len(scaled)
+                if diff > 0:
+                    scaled[idx] += 1
+                    diff -= 1
+                elif scaled[idx] > 1:
+                    scaled[idx] -= 1
+                    diff += 1
+                j += 1
+                if j > len(scaled) * 8:
+                    break
+            minutes = scaled
+
+    concept_ids = [str(c.get("id") or "") for c in concepts]
+    timeline: list[dict[str, Any]] = []
+    cursor = 0
+
+    def _append(
+        label: str,
+        mins: int,
+        *,
+        status: str,
+        stage: str,
+        concept_id: str = "",
+        objective: str = "",
+    ) -> None:
+        nonlocal cursor
+        mins = max(1, int(mins))
+        start = f"{cursor:02d}:00"
+        end = f"{cursor + mins:02d}:00"
+        item: dict[str, Any] = {
+            "label": label,
+            "start": start,
+            "end": end,
+            "minutes": mins,
+            "status": status,
+            "stage": stage,
+        }
+        if concept_id:
+            item["concept_id"] = concept_id
+        if objective:
+            item["objective"] = objective
+        timeline.append(item)
+        cursor += mins
+
+    if reserve_warmup:
+        first_status = str(concepts[0].get("status") or "")
+        first_started = (current_id == first_id) or first_status in {"in_progress", "completed"}
+        any_progress = any(str(c.get("status") or "") in {"in_progress", "completed"} for c in concepts)
+        warmup_status = "completed" if (first_started or any_progress or (current_id and current_id != first_id)) else "current"
+        _append("Warm-up and goal", reserve_warmup, status=warmup_status, stage="hook")
+
+    for index, (concept, mins) in enumerate(zip(concepts, minutes)):
+        cid = str(concept.get("id") or "")
+        title = str(concept.get("title") or "Concept").strip() or "Concept"
+        cstatus = str(concept.get("status") or "pending")
+        if cid and current_id:
+            if cid == current_id:
+                status = "current"
+            elif cstatus == "completed":
+                status = "completed"
+            elif current_id in concept_ids:
+                status = "completed" if concept_ids.index(cid) < concept_ids.index(current_id) else "upcoming"
+            else:
+                status = "completed" if cstatus == "completed" else "upcoming"
+        else:
+            if cstatus == "completed":
+                status = "completed"
+            elif not any(item.get("status") == "current" for item in timeline):
+                status = "current"
+            else:
+                status = "upcoming"
+
+        stages = _stage_names_for_concept(teaching_stages, cid, fallback="build")
+        objective = ""
+        objectives = concept.get("objectives")
+        if isinstance(objectives, list) and objectives:
+            objective = str(objectives[0] or "")[:140]
+        _append(title, mins, status=status, stage="/".join(stages[:2]), concept_id=cid, objective=objective)
+
+    if reserve_wrapup:
+        all_done = bool(concepts) and all(str(c.get("status") or "") == "completed" for c in concepts)
+        _append("Wrap-up and recap", reserve_wrapup, status="current" if all_done else "upcoming", stage="wrap_up")
+
+    # Normalize end to total duration exactly (defensive).
+    if timeline:
+        total_sum = sum(int(item.get("minutes") or 0) for item in timeline)
+        diff = total_minutes - total_sum
+        if diff != 0:
+            timeline[-1]["minutes"] = max(1, int(timeline[-1]["minutes"]) + diff)
+            cursor2 = 0
+            for item in timeline:
+                item["start"] = f"{cursor2:02d}:00"
+                cursor2 += int(item["minutes"])
+                item["end"] = f"{cursor2:02d}:00"
+            timeline[-1]["end"] = f"{total_minutes:02d}:00"
+    return timeline
+
+
 
 @dataclass
 class _ToolCall:
@@ -660,45 +870,8 @@ class LessonVoiceSession:
         else:
             kickoff = "Begin the lesson now: greet the student briefly and teach the first idea."
 
-        # Build a simple timeline so the tutor paces the lesson and does not run long.
-        total_minutes = max(1, int(detail.get("duration_minutes") or 5))
-        plan_items = list(concepts) if concepts else [{"title": str(detail.get("topic") or self.lesson_title or "Lesson"), "status": "current"}]
-        # Assign minutes: use explicit minutes when present, else distribute remaining evenly.
-        explicit = []
-        for c in plan_items:
-            m = c.get("minutes") if isinstance(c.get("minutes"), (int, float)) else c.get("duration_minutes")
-            try:
-                m = int(m) if m is not None else None
-            except Exception:
-                m = None
-            explicit.append(m)
-        missing = [i for i,m in enumerate(explicit) if m is None or m <= 0]
-        used = sum(m for m in explicit if m is not None and m > 0)
-        remaining_budget = max(1, total_minutes - used)
-        if missing:
-            base = max(1, remaining_budget // len(missing))
-            extra = max(0, remaining_budget - base * len(missing))
-            for idx, i in enumerate(missing):
-                explicit[i] = base + (1 if idx < extra else 0)
-        # Normalize to total duration.
-        ssum = sum(explicit) or total_minutes
-        if ssum != total_minutes:
-            explicit[-1] = max(1, explicit[-1] + (total_minutes - ssum))
-        cursor_min = 0
-        timeline = []
-        for c, mins in zip(plan_items, explicit):
-            start = f"{cursor_min:02d}:00"
-            end_min = cursor_min + int(mins)
-            end = f"{end_min:02d}:00"
-            status = str(c.get("status") or ("completed" if str(c.get("title") or "") in completed else ("current" if c is current else "upcoming")))
-            timeline.append({
-                "label": str(c.get("title") or "Concept"),
-                "start": start,
-                "end": end,
-                "minutes": int(mins),
-                "status": status,
-            })
-            cursor_min = end_min
+        # Build a deterministic timeline so the tutor paces the lesson and does not run long.
+        timeline = build_lesson_timeline(detail)
 
         instructions = build_tutor_instructions(
             topic=str(detail.get("topic") or self.lesson_title or "this topic"),
@@ -718,6 +891,8 @@ class LessonVoiceSession:
             objective_mode=self.objective_mode,
             student_question=self.student_question,
             timeline=timeline,
+            elapsed_seconds=int(detail.get("elapsed_seconds") or 0),
+            remaining_seconds=int(detail.get("remaining_seconds") or 0),
         )
         if self.settings.qwen_realtime_configured:
             qwen_config = QwenRealtimeSessionConfig(
@@ -1891,28 +2066,42 @@ class LessonVoiceSession:
         if not isinstance(usage, Mapping):
             await self._flush_session_stats()
             return
-        input_tokens = int(usage.get("input_tokens") or 0)
-        output_tokens = int(usage.get("output_tokens") or 0)
-        total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
-        if not input_tokens and not output_tokens and total_tokens:
-            input_tokens = total_tokens
+        def _opt_int(value: Any) -> int | None:
+            if value is None or isinstance(value, bool):
+                return None
+            try:
+                return max(0, int(value))
+            except Exception:
+                return None
+
+        input_tokens = _opt_int(usage.get("input_tokens"))
+        output_tokens = _opt_int(usage.get("output_tokens"))
+        total_tokens = _opt_int(usage.get("total_tokens"))
+        if total_tokens is None and input_tokens is not None and output_tokens is not None:
+            total_tokens = input_tokens + output_tokens
         input_details = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), Mapping) else {}
         output_details = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), Mapping) else {}
-        input_text_tokens = int((input_details or {}).get("text_tokens") or 0)
-        input_audio_tokens = int((input_details or {}).get("audio_tokens") or 0)
-        output_text_tokens = int((output_details or {}).get("text_tokens") or 0)
-        output_audio_tokens = int((output_details or {}).get("audio_tokens") or 0)
-        self.usage_input_tokens += input_tokens
-        self.usage_output_tokens += output_tokens
-        self.usage_total_tokens += total_tokens
-        self.usage_input_text_tokens += input_text_tokens
-        self.usage_input_audio_tokens += input_audio_tokens
-        self.usage_output_text_tokens += output_text_tokens
-        self.usage_output_audio_tokens += output_audio_tokens
-        self.usage_content_tokens += max(
-            0, input_tokens - self.prev_usage_input_tokens
-        ) + output_tokens
-        self.prev_usage_input_tokens = input_tokens
+        input_text_tokens = _opt_int((input_details or {}).get("text_tokens"))
+        input_audio_tokens = _opt_int((input_details or {}).get("audio_tokens"))
+        output_text_tokens = _opt_int((output_details or {}).get("text_tokens"))
+        output_audio_tokens = _opt_int((output_details or {}).get("audio_tokens"))
+        if input_tokens is not None:
+            self.usage_input_tokens += input_tokens
+            self.usage_content_tokens += max(0, input_tokens - self.prev_usage_input_tokens)
+            self.prev_usage_input_tokens = input_tokens
+        if output_tokens is not None:
+            self.usage_output_tokens += output_tokens
+            self.usage_content_tokens += output_tokens
+        if total_tokens is not None:
+            self.usage_total_tokens += total_tokens
+        if input_text_tokens is not None:
+            self.usage_input_text_tokens += input_text_tokens
+        if input_audio_tokens is not None:
+            self.usage_input_audio_tokens += input_audio_tokens
+        if output_text_tokens is not None:
+            self.usage_output_text_tokens += output_text_tokens
+        if output_audio_tokens is not None:
+            self.usage_output_audio_tokens += output_audio_tokens
         logger.info(
             "realtime usage lesson=%s provider=%s model=%s response_id=%s input_tokens=%s output_tokens=%s total_tokens=%s input_text=%s input_audio=%s output_text=%s output_audio=%s",
             self.lesson_id,
@@ -1948,11 +2137,7 @@ class LessonVoiceSession:
                         lesson_id=self.lesson_id,
                         session_id=self.billing_session_id,
                         model=self.provider_model or self.settings.grok_live_model,
-                        usage={
-                            "input_tokens": input_tokens,
-                            "output_tokens": output_tokens,
-                            "total_tokens": total_tokens,
-                        },
+                        usage=dict(usage),
                         elapsed_seconds=0,
                         settings=self.settings,
                         request_id=response_id or None,

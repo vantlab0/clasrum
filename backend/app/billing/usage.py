@@ -77,18 +77,33 @@ async def record_grok_usage(
     settings: Settings,
     request_id: str | None = None,
 ) -> ProviderUsageRecord:
-    input_tokens = int(usage.get("input_tokens") or 0)
-    output_tokens = int(usage.get("output_tokens") or 0)
-    total_tokens = int(usage.get("total_tokens") or 0)
-    if not input_tokens and not output_tokens and total_tokens:
-        input_tokens = total_tokens
+    input_tokens = _opt_int(usage.get("input_tokens"))
+    output_tokens = _opt_int(usage.get("output_tokens"))
+    total_tokens = _opt_int(usage.get("total_tokens"))
+    if total_tokens is None and input_tokens is not None and output_tokens is not None:
+        total_tokens = input_tokens + output_tokens
+    input_details = _usage_details(usage, "input_tokens_details") or _usage_details(usage, "input_token_details")
+    output_details = _usage_details(usage, "output_tokens_details") or _usage_details(usage, "output_token_details")
+    input_text_tokens = _opt_int(input_details.get("text_tokens")) if "text_tokens" in input_details else None
+    input_audio_tokens = _opt_int(input_details.get("audio_tokens")) if "audio_tokens" in input_details else None
+    output_text_tokens = _opt_int(output_details.get("text_tokens")) if "text_tokens" in output_details else None
+    output_audio_tokens = _opt_int(output_details.get("audio_tokens")) if "audio_tokens" in output_details else None
+    cached_tokens = _usage_cached_tokens(usage, input_details, output_details)
     if usage.get("cost_minor") is not None:
-        cost = int(usage["cost_minor"])
-        kind = COST_ACTUAL
+        try:
+            cost = int(usage["cost_minor"])
+            kind = COST_ACTUAL
+        except Exception:
+            cost, kind = estimate_grok_cost_cents(
+                input_tokens=int(input_tokens or 0),
+                output_tokens=int(output_tokens or 0),
+                elapsed_seconds=elapsed_seconds,
+                settings=settings,
+            )
     else:
         cost, kind = estimate_grok_cost_cents(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            input_tokens=int(input_tokens or 0),
+            output_tokens=int(output_tokens or 0),
             elapsed_seconds=elapsed_seconds,
             settings=settings,
         )
@@ -100,6 +115,12 @@ async def record_grok_usage(
         purpose="tutoring",
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        total_tokens=total_tokens,
+        input_text_tokens=input_text_tokens,
+        input_audio_tokens=input_audio_tokens,
+        output_text_tokens=output_text_tokens,
+        output_audio_tokens=output_audio_tokens,
+        cached_tokens=cached_tokens,
         audio_seconds=float(elapsed_seconds),
         requests=1,
         failures=0,
@@ -169,14 +190,55 @@ def _usage_details(usage: dict[str, Any], key: str) -> dict[str, int]:
     if not isinstance(raw, dict):
         return {}
     out: dict[str, int] = {}
-    for name in ("text_tokens", "audio_tokens"):
+    for name in ("text_tokens", "audio_tokens", "cached_tokens"):
         value = raw.get(name)
-        if value is not None:
-            try:
-                out[name] = max(0, int(value))
-            except Exception:
-                pass
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            out[name] = max(0, int(value))
+        except Exception:
+            pass
     return out
+
+
+def _opt_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return max(0, int(value))
+    except Exception:
+        return None
+
+
+def _usage_cached_tokens(usage: dict[str, Any], input_details: dict[str, int], output_details: dict[str, int]) -> int | None:
+    for source in (usage, input_details, output_details):
+        if not isinstance(source, dict):
+            continue
+        for key in ("cached_tokens", "cache_read_input_tokens", "cached_input_tokens"):
+            value = _opt_int(source.get(key))
+            if value is not None:
+                return value
+    return None
+
+
+def _realtime_cost(
+    *,
+    usage: dict[str, Any],
+    input_tokens: int | None,
+    output_tokens: int | None,
+    settings: Settings,
+) -> tuple[int, str]:
+    if usage.get("cost_minor") is not None:
+        try:
+            return int(usage["cost_minor"]), COST_ACTUAL
+        except Exception:
+            pass
+    cost, kind = estimate_qwen_cost_cents(
+        input_tokens=int(input_tokens or 0),
+        output_tokens=int(output_tokens or 0),
+        settings=settings,
+    )
+    return cost, kind
 
 
 async def record_qwen_realtime_usage(
@@ -191,24 +253,19 @@ async def record_qwen_realtime_usage(
     settings: Settings,
     request_id: str | None = None,
 ) -> ProviderUsageRecord:
-    input_tokens = int(usage.get("input_tokens") or 0)
-    output_tokens = int(usage.get("output_tokens") or 0)
-    total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
+    input_tokens = _opt_int(usage.get("input_tokens"))
+    output_tokens = _opt_int(usage.get("output_tokens"))
+    total_tokens = _opt_int(usage.get("total_tokens"))
+    if total_tokens is None and input_tokens is not None and output_tokens is not None:
+        total_tokens = input_tokens + output_tokens
     input_details = _usage_details(usage, "input_tokens_details") or _usage_details(usage, "input_token_details")
     output_details = _usage_details(usage, "output_tokens_details") or _usage_details(usage, "output_token_details")
-    input_text_tokens = int(input_details.get("text_tokens") or 0)
-    input_audio_tokens = int(input_details.get("audio_tokens") or 0)
-    output_text_tokens = int(output_details.get("text_tokens") or 0)
-    output_audio_tokens = int(output_details.get("audio_tokens") or 0)
-    if usage.get("cost_minor") is not None:
-        cost = int(usage["cost_minor"])
-        kind = COST_ACTUAL
-    else:
-        cost, kind = estimate_qwen_cost_cents(
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            settings=settings,
-        )
+    input_text_tokens = _opt_int(input_details.get("text_tokens")) if "text_tokens" in input_details else None
+    input_audio_tokens = _opt_int(input_details.get("audio_tokens")) if "audio_tokens" in input_details else None
+    output_text_tokens = _opt_int(output_details.get("text_tokens")) if "text_tokens" in output_details else None
+    output_audio_tokens = _opt_int(output_details.get("audio_tokens")) if "audio_tokens" in output_details else None
+    cached_tokens = _usage_cached_tokens(usage, input_details, output_details)
+    cost, kind = _realtime_cost(usage=usage, input_tokens=input_tokens, output_tokens=output_tokens, settings=settings)
     record = ProviderUsageRecord(
         student_id=student_id,
         lesson_id=lesson_id,
@@ -222,6 +279,7 @@ async def record_qwen_realtime_usage(
         input_audio_tokens=input_audio_tokens,
         output_text_tokens=output_text_tokens,
         output_audio_tokens=output_audio_tokens,
+        cached_tokens=cached_tokens,
         audio_seconds=float(max(0, int(elapsed_seconds))),
         requests=1,
         failures=0,

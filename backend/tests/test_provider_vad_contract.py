@@ -45,6 +45,7 @@ def _bare_session() -> LessonVoiceSession:
     session.lease_id = "lease-1"
     session.settings = Settings()
     session._student_turn_open = False
+    session.provider_name = "grok"
     return session
 
 
@@ -64,6 +65,7 @@ async def test_submitted_audio_stop_does_not_double_commit_under_provider_vad() 
     session = _bare_session()
     session.websocket = FakeWebSocket()
     session.grok = FakeGrok(server_vad=True)
+    session.realtime = session.grok
 
     await session._handle_client_text(
         json.dumps({"type": "audio.stop", "submitted": True})
@@ -77,6 +79,7 @@ async def test_submitted_audio_stop_commits_in_manual_mode_only() -> None:
     session = _bare_session()
     session.websocket = FakeWebSocket()
     session.grok = FakeGrok(server_vad=False)
+    session.realtime = session.grok
 
     await session._handle_client_text(
         json.dumps({"type": "audio.stop", "submitted": True})

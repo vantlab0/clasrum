@@ -61,7 +61,15 @@ async def test_create_lesson(client, seeded_student, auth_headers, make_lesson):
     assert isinstance(plan["objectives"], list) and plan["objectives"]
     assert plan["concepts"], "graph start_lesson must return a plan with concepts"
     for concept in plan["concepts"]:
-        assert set(concept) == {"id", "title", "order", "status", "objectives"}
+        assert set(concept) == {
+            "id",
+            "title",
+            "order",
+            "status",
+            "objectives",
+            "estimated_minutes",
+            "description",
+        }
         assert isinstance(concept["objectives"], list)
     state = lesson["teaching_state"]
     assert set(state) == {

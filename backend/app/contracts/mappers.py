@@ -104,15 +104,28 @@ def plan_to_dto(plan: LessonPlan | dict[str, Any] | None) -> dtos.LessonPlan:
     if plan is None:
         return dtos.LessonPlan()
     if isinstance(plan, dict):
+        source = plan
         objectives = plan.get("objectives") or []
         concepts_raw = plan.get("concepts") or []
     else:
-        objectives = plan.objectives or []
-        concepts_raw = plan.concepts or []
+        # SQLAlchemy LessonPlan row stores the full planner payload in `plan` (JSON).
+        plan_json = getattr(plan, "plan", None)
+        source = plan_json if isinstance(plan_json, dict) else {}
+        if hasattr(plan, "model_dump"):
+            dumped = plan.model_dump()  # type: ignore[call-arg]
+            if isinstance(dumped, dict):
+                source = {**dumped, **source}
+        objectives = source.get("objectives") or getattr(plan, "objectives", None) or []
+        concepts_raw = source.get("concepts") or getattr(plan, "concepts", None) or []
     concepts: list[dtos.PlanConcept] = []
     for index, raw in enumerate(concepts_raw):
         if not isinstance(raw, dict):
             continue
+        est = raw.get("estimated_minutes", raw.get("minutes", raw.get("duration_minutes")))
+        try:
+            est_minutes = int(est) if est is not None and not isinstance(est, bool) else None
+        except (TypeError, ValueError):
+            est_minutes = None
         concepts.append(
             dtos.PlanConcept(
                 id=str(raw.get("id") or f"concept_{index + 1}"),
@@ -120,13 +133,12 @@ def plan_to_dto(plan: LessonPlan | dict[str, Any] | None) -> dtos.LessonPlan:
                 order=int(raw.get("order", index)),
                 status=str(raw.get("status") or "pending"),
                 objectives=[str(o) for o in (raw.get("objectives") or [])],
+                estimated_minutes=est_minutes,
+                description=str(raw.get("description") or ""),
             )
         )
     concepts.sort(key=lambda c: c.order)
-    if isinstance(plan, dict):
-        extra = plan
-    else:
-        extra = plan.model_dump() if hasattr(plan, "model_dump") else {}
+    extra = source
     return dtos.LessonPlan(
         objectives=[str(o) for o in objectives],
         concepts=concepts,
@@ -139,9 +151,9 @@ def plan_to_dto(plan: LessonPlan | dict[str, Any] | None) -> dtos.LessonPlan:
         completion_criteria=[str(c) for c in (extra.get("completion_criteria") or [])],
         timing_budget=extra.get("timing_budget") if isinstance(extra.get("timing_budget"), dict) else {},
         assessment_checkpoints=[d for d in (extra.get("assessment_checkpoints") or []) if isinstance(d, dict)],
-        generated_by=str(extra.get("generated_by") or "deterministic"),
-        topic=extra.get("topic"),
-        subject=extra.get("subject"),
+        generated_by=str(extra.get("generated_by") or getattr(plan, "generated_by", None) or "deterministic"),
+        topic=extra.get("topic") if extra.get("topic") is not None else getattr(plan, "topic", None),
+        subject=extra.get("subject") if extra.get("subject") is not None else getattr(plan, "subject", None),
     )
 
 

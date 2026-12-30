@@ -33,6 +33,8 @@ def build_tutor_instructions(
     objective_mode: str | None = None,
     student_question: str = "",
     timeline: list[dict[str, Any]] | None = None,
+    elapsed_seconds: int = 0,
+    remaining_seconds: int | None = None,
 ) -> str:
     """Build the Grok session instructions for one classroom lesson."""
     name = _line(student_display_name, 40)
@@ -173,6 +175,15 @@ def build_tutor_instructions(
         parts.append(f"STUDENT LEVEL: {_line(learning_level, 60)}")
     if duration_minutes:
         parts.append(f"PLANNED DURATION: {int(duration_minutes)} minutes")
+    if elapsed_seconds or remaining_seconds is not None:
+        elapsed_min = max(0, int(elapsed_seconds)) // 60
+        elapsed_sec = max(0, int(elapsed_seconds)) % 60
+        if remaining_seconds is None and duration_minutes:
+            remaining_seconds = max(0, int(duration_minutes) * 60 - max(0, int(elapsed_seconds)))
+        rem = max(0, int(remaining_seconds or 0))
+        parts.append(
+            f"TIME PROGRESS: elapsed {elapsed_min:02d}:{elapsed_sec:02d}; remaining {rem // 60:02d}:{rem % 60:02d}. Pace to finish on time."
+        )
     if name:
         parts.append(f"STUDENT: {name}")
     if learning_context:
@@ -193,20 +204,26 @@ def build_tutor_instructions(
         )
     if timeline:
         lines = []
-        for item in timeline[:12]:
+        for item in timeline[:14]:
             label = _line(item.get("label"), 80)
             start = _line(item.get("start"), 16)
             end = _line(item.get("end"), 16)
             minutes = item.get("minutes")
             status = _line(item.get("status"), 20)
+            stage = _line(item.get("stage"), 40)
+            objective = _line(item.get("objective"), 120)
             if not label:
                 continue
             piece = f"{start}-{end} ({minutes} min): {label}"
+            if stage:
+                piece += f" <{stage}>"
             if status:
                 piece += f" [{status}]"
+            if objective:
+                piece += f" goal={objective}"
             lines.append(piece)
         if lines:
-            parts.append("LESSON TIMELINE (follow this): " + " || ".join(lines))
+            parts.append("LESSON TIMELINE (follow this; when a segment ends, move on): " + " || ".join(lines))
     if pending_question:
         question = _line(pending_question.get("question"), 300)
         if question:
