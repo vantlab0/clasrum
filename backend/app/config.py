@@ -97,7 +97,7 @@ class Settings(BaseSettings):
     qwen_realtime_api_key: str = ""
     qwen_realtime_base_url: str = ""
     qwen_realtime_model: str = "qwen-audio-3.1-realtime-flash"
-    qwen_realtime_voice: str = "David_v3.1"
+    qwen_realtime_voice: str = "Eric_v3.1"
     qwen_realtime_connect_timeout_seconds: float = 25.0
     qwen_realtime_handshake_timeout_seconds: float = 20.0
     qwen_realtime_input_sample_rate: int = 16000
@@ -271,7 +271,7 @@ class Settings(BaseSettings):
             self.qwen_realtime_voice
             or os.getenv("QWEN_REALTIME_VOICE", "")
             or os.getenv("QWEN_VOICE", "")
-            or "David_v3.1"
+            or "Eric_v3.1"
         ).strip()
 
     @property

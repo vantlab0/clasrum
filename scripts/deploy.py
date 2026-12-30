@@ -178,7 +178,7 @@ def main() -> int:
         qwen_realtime_api_key = os.environ.get("CLASRUM_QWEN_REALTIME_API_KEY", "").strip() or qwen_api_key
         qwen_realtime_base_url = os.environ.get("CLASRUM_QWEN_REALTIME_BASE_URL", "").strip()
         qwen_realtime_model = os.environ.get("CLASRUM_QWEN_REALTIME_MODEL", "qwen-audio-3.1-realtime-flash").strip()
-        qwen_realtime_voice = os.environ.get("CLASRUM_QWEN_REALTIME_VOICE", "David_v3.1").strip()
+        qwen_realtime_voice = os.environ.get("CLASRUM_QWEN_REALTIME_VOICE", "Eric_v3.1").strip()
         qwen_realtime_turn_detection = os.environ.get("CLASRUM_QWEN_REALTIME_TURN_DETECTION", "smart_turn_v2").strip()
         grok_live_api_key = os.environ.get("CLASRUM_GROK_LIVE_API_KEY", "").strip()
         grok_live_model = os.environ.get(
