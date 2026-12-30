@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:record/record.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
@@ -68,6 +69,8 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   int _reconnectAttempts = 0;
   bool _boundsSyncScheduled = false;
   bool _boundsSyncFollow = false;
+  Timer? _roomPollTimer;
+  bool _waitingForHost = false;
 
   @override
   void initState() {
@@ -86,9 +89,30 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     _participantCount = (widget.room['participant_count'] as num?)?.toInt() ?? 0;
     _roomStatus = widget.room['status'] as String?;
     _lessonId = widget.room['lesson_id'] as String?;
+    SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
+    _waitingForHost = !_isRoomLive();
     _connect();
+    _startRoomPoll();
   }
 
+  bool _isRoomLive() {
+    final s = (_roomStatus ?? '').toLowerCase();
+    return s == 'live' && (_lessonId ?? '').isNotEmpty;
+  }
+
+  void _startRoomPoll() {
+    _roomPollTimer?.cancel();
+    _roomPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || _manualLeave) return;
+      if (_isRoomLive() && !_waitingForHost) return;
+      // Ask server for latest state/snapshot; server will answer if lesson exists.
+      _send({'type': 'board.request_snapshot'});
+      _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
+    });
+  }
   void _onStudentBoardChanged() {
     if (mounted) setState(() {});
   }
@@ -225,11 +249,31 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
           _roomStatus = msg['room_status'] as String? ?? _roomStatus;
           _lessonId = msg['lesson_id'] as String? ?? _lessonId;
           _participantCount = (msg['participant_count'] as num?)?.toInt() ?? _participantCount;
+          _waitingForHost = !_isRoomLive();
+          if (_isRoomLive()) _status = 'Class is live';
         });
         // Fallback: request an authoritative snapshot in case the initial
         // push was missed or the lesson started before this join.
         if (_lessonId != null || _roomStatus == 'live') {
           _send({'type': 'board.request_snapshot'});
+          _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
+        }
+        break;
+      case 'room.state':
+        setState(() {
+          _roomStatus = msg['room_status'] as String? ?? _roomStatus;
+          _lessonId = msg['lesson_id'] as String? ?? _lessonId;
+          _participantCount = (msg['participant_count'] as num?)?.toInt() ?? _participantCount;
+          final live = _isRoomLive();
+          _waitingForHost = !live;
+          if (live) {
+            _ended = false;
+            _status = 'Class is live';
+          }
+        });
+        if (_isRoomLive()) {
+          _send({'type': 'board.request_snapshot'});
+          _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
         }
         break;
       case 'room.speaking_state':
@@ -277,6 +321,9 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
             if (parsed.isNotEmpty) _board.enqueueAll(parsed);
           }
           if (ls > _lastSequence) _lastSequence = ls;
+          if (mounted && (_isRoomLive() || hasContent) && _waitingForHost) {
+            setState(() { _waitingForHost = false; _status = 'Class is live'; _ended = false; });
+          }
           for (final ev in parsed) {
             if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
           }
@@ -294,6 +341,9 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
           _studentBoard.onBoardEvent(ev);
           _board.enqueue(ev);
           if (ev.sequence > _lastSequence) _lastSequence = ev.sequence;
+          if (mounted && _waitingForHost) {
+            setState(() { _waitingForHost = false; _ended = false; _status = 'Class is live'; _roomStatus = _roomStatus ?? 'live'; });
+          }
         }
         break;
       case 'board.events':
@@ -346,8 +396,13 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
           final st = (lesson['status'] as String? ?? '').toLowerCase();
           if (st == 'active' || st == 'ready' || st == 'live') {
             // Lesson became active/continued after this participant connected.
-            if (mounted && _ended) {
-              setState(() { _ended = false; _status = 'Class is live'; });
+            if (mounted) {
+              setState(() {
+                _ended = false;
+                _waitingForHost = false;
+                _status = 'Class is live';
+                _roomStatus = 'live';
+              });
             }
             _send({'type': 'board.request_snapshot'});
             _send({'type': 'board.backfill', 'after_sequence': _lastSequence});
@@ -499,6 +554,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   void dispose() {
     _manualLeave = true;
     _reconnectTimer?.cancel();
+    _roomPollTimer?.cancel();
     _leaseRenewTimer?.cancel();
     _micSub?.cancel();
     _recorder.dispose();
@@ -511,6 +567,12 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     _studentBoard.dispose();
     _viewportController.dispose();
     _board.dispose();
+    SystemChrome.setPreferredOrientations(const <DeviceOrientation>[
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+      DeviceOrientation.landscapeLeft,
+      DeviceOrientation.landscapeRight,
+    ]);
     super.dispose();
   }
 
@@ -582,6 +644,52 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                 );
               }),
             ),
+            if (_waitingForHost && !_ended)
+              Positioned.fill(
+                child: Container(
+                  color: const Color(0xFF0F1115).withValues(alpha: 0.45),
+                  alignment: Alignment.center,
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 420),
+                      child: Container(
+                        margin: const EdgeInsets.symmetric(horizontal: 24),
+                        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+                          boxShadow: const [BoxShadow(color: Color(0x33000000), blurRadius: 24, offset: Offset(0, 10))],
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const SizedBox(
+                              width: 28,
+                              height: 28,
+                              child: CircularProgressIndicator(strokeWidth: 2.5, color: Colors.white),
+                            ),
+                            const SizedBox(height: 16),
+                            const Text(
+                              'Waiting for host to start class',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              (_roomStatus ?? '').toLowerCase() == 'live'
+                                  ? 'The host is connecting. The live board will appear here automatically.'
+                                  : 'Class is not active yet. Hold on — this screen will open automatically when the host starts or continues the session.',
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.45),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               top: 10,
               left: 12,

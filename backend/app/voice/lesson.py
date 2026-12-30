@@ -31,7 +31,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping
 
 from fastapi import WebSocket, WebSocketDisconnect
-from sqlalchemy import update as sa_update
+from sqlalchemy import select, update as sa_update
 from starlette.websockets import WebSocketState
 
 from app.board import layout
@@ -709,6 +709,7 @@ class LessonVoiceSession:
             if not await self._connect_grok(context):
                 return
             await self._send_session_ready(context)
+            await self._notify_room_lesson_active(context)
             if not await self._start_billing():
                 return
             self.realtime_task = asyncio.create_task(self._realtime_loop(), name=f"realtime-{self.lesson_id}")
@@ -2533,6 +2534,54 @@ class LessonVoiceSession:
         except Exception:
             logger.debug("room broadcast failed lesson=%s type=%s", self.lesson_id, payload.get(MSG_TYPE), exc_info=True)
 
+    async def _notify_room_lesson_active(self, context) -> None:
+        """Tell connected room participants the host lesson is live so waiting UIs can open."""
+        try:
+            room_id = await self.hub.room_id_for_lesson(self.lesson_id)
+            if not room_id:
+                return
+            lesson = getattr(context, "lesson", None)
+            status = str(getattr(lesson, "status", None) or "active")
+            payload = {
+                MSG_TYPE: MSG_LESSON_STATE,
+                "lesson": {
+                    "id": self.lesson_id,
+                    "status": "active" if status in {"live", "active"} else status,
+                    "topic": getattr(lesson, "topic", None),
+                    "title": getattr(lesson, "topic", None),
+                },
+            }
+            await self.hub.broadcast_room_event(room_id, payload)
+            # Also send a room.state-style refresh so participants update status/banner.
+            room_status = "live"
+            pcount = 0
+            try:
+                from sqlalchemy import func as _func, select as _select
+                from app.db.models import Room as _Room, RoomMember as _RoomMember
+                from app.db.constants import RoomMemberStatus as _RMS
+                async with session_scope() as db:
+                    room = await db.get(_Room, room_id)
+                    room_status = str(getattr(room, "status", None) or "live")
+                    pcount = int((await db.execute(_select(_func.count(_RoomMember.id)).where(_RoomMember.room_id == room_id, _RoomMember.status.in_([_RMS.JOINED, _RMS.ONLINE, _RMS.OFFLINE])))).scalar_one() or 0)
+            except Exception:
+                pass
+            await self.hub.broadcast_room_event(room_id, {
+                "type": "room.state",
+                "room_id": room_id,
+                "room_status": room_status,
+                "lesson_id": self.lesson_id,
+                "participant_count": pcount,
+                "lesson_state": {
+                    "id": self.lesson_id,
+                    "status": "active",
+                    "topic": getattr(lesson, "topic", None),
+                    "title": getattr(lesson, "topic", None),
+                },
+            })
+            logger.info("room lesson-active notified lesson=%s room=%s", self.lesson_id, room_id)
+        except Exception:
+            logger.warning("room lesson-active notify failed lesson=%s", self.lesson_id, exc_info=True)
+
     async def notify_participant_event(self, *, name: str, event: str) -> None:
         """Inject a room participant event into the live tutor context."""
         if self.closed.is_set() or not self.realtime or not self.realtime.is_connected:
@@ -2666,17 +2715,23 @@ class LessonVoiceHub:
 
     async def room_id_for_lesson(self, lesson_id: str) -> str | None:
         cached = self.lesson_room_cache.get(lesson_id)
-        if cached is not None or lesson_id in self.lesson_room_cache:
+        if cached is not None:
             return cached
+        # Don't permanently cache misses: a room may be linked to the lesson later.
+        if lesson_id in self.lesson_room_cache and cached is None:
+            # retry once in case room was linked after first miss
+            self.lesson_room_cache.pop(lesson_id, None)
         try:
+            from sqlalchemy import select as _select
             from app.db.models import Room as _Room
 
             async with session_scope() as db:
-                result = await db.execute(select(_Room.id).where(_Room.lesson_id == lesson_id))
+                result = await db.execute(_select(_Room.id).where(_Room.lesson_id == lesson_id))
                 room_id = result.scalar_one_or_none()
         except Exception:
             room_id = None
-        self.lesson_room_cache[lesson_id] = room_id
+        if room_id is not None:
+            self.lesson_room_cache[lesson_id] = room_id
         return room_id
 
     async def register_room_participant(self, room_id: str, session: Any) -> None:

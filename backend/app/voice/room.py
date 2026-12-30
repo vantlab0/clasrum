@@ -262,9 +262,22 @@ class RoomParticipantSession:
                         if lesson_id:
                             async with session_scope() as db:
                                 lesson = await db.get(Lesson, lesson_id)
+                                room = await db.get(Room, self.room_id)
                                 if lesson is not None:
                                     board = await get_board_snapshot(db, lesson, include_events=True)
                                     await _send_json(self.websocket, {"type": "board.snapshot", "board": _jsonable(board)})
+                                    await _send_json(self.websocket, {
+                                        "type": "room.state",
+                                        "room_id": self.room_id,
+                                        "room_status": (room.status if room else None),
+                                        "lesson_id": lesson_id,
+                                        "lesson_state": {
+                                            "id": lesson.id,
+                                            "status": "active" if str(getattr(lesson, "status", "")) in {"live","active","ready"} else str(getattr(lesson, "status", "")),
+                                            "topic": lesson.topic,
+                                            "title": lesson.topic,
+                                        },
+                                    })
                     elif msg_type == "board.backfill":
                         lesson_id = await self._refresh_lesson_id()
                         if lesson_id:
