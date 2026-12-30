@@ -37,8 +37,9 @@ Keep output tight and minimal using pure vector compression:
 - **Contour tick-line shading in ONE `<path>`:** Use inline attrs (`fill="none" stroke="#f2f2ec" stroke-linecap="butt" stroke-dasharray="1.4 5.5"`) with a thick `stroke-width` (4–10) and low `stroke-opacity` (.25–.45) to stamp curved perpendicular chalk ticks along shaded contours instead of plotting individual `<line>` tags.
 - **Stippling / dots in ONE `<path>`:** Use `stroke-linecap="round" stroke-dasharray=".1 7"` with a medium `stroke-width` (2.5–3) along a curve for ribosomes, rivets, particles, or texture dots instead of repeating `<circle>` elements.
 - **Combined subpaths:** Merge all leader lines or disconnected straight marks into a single `<path d="M...L...M...L..."/>` element.
-- **Clean line-weight hierarchy:** Outer silhouettes `stroke-width="2"` to `2.4`; internal structures `1.2` to `1.6`; leader lines `0.9` to `1.1`.
-- **Typography:** System-safe sans-serif (`'Trebuchet MS', sans-serif`), `font-size: 12px` labels (16–18px title), `fill: #f2f2ec`, placed cleanly outside the subject geometry."""
+- **Bold marker / paint-brush lines (important):** Make lines thick and confident so they read clearly on a big board. Outer silhouettes `stroke-width="5"` to `7`; internal structures `3` to `4.5`; leader/arrows `2.5` to `3.5`; small detail lines `2`. Use `stroke-linecap="round" stroke-linejoin="round"` for a paint-brush/marker feel.
+- **Clear shading:** Use hatch pattern (`url(#h)`) or translucent chalk fills (`fill-opacity .08-.18`) to shade volumes clearly; keep shading simple and readable.
+- **Clear labels:** System-safe sans-serif (`'Trebuchet MS', sans-serif`), `font-size="20"` to `24` for labels (28–34 title), `fill="#f2f2ec"`, bold/clear placement in open margins with leader lines. Never overlap labels with shapes."""
 
 _STYLE_NOTES = {
     "educational_freehand": (
@@ -82,6 +83,7 @@ def draw_user_prompt(
             + "; ".join(existing_titles[:8])
             + ". Do not repeat them."
         )
+    parts.append("Use thick marker/paint-brush strokes, clear shading, and large readable labels. Fill the canvas well (large diagram).")
     parts.append("Return ONLY the SVG document.")
     return "\n".join(parts)
 

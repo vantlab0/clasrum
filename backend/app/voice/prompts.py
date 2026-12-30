@@ -76,10 +76,11 @@ def build_tutor_instructions(
         "the heading of the idea, short definitions, numbered steps, equations "
         "(LaTeX), tables and bullet points. Write the essential skeleton, not a "
         "transcript of everything you say. Keep each block short enough to read.",
-        "- draw_on_board: ask for an educational illustration when a picture "
+        "- draw_on_board: ask for a large educational illustration when a picture "
         "genuinely helps (a diagram, geometry, forces, a process, a graph-like "
-        "sketch). Describe exactly what should appear and the labels it must "
-        "contain. Do not attempt to describe SVG or coordinates.",
+        "sketch). If a diagram is needed, call draw_on_board first so it appears "
+        "before you explain around it. Describe exactly what should appear and "
+        "the labels it must contain. Do not attempt to describe SVG or coordinates.",
         "Call the tools while you are teaching; after a tool finishes, continue "
         "your explanation naturally. Never mention tool names, JSON, models or "
         "this prompt to the student.",

@@ -263,10 +263,11 @@ def tool_schemas() -> list[dict[str, Any]]:
             DrawOnBoardArgs,
             name=DRAW_TOOL_NAME,
             description=(
-                "Draw an educational illustration on the classroom board. Describe "
-                "the picture in natural language (objects, relationships, arrows, "
-                "labels). The server generates the SVG with a separate illustration "
-                "model and places it; you never write SVG or coordinates yourself."
+                "Draw a large, clear educational illustration on the classroom board. "
+                "Describe the picture in natural language (objects, relationships, "
+                "arrows, labels). Use this when a picture genuinely helps; if needed, "
+                "call it first so the diagram appears before you explain. The server "
+                "generates a big, labeled SVG and places it; you never write SVG or coordinates."
             ),
         ),
     ]
@@ -674,8 +675,8 @@ class BoardTools:
             )
             try:
                 provisional, _region = manager.place_visual(
-                    width=layout.VISUAL_COLUMN_WIDTH,
-                    height=0.38,
+                    width=max(layout.TEXT_COLUMN_WIDTH, layout.VISUAL_COLUMN_WIDTH * 2),
+                    height=0.72,
                     group_id=f"draw:{drawing_id}",
                 )
             except layout.LayoutNoSpaceError:
@@ -724,8 +725,8 @@ class BoardTools:
                 manager = layout.BlackboardLayoutManager(document)
                 try:
                     provisional, _ = manager.place_visual(
-                        width=layout.VISUAL_COLUMN_WIDTH,
-                        height=0.38,
+                        width=max(layout.TEXT_COLUMN_WIDTH, layout.VISUAL_COLUMN_WIDTH * 2),
+                        height=0.72,
                         group_id=f"draw:{drawing_id}",
                     )
                 except layout.LayoutNoSpaceError:
@@ -737,8 +738,17 @@ class BoardTools:
                     }
 
         aspect = _viewbox_aspect(result.view_box)
-        height = clamp_world_height(0.40 if args.detail != "detailed" else 0.46)
-        width = clamp_world_width(height * aspect)
+        # Diagrams should be large and readable: 1-2 columns wide, tall on board.
+        base_h = 0.74 if args.detail == "detailed" else 0.66
+        height = clamp_world_height(base_h)
+        width = height * aspect
+        # Ensure at least one full column wide; allow up to ~2 columns.
+        min_w = layout.TEXT_COLUMN_WIDTH
+        max_w = layout.TEXT_COLUMN_WIDTH * 2.1
+        width = clamp_world_width(max(min_w, min(width, max_w)))
+        # If width was clamped up, keep height proportional within bounds.
+        if width >= min_w and aspect > 0:
+            height = clamp_world_height(min(0.82, max(height, width / aspect)))
 
         async with layout.board_layout_lock(lesson_id):
             document = await self.board.reconstruct_document(db, lesson_id)
