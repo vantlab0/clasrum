@@ -32,9 +32,9 @@ Your style mimics classic chalk-on-slate textbook schematics: crisp monochrome l
 
 ### 3. Low-Token Procedural Style Rules
 Keep output tight and minimal using pure vector compression:
-- **Short IDs & shared styles:** Use single-letter `<defs>` IDs (`#h` for diagonal hatch), compact `<style>` classes (`.tk` for ticks, `.t` for title), integer coordinates, inherited attributes on `<g>` (`fill`, `stroke`, `stroke-width`), and minimal whitespace/indentation.
+- **Short IDs & shared attrs:** Use single-letter `<defs>` IDs (`#h` for diagonal hatch), integer coordinates, inherited attributes on `<g>` (`fill`, `stroke`, `stroke-width`, `font-family`), and minimal whitespace/indentation. Do not use `<style>` tags.
 - **Diagonal hatch pattern:** Define `#h` in `<defs>` as a repeating chalk line pattern (`width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"` with `<line y2="6" stroke="#f2f2ec" stroke-opacity=".28"/>`).
-- **Contour tick-line shading in ONE `<path>`:** Use class `.tk` (`fill:none;stroke:#f2f2ec;stroke-linecap:butt;stroke-dasharray:1.4 5.5`) with a thick `stroke-width` (4–10) and low `stroke-opacity` (.25–.45) to stamp curved perpendicular chalk ticks along shaded contours instead of plotting individual `<line>` tags.
+- **Contour tick-line shading in ONE `<path>`:** Use inline attrs (`fill="none" stroke="#f2f2ec" stroke-linecap="butt" stroke-dasharray="1.4 5.5"`) with a thick `stroke-width` (4–10) and low `stroke-opacity` (.25–.45) to stamp curved perpendicular chalk ticks along shaded contours instead of plotting individual `<line>` tags.
 - **Stippling / dots in ONE `<path>`:** Use `stroke-linecap="round" stroke-dasharray=".1 7"` with a medium `stroke-width` (2.5–3) along a curve for ribosomes, rivets, particles, or texture dots instead of repeating `<circle>` elements.
 - **Combined subpaths:** Merge all leader lines or disconnected straight marks into a single `<path d="M...L...M...L..."/>` element.
 - **Clean line-weight hierarchy:** Outer silhouettes `stroke-width="2"` to `2.4`; internal structures `1.2` to `1.6`; leader lines `0.9` to `1.1`.

@@ -40,7 +40,7 @@ _ALLOWED_TAGS = frozenset(
     {
         "svg", "g", "a", "rect", "circle", "ellipse", "line", "polyline",
         "polygon", "path", "text", "tspan", "defs", "marker", "linearGradient",
-        "radialGradient", "stop", "title", "desc", "symbol",
+        "radialGradient", "stop", "title", "desc", "symbol", "pattern",
     }
 )
 _DENY_TAGS = frozenset(
@@ -75,6 +75,7 @@ _TAG_ATTRS: dict[str, frozenset[str]] = {
     "linearGradient": frozenset({"x1", "y1", "x2", "y2", "gradientUnits", "gradientTransform"}),
     "radialGradient": frozenset({"cx", "cy", "r", "fx", "fy", "gradientUnits", "gradientTransform"}),
     "stop": frozenset({"offset", "stop-color", "stop-opacity"}),
+    "pattern": frozenset({"x", "y", "width", "height", "patternUnits", "patternContentUnits", "patternTransform", "viewBox", "preserveAspectRatio"}),
     "a": frozenset(),
     "symbol": frozenset({"viewBox", "preserveAspectRatio"}),
 }
