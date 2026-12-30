@@ -639,6 +639,7 @@ class LessonVoiceSession:
     continuation_sent: set[str] = field(default_factory=set)
     continuation_watchdogs: dict[str, asyncio.Task[None]] = field(default_factory=dict)
     _last_tutor_text_was_question: bool = False
+    _last_tutor_text: str = ""
     tool_results: dict[str, str] = field(default_factory=dict)
     completed_calls: set[str] = field(default_factory=set)
     tool_tasks: set[asyncio.Task[None]] = field(default_factory=set)
@@ -1546,6 +1547,7 @@ class LessonVoiceSession:
         if not text:
             return
         if final:
+            self._last_tutor_text = text
             self._last_tutor_text_was_question = text.rstrip().endswith("?")
             if self._last_tutor_text_was_question and not self.lesson_finished:
                 await _send_json(
@@ -1954,6 +1956,49 @@ class LessonVoiceSession:
                     return
                 await asyncio.sleep(0.3 * (attempt + 1))
 
+    async def _maybe_keep_teaching(self, response_id: str) -> None:
+        if not response_id or self.closed.is_set() or self.lesson_finished:
+            return
+        if response_id in self.interrupted_responses:
+            return
+        if self._last_tutor_text_was_question:
+            return
+        if self._student_turn_open or self.active_response_id:
+            return
+        # Only continue after an actual tutor utterance (avoid empty-response loops).
+        if not (self._last_tutor_text or "").strip():
+            return
+        key = f"teach:{response_id}"
+        if key in self.continuation_watchdogs:
+            return
+        task = asyncio.create_task(self._keep_teaching_watchdog(response_id), name=f"teach-watchdog-{response_id}")
+        self.continuation_watchdogs[key] = task
+        task.add_done_callback(lambda _t, k=key: self.continuation_watchdogs.pop(k, None))
+
+    async def _keep_teaching_watchdog(self, response_id: str) -> None:
+        try:
+            await asyncio.sleep(CONTINUATION_WATCHDOG_SECONDS)
+            if self.closed.is_set() or self.lesson_finished:
+                return
+            if self.active_response_id is not None or self._student_turn_open:
+                return
+            if self._last_tutor_text_was_question:
+                return
+            realtime = self.realtime
+            if realtime is None or not realtime.is_connected:
+                return
+            logger.info("teaching watchdog nudging lesson=%s after response=%s", self.lesson_id, response_id)
+            await realtime.send_text(
+                "Continue teaching aloud from where you stopped. "
+                "Do not wait for the student unless you asked them a question. "
+                "Do not write silently."
+            )
+            await self._request_realtime_response(reason=f"teach:{response_id}")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.debug("teaching watchdog failed", exc_info=True)
+
     def _schedule_continuation_watchdog(self, response_id: str) -> None:
         if response_id in self.continuation_watchdogs:
             return
@@ -2032,6 +2077,11 @@ class LessonVoiceSession:
         # continuation (tool results were sent after response.done).
         if response_id and response_id in self.response_calls:
             await self._maybe_continue(response_id)
+        else:
+            # Keep teaching: if the tutor finished speaking normally (no tool
+            # continuation pending) but did not ask a question, prompt it to
+            # continue so the lesson doesn't stall in silence.
+            await self._maybe_keep_teaching(response_id)
 
     async def _on_response_cancelled(self, event: dict[str, Any]) -> None:
         response_id = str(event.get("response_id") or self.active_response_id or "")
