@@ -463,7 +463,7 @@ async def plan_lesson_node(state: LessonState, config: Any) -> dict[str, Any]:
     lesson = await db.get(Lesson, state["lesson_id"])
     if lesson is None:
         raise ValueError(f"lesson {state.get('lesson_id')} does not exist")
-    plan = planner.generate_plan(
+    plan = await planner.generate_plan_with_qwen(
         topic=state.get("topic") or lesson.topic,
         subject=state.get("subject") or lesson.subject,
         learning_level=state.get("learning_level") or lesson.learning_level,
@@ -501,15 +501,18 @@ async def load_plan_node(state: LessonState, config: Any) -> dict[str, Any]:
     plan = dict(state.get("plan") or {})
     if not planner.plan_is_usable(plan):
         stored = await _load_plan_from_row(db, lesson.id)
-        plan = stored or dict(
-            planner.generate_plan(
-                topic=state.get("topic") or lesson.topic,
-                subject=state.get("subject") or lesson.subject,
-                learning_level=state.get("learning_level") or lesson.learning_level,
-                duration_minutes=state.get("duration_minutes") or lesson.duration_minutes,
-                student_memory=state.get("student_memory") or {},
+        if stored:
+            plan = stored
+        else:
+            plan = dict(
+                await planner.generate_plan_with_qwen(
+                    topic=state.get("topic") or lesson.topic,
+                    subject=state.get("subject") or lesson.subject,
+                    learning_level=state.get("learning_level") or lesson.learning_level,
+                    duration_minutes=state.get("duration_minutes") or lesson.duration_minutes,
+                    student_memory=state.get("student_memory") or {},
+                )
             )
-        )
         await _upsert_plan_row(db, lesson.id, plan)
 
     concepts = list(plan.get("concepts") or [])

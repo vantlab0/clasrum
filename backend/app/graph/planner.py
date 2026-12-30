@@ -691,6 +691,384 @@ def pedagogy_for_lesson(
     }
 
 
+# ---------------------------------------------------------------------------
+# Qwen plan generation (structured, topic-aware). Falls back to deterministic.
+# ---------------------------------------------------------------------------
+
+import json as _json
+import logging as _logging
+
+import httpx as _httpx
+
+_logger = _logging.getLogger(__name__)
+
+_PLAN_JSON_SCHEMA_HINT = """Return ONLY valid JSON (no markdown) with this shape:
+{
+  "objectives": ["3-5 lesson objectives"],
+  "prerequisites": ["0-5 short prerequisites"],
+  "concepts": [
+    {
+      "id": "c1_short_slug",
+      "title": "short concept title",
+      "description": "one short teaching focus sentence",
+      "objectives": ["1-3 concrete objectives"],
+      "estimated_minutes": 3
+    }
+  ],
+  "timing_budget": {"total_minutes": 10, "warmup_minutes": 1, "per_concept_minutes": [3,3,2], "wrapup_minutes": 1},
+  "teaching_stages": [{"name":"hook|build|check|practice|wrap_up","description":"...","order":1,"concept_ids":["c1_short_slug"]}],
+  "assessment_checkpoints": [{"concept_id":"c1_short_slug","prompt":"question to check understanding"}],
+  "examples": [{"concept_id":"c1_short_slug","title":"...","kind":"worked_example","content":"..."}],
+  "understanding_checks": [{"id":"check_c1_short_slug","concept_id":"c1_short_slug","question":"...","expected_answer":"..."}],
+  "exercises": [{"id":"ex_c1_short_slug","concept_id":"c1_short_slug","kind":"practice","prompt":"...","solution":"..."}],
+  "completion_criteria": ["..."],
+  "final_assessment": {"description":"...","questions":[{"id":"final_c1_short_slug","concept_id":"c1_short_slug","question":"...","expected_answer":"..."}],"passing_criteria":["..."]}
+}
+Rules:
+- 3 to 6 concepts total.
+- Concept structure must fit the topic. For simple calculations/procedural topics, prefer quick reminder, worked example, guided practice, independent practice, common mistakes/check. Do NOT force intuition/definition/core when unnecessary.
+- For concept-heavy topics, use intuition/building blocks before formalism.
+- estimated_minutes must be positive integers and sum with warmup_minutes+wrapup_minutes to total_minutes.
+- total_minutes must equal the requested duration.
+- Keep titles/objectives specific to the requested topic and level.
+- IDs must be stable ASCII slugs.
+"""
+
+
+def _safe_int(value: Any, default: int, *, minimum: int = 0, maximum: int = 10_000) -> int:
+    try:
+        n = int(value)
+    except Exception:
+        n = default
+    return max(minimum, min(maximum, n))
+
+
+def _slug(text: str, *, fallback: str = "concept") -> str:
+    s = re.sub(r"[^a-z0-9]+", "_", str(text or "").lower()).strip("_")
+    return (s or fallback)[:40]
+
+
+def _extract_json_object(text: str) -> dict[str, Any] | None:
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    try:
+        obj = _json.loads(raw)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        pass
+    # fenced or prefixed/suffixed JSON
+    m = re.search(r"\{[\s\S]*\}", raw)
+    if not m:
+        return None
+    try:
+        obj = _json.loads(m.group(0))
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def _normalize_qwen_plan(
+    raw: dict[str, Any],
+    *,
+    topic: str,
+    subject: str,
+    learning_level: str,
+    duration_minutes: int,
+) -> LessonPlan | None:
+    concepts_raw = raw.get("concepts")
+    if not isinstance(concepts_raw, list) or not concepts_raw:
+        return None
+    total = max(1, _safe_int(duration_minutes, 20, minimum=1, maximum=180))
+
+    concepts: list[PlanConcept] = []
+    seen_ids: set[str] = set()
+    for index, item in enumerate(concepts_raw[:6], start=1):
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip() or f"Concept {index}"
+        cid = str(item.get("id") or "").strip()
+        if not cid:
+            cid = f"c{index}_{_slug(title)}"
+        cid = _slug(cid, fallback=f"c{index}_concept")
+        if not cid.startswith("c"):
+            cid = f"c{index}_{cid}"
+        if cid in seen_ids:
+            cid = f"{cid}_{index}"
+        seen_ids.add(cid)
+        objectives = [str(o).strip() for o in (item.get("objectives") or []) if str(o).strip()][:4]
+        if not objectives:
+            objectives = [f"Understand {title}."]
+        desc = str(item.get("description") or "").strip() or objectives[0]
+        est = _safe_int(item.get("estimated_minutes"), 0, minimum=0, maximum=total)
+        concepts.append(PlanConcept(
+            id=cid,
+            title=title,
+            order=index,
+            status=ConceptStatus.PENDING,
+            description=desc,
+            objectives=objectives,
+            estimated_minutes=est,
+        ))
+    if len(concepts) < 3:
+        # pad from deterministic if model gave too few
+        det = generate_plan(topic=topic, subject=subject, learning_level=learning_level, duration_minutes=total)
+        existing = len(concepts)
+        for c in (det.get("concepts") or [])[existing:3]:
+            c = dict(c)
+            c["order"] = len(concepts) + 1
+            concepts.append(c)  # type: ignore[arg-type]
+    concepts = concepts[:6]
+    for i, c in enumerate(concepts, start=1):
+        c["order"] = i
+        c["status"] = ConceptStatus.PENDING
+
+    # Normalize timing
+    tb_raw = raw.get("timing_budget") if isinstance(raw.get("timing_budget"), dict) else {}
+    warmup = _safe_int(tb_raw.get("warmup_minutes"), max(1, round(total * 0.08)), minimum=0, maximum=total)
+    wrapup = _safe_int(tb_raw.get("wrapup_minutes"), max(1, round(total * 0.10)), minimum=0, maximum=total)
+    mins = [_safe_int(c.get("estimated_minutes"), 0, minimum=0, maximum=total) for c in concepts]
+    if sum(mins) <= 0:
+        per = (tb_raw.get("per_concept_minutes") if isinstance(tb_raw.get("per_concept_minutes"), list) else [])
+        mins = [_safe_int(per[i] if i < len(per) else 0, 0, minimum=0, maximum=total) for i in range(len(concepts))]
+    # ensure positive
+    for i, m in enumerate(mins):
+        if m <= 0:
+            mins[i] = 1
+    # fit into total
+    available = max(len(concepts), total - warmup - wrapup)
+    ssum = sum(mins)
+    scaled = [max(1, int(round(m * available / max(1, ssum)))) for m in mins]
+    diff = available - sum(scaled)
+    j = 0
+    while diff != 0 and scaled:
+        idx = j % len(scaled)
+        if diff > 0:
+            scaled[idx] += 1
+            diff -= 1
+        elif scaled[idx] > 1:
+            scaled[idx] -= 1
+            diff += 1
+        j += 1
+        if j > len(scaled) * 8:
+            break
+    mins = scaled
+    # if warmup+wrapup ate too much, shrink them
+    overflow = (warmup + sum(mins) + wrapup) - total
+    if overflow > 0:
+        take = min(overflow, wrapup)
+        wrapup -= take
+        overflow -= take
+    if overflow > 0:
+        take = min(overflow, warmup)
+        warmup -= take
+        overflow -= take
+    if overflow > 0:
+        for i in range(len(mins) - 1, -1, -1):
+            if overflow <= 0:
+                break
+            take = min(overflow, max(0, mins[i] - 1))
+            mins[i] -= take
+            overflow -= take
+    # final exact fix
+    final_total = warmup + sum(mins) + wrapup
+    if final_total != total:
+        mins[-1] = max(1, mins[-1] + (total - final_total))
+    for c, m in zip(concepts, mins):
+        c["estimated_minutes"] = int(m)
+
+    budget = TimingBudget(
+        total_minutes=total,
+        warmup_minutes=int(warmup),
+        per_concept_minutes=[int(m) for m in mins],
+        wrapup_minutes=int(wrapup),
+    )
+
+    concept_ids = [c["id"] for c in concepts]
+    objectives = [str(o).strip() for o in (raw.get("objectives") or []) if str(o).strip()][:5]
+    if len(objectives) < 3:
+        objectives = plan_objectives_from_concepts(topic, concepts)  # type: ignore[arg-type]
+
+    def _concept_items(key: str, builder):
+        out = []
+        items = raw.get(key)
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict):
+                    out.append(it)
+        if not out:
+            for c in concepts:
+                out.append(builder(c))
+        return out
+
+    teaching_stages = raw.get("teaching_stages") if isinstance(raw.get("teaching_stages"), list) else []
+    clean_stages = []
+    for i, st in enumerate(teaching_stages[:8], start=1):
+        if not isinstance(st, dict):
+            continue
+        name = str(st.get("name") or "build").strip() or "build"
+        desc = str(st.get("description") or "").strip() or name
+        ids = [str(x) for x in (st.get("concept_ids") or []) if str(x) in set(concept_ids)]
+        if not ids:
+            ids = concept_ids
+        clean_stages.append({"name": name, "description": desc, "order": _safe_int(st.get("order"), i, minimum=1, maximum=20), "concept_ids": ids})
+    if not clean_stages:
+        clean_stages = [
+            {"name": "hook", "description": f"Activate prior knowledge and set goal for {topic}.", "order": 1, "concept_ids": concept_ids[:1]},
+            {"name": "build", "description": "Teach each concept in small steps with examples.", "order": 2, "concept_ids": concept_ids},
+            {"name": "check", "description": "Check understanding before moving on.", "order": 3, "concept_ids": concept_ids},
+            {"name": "practice", "description": "Guided then independent practice.", "order": 4, "concept_ids": concept_ids},
+            {"name": "wrap_up", "description": "Recap and fix misconceptions.", "order": 5, "concept_ids": concept_ids[-1:]},
+        ]
+
+    checkpoints = []
+    cps = raw.get("assessment_checkpoints") if isinstance(raw.get("assessment_checkpoints"), list) else []
+    by_id = {c["id"]: c for c in concepts}
+    for cp in cps:
+        if not isinstance(cp, dict):
+            continue
+        cid = str(cp.get("concept_id") or "")
+        if cid not in by_id:
+            continue
+        prompt = str(cp.get("prompt") or "").strip()
+        if not prompt:
+            prompt = f"Explain {by_id[cid]['title']} in your own words."
+        checkpoints.append(AssessmentCheckpoint(concept_id=cid, prompt=prompt))
+    if len(checkpoints) < len(concepts):
+        have = {cp["concept_id"] for cp in checkpoints}
+        for c in concepts:
+            if c["id"] in have:
+                continue
+            checkpoints.append(AssessmentCheckpoint(concept_id=c["id"], prompt=f"Explain {c['title']} in your own words with one example."))
+
+    def ex_builder(c):
+        return {"concept_id": c["id"], "title": f"Worked example: {c['title']}", "kind": "worked_example", "content": f"A concrete example showing {c['title']}."}
+    def ck_builder(c):
+        return {"id": f"check_{c['id']}", "concept_id": c["id"], "question": f"Explain {c['title']} in your own words.", "expected_answer": f"A correct explanation of {c['title']}."}
+    def exr_builder(c):
+        return {"id": f"ex_{c['id']}", "concept_id": c["id"], "kind": "practice", "prompt": f"Practice: {c['title']}", "solution": "Show the key steps."}
+
+    examples = _concept_items("examples", ex_builder)
+    understanding_checks = _concept_items("understanding_checks", ck_builder)
+    exercises = _concept_items("exercises", exr_builder)
+
+    completion_criteria = [str(x).strip() for x in (raw.get("completion_criteria") or []) if str(x).strip()][:8]
+    if not completion_criteria:
+        completion_criteria = ["Student can solve or explain the topic accurately.", "Key misconceptions are corrected."]
+
+    final_assessment = raw.get("final_assessment") if isinstance(raw.get("final_assessment"), dict) else {}
+    if not final_assessment.get("questions"):
+        final_assessment = {
+            "description": f"Quick final check for {topic}.",
+            "questions": [{"id": f"final_{c['id']}", "concept_id": c["id"], "question": cp["prompt"], "expected_answer": ""} for c, cp in zip(concepts, checkpoints)],
+            "passing_criteria": completion_criteria[:2],
+        }
+
+    prerequisites = [str(x).strip() for x in (raw.get("prerequisites") or []) if str(x).strip()][:6]
+
+    return LessonPlan(
+        objectives=objectives,
+        prerequisites=prerequisites,
+        teaching_stages=clean_stages,
+        concepts=concepts,
+        examples=examples,
+        understanding_checks=understanding_checks,
+        exercises=exercises,
+        final_assessment=final_assessment,
+        completion_criteria=completion_criteria,
+        timing_budget=budget,
+        assessment_checkpoints=checkpoints,
+        generated_by="qwen3.7-flash",
+        topic=topic,
+        subject=subject,
+    )
+
+
+async def generate_plan_with_qwen(
+    *,
+    topic: str,
+    subject: str | None,
+    learning_level: str,
+    duration_minutes: int,
+    student_memory: StudentMemory | dict[str, Any] | None = None,
+    settings: Any = None,
+) -> LessonPlan:
+    """Topic-aware plan via Qwen 3.7 Flash; falls back to deterministic plan."""
+    topic = str(topic or "").strip() or "Today's topic"
+    resolved_subject = infer_subject(topic, subject)
+    duration = max(1, int(duration_minutes or 20))
+
+    def _fallback() -> LessonPlan:
+        return generate_plan(
+            topic=topic,
+            subject=resolved_subject,
+            learning_level=learning_level,
+            duration_minutes=duration,
+            student_memory=student_memory,
+        )
+
+    if settings is None:
+        try:
+            from app.config import get_settings
+            settings = get_settings()
+        except Exception:
+            return _fallback()
+
+    key = getattr(settings, "effective_notes_api_key", None)
+    base_url = str(getattr(settings, "notes_base_url", "") or "").rstrip("/")
+    model = str(getattr(settings, "qwen_flash_model", None) or getattr(settings, "notes_model", None) or "qwen3.7-flash")
+    if not key or not base_url:
+        return _fallback()
+
+    level = str(learning_level or "").strip() or "beginner"
+    system = (
+        "You are an expert tutor planner. Create a practical lesson plan for a live 1:1 voice tutoring session. "
+        "Adapt structure to the topic: do not force intuition/definition/theory arcs for simple arithmetic or procedural drills. "
+        "For simple calculation topics prefer warm-up, worked example(s), guided practice, independent practice, common mistakes/check, wrap-up. "
+        "For conceptual topics include intuition/build-up then formalization as needed. "
+        "Make it specific to the exact topic and selected category/subject."
+    )
+    user = (
+        f"Topic: {topic}\n"
+        f"Subject/category: {resolved_subject}\n"
+        f"Student level: {level}\n"
+        f"Total duration minutes: {duration}\n"
+        f"Level guidance: {level_phrasing(level)}\n\n"
+        + _PLAN_JSON_SCHEMA_HINT
+    )
+
+    payload = {
+        "model": model,
+        "temperature": 0.4,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user},
+        ],
+    }
+    try:
+        timeout_s = float(getattr(settings, "notes_timeout_seconds", 45.0) or 45.0)
+        async with _httpx.AsyncClient(timeout=max(30.0, timeout_s)) as client:
+            resp = await client.post(
+                base_url + "/chat/completions",
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json=payload,
+            )
+        resp.raise_for_status()
+        content = resp.json()["choices"][0]["message"]["content"]
+        obj = _extract_json_object(str(content or ""))
+        if not obj:
+            _logger.warning("qwen plan generation returned no JSON; falling back topic=%s", topic)
+            return _fallback()
+        plan = _normalize_qwen_plan(obj, topic=topic, subject=resolved_subject, learning_level=level, duration_minutes=duration)
+        if not plan or not plan_is_usable(plan):
+            _logger.warning("qwen plan generation invalid after normalization; falling back topic=%s", topic)
+            return _fallback()
+        return plan
+    except Exception as exc:
+        _logger.warning("qwen plan generation failed; falling back topic=%s err=%s", topic, exc)
+        return _fallback()
+
+
 __all__ = [
     "KNOWLEDGE_LEVELS",
     "STAGE_BUILD_INTUITION",
@@ -711,6 +1089,7 @@ __all__ = [
     "depth_focus_for",
     "first_actionable_concept",
     "generate_plan",
+    "generate_plan_with_qwen",
     "infer_subject",
     "knowledge_level_from",
     "level_phrasing",
