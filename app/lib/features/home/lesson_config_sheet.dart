@@ -9,6 +9,7 @@ import '../../core/errors.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/water_loading_button.dart';
 
 enum LessonConfigSubmitMode { lesson, room }
 
@@ -1383,51 +1384,22 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
           ],
           Expanded(
             flex: 2,
-            child: FilledButton(
+            child: WaterLoadingButton(
+              label: last
+                  ? (_isRoomMode ? 'Create Room' : 'Start Learning')
+                  : 'Continue',
+              loading: _starting,
               onPressed:
                   (_starting || _generating || !_canContinue) ? null : _next,
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.primary,
-                foregroundColor: AppColors.pureWhite,
-                side: BorderSide(
-                    color: AppColors.pureWhite.withValues(alpha: 0.2)),
-                minimumSize: const Size.fromHeight(48),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(AppRadius.capsule),
-                ),
-                elevation: 0,
+              icon: PwonyIcon(
+                last
+                    ? (_isRoomMode
+                        ? PwonyIconKind.room
+                        : PwonyIconKind.startLearning)
+                    : PwonyIconKind.chevronRight,
+                size: 17,
+                color: AppColors.pureWhite,
               ),
-              child: _starting
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: AppColors.pureWhite,
-                      ),
-                    )
-                  : Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: <Widget>[
-                        Text(
-                          last
-                              ? (_isRoomMode ? 'Create Room' : 'Start Learning')
-                              : 'Continue',
-                          style: const TextStyle(
-                              fontSize: 14.5, fontWeight: FontWeight.w600),
-                        ),
-                        const SizedBox(width: 8),
-                        PwonyIcon(
-                          last
-                              ? (_isRoomMode
-                                  ? PwonyIconKind.room
-                                  : PwonyIconKind.startLearning)
-                              : PwonyIconKind.chevronRight,
-                          size: 17,
-                          color: AppColors.pureWhite,
-                        ),
-                      ],
-                    ),
             ),
           ),
         ],

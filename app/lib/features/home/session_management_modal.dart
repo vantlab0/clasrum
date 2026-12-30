@@ -466,11 +466,14 @@ class _SessionManagementModalState extends State<SessionManagementModal> {
                     child: Center(
                       child: busy
                           ? const SizedBox(
-                              width: 16,
-                              height: 16,
-                              child: CircularProgressIndicator(
-                                strokeWidth: 2,
-                                color: _accent,
+                              width: 54,
+                              height: 10,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.all(Radius.circular(999)),
+                                child: LinearProgressIndicator(
+                                  backgroundColor: Color(0x22FFFFFF),
+                                  valueColor: AlwaysStoppedAnimation<Color>(_accent),
+                                ),
                               ),
                             )
                           : done

@@ -10,6 +10,7 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../core/widgets/premium_bottom_sheet.dart';
+import '../../core/widgets/water_loading_button.dart';
 import '../home/lesson_config_sheet.dart';
 import 'room_participant_screen.dart';
 
@@ -384,8 +385,11 @@ class _RoomsScreenState extends State<RoomsScreen> {
       );
       if (response.statusCode != 200) throw _apiError(response);
       final data = _decodeBody(response);
-      final room = (data['room'] as Map?)?.cast<String, dynamic>() ??
-          <String, dynamic>{};
+      var room = (data['room'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
+      if (room.isEmpty) {
+        final topId = (data['id'] ?? data['room_id'])?.toString() ?? '';
+        if (topId.isNotEmpty) room = Map<String, dynamic>.from(data);
+      }
       try {
         await _loadRooms();
       } catch (_) {
@@ -393,9 +397,20 @@ class _RoomsScreenState extends State<RoomsScreen> {
       }
       if (!mounted) return;
       if (room.isEmpty || (room['id'] as String? ?? '').isEmpty) {
-        throw Exception('Joined room but no room details were returned.');
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Joined room. Open it from your rooms list.')),
+        );
+        return;
       }
-      await _openRoom(room);
+      try {
+        await _openRoom(room);
+      } catch (_) {
+        // Join already succeeded; avoid a false "something went wrong".
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Joined room. Open it from your rooms list.')),
+        );
+      }
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -893,7 +908,7 @@ class _RoomCard extends StatelessWidget {
   final bool highlighted;
   final VoidCallback onCopyInvite;
   final VoidCallback? onCancel;
-  final VoidCallback? onStart;
+  final Future<void> Function()? onStart;
   final VoidCallback? onOpen;
   final VoidCallback? onMembers;
   final VoidCallback? onEnd;
@@ -968,10 +983,10 @@ class _RoomCard extends StatelessWidget {
             runSpacing: 8,
             children: [
               if (onStart != null)
-                FilledButton(
-                    onPressed: onStart,
-                    style: FilledButton.styleFrom(backgroundColor: AppColors.primary, foregroundColor: Colors.white),
-                    child: Text((status == 'live' || status == 'ended' || status == 'completed') ? 'Continue session' : 'Start session')),
+                _StartSessionButton(
+                  label: (status == 'live' || status == 'ended' || status == 'completed') ? 'Continue session' : 'Start session',
+                  onPressed: onStart!,
+                ),
               if (onOpen != null)
                 FilledButton(
                     onPressed: onOpen,
@@ -1031,6 +1046,45 @@ class _StatusPill extends StatelessWidget {
           fontSize: 10.5,
           fontWeight: FontWeight.w700,
         ),
+      ),
+    );
+  }
+}
+
+
+class _StartSessionButton extends StatefulWidget {
+  const _StartSessionButton({required this.label, required this.onPressed});
+  final String label;
+  final Future<void> Function() onPressed;
+
+  @override
+  State<_StartSessionButton> createState() => _StartSessionButtonState();
+}
+
+class _StartSessionButtonState extends State<_StartSessionButton> {
+  bool _loading = false;
+
+  Future<void> _handle() async {
+    if (_loading) return;
+    setState(() => _loading = true);
+    try {
+      await widget.onPressed();
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 40,
+      child: WaterLoadingButton(
+        label: widget.label,
+        loading: _loading,
+        onPressed: _loading ? null : _handle,
+        expand: false,
+        minHeight: 40,
+        fontSize: 13,
       ),
     );
   }
