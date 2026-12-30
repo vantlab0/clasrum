@@ -190,6 +190,10 @@ async def test_function_call_is_parsed_executed_and_continued() -> None:
     assert tools.calls[0]["call_id"] == "call_1"
     assert grok.tool_outputs and grok.tool_outputs[0][0] == "call_1"
     assert json.loads(grok.tool_outputs[0][1])["ok"] is True
+    # Continuation is deferred to response.done to avoid provider race.
+    assert grok.continuations == 0
+    await session._handle_grok_event({"type": "response.done", "response": {"id": "resp_1"}})
+    await _drain(session)
     assert grok.continuations == 1
 
 
@@ -345,10 +349,13 @@ async def test_draw_is_acknowledged_before_generation_finishes() -> None:
         }
     )
     await asyncio.wait_for(slow.started.wait(), timeout=3)
-    # The tutor is acknowledged and continued while Qwen is still drawing.
+    # The tutor is acknowledged immediately while Qwen is still drawing.
     assert grok.tool_outputs
     ack = _json.loads(grok.tool_outputs[0][1])
     assert ack["status"] == "drawing"
+    # Continuation is deferred until response.done to avoid "response in progress" race.
+    assert grok.continuations == 0
+    await session._handle_grok_event({"type": "response.done", "response": {"id": "resp_1"}})
     assert grok.continuations == 1
     slow.release.set()
     await _drain(session)

@@ -420,6 +420,8 @@ class LessonVoiceSession:
 
     # responses / tools
     active_response_id: str | None = None
+    response_create_pending: bool = False
+    response_create_pending_at: float = 0.0
     interrupted_responses: set[str] = field(default_factory=set)
     calls: dict[str, _ToolCall] = field(default_factory=dict)
     calls_by_item: dict[str, str] = field(default_factory=dict)
@@ -991,7 +993,7 @@ class LessonVoiceSession:
                     except Exception:  # pragma: no cover - best effort
                         logger.debug("audio commit failed lesson=%s", self.lesson_id, exc_info=True)
                     try:
-                        await self.realtime.request_response()
+                        await self._request_realtime_response(reason="manual_audio_stop")
                     except Exception:  # pragma: no cover - best effort
                         logger.warning("manual response request failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "board.student_snapshot":
@@ -1029,7 +1031,7 @@ class LessonVoiceSession:
                         )
                     try:
                         await self.realtime.send_text(text, role="user")
-                        await self.realtime.request_response()
+                        await self._request_realtime_response(reason="board_snapshot")
                         logger.info(
                             "student board snapshot processed lesson=%s bytes=%s described=%s",
                             self.lesson_id, len(image), bool(desc),
@@ -1201,7 +1203,7 @@ class LessonVoiceSession:
                 "Do not invent details that are not visible."
             )
             await self.realtime.send_text(prompt, role="user")
-            await self.realtime.request_response()
+            await self._request_realtime_response(reason="student_board_snapshot")
         except Exception:
             logger.warning("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
     async def _clear_board(self) -> None:
@@ -1261,6 +1263,9 @@ class LessonVoiceSession:
                 {MSG_TYPE: "session.recovering", "attempt": attempts},
             )
             try:
+                self.active_response_id = None
+                self.response_create_pending = False
+                self.response_create_pending_at = 0.0
                 await asyncio.wait_for(realtime.reconnect(), timeout=30.0)
                 await _send_json(
                     self.websocket,
@@ -1298,6 +1303,8 @@ class LessonVoiceSession:
             response_id = str((response or {}).get("id") or event.get("response_id") or "")
             if response_id:
                 self.active_response_id = response_id
+            self.response_create_pending = False
+            self.response_create_pending_at = 0.0
             payload = {MSG_TYPE: MSG_TEACHER_STATE, "speaking": True, "listening": False, "thinking": False}
             await _send_json(self.websocket, payload)
             await self._broadcast_to_room(payload)
@@ -1319,7 +1326,13 @@ class LessonVoiceSession:
             benign = (
                 "cancellation failed: no active response found" in lower
                 or ("no active response" in lower and "cancel" in lower)
+                or "response is in progress" in lower
+                or "another response" in lower and "in progress" in lower
             )
+            if "response is in progress" in lower:
+                # Provider already has an active response; don't storm-create more.
+                self.response_create_pending = False
+                self.response_create_pending_at = 0.0
             if not benign:
                 await _send_error(self.websocket, "tutor_error", message[:300], retryable=True)
         else:
@@ -1708,6 +1721,28 @@ class LessonVoiceSession:
                 "detached draw failed lesson=%s call=%s", self.lesson_id, call.call_id
             )
 
+    async def _request_realtime_response(self, *, reason: str = "") -> bool:
+        realtime = self.realtime or self.grok
+        if realtime is None or not realtime.is_connected:
+            return False
+        now = time.monotonic()
+        if self.active_response_id:
+            logger.info(
+                "skip response.create lesson=%s reason=%s active_response=%s",
+                self.lesson_id, reason, self.active_response_id,
+            )
+            return False
+        if self.response_create_pending and (now - self.response_create_pending_at) < 8.0:
+            logger.info(
+                "skip response.create lesson=%s reason=%s pending_for=%.1fs",
+                self.lesson_id, reason, now - self.response_create_pending_at,
+            )
+            return False
+        self.response_create_pending = True
+        self.response_create_pending_at = now
+        await realtime.request_response()
+        return True
+
     async def _maybe_continue(self, response_id: str) -> None:
         if not response_id or response_id in self.continuation_sent:
             return
@@ -1718,14 +1753,22 @@ class LessonVoiceSession:
             return
         if any(call_id not in self.completed_calls for call_id in call_ids):
             return
-        self.continuation_sent.add(response_id)
-        realtime = self.realtime or self.realtime
+        realtime = self.realtime or self.grok
         if realtime is None or not realtime.is_connected:
+            return
+        # If a response is still active, wait for response.done/cancelled to retry.
+        if self.active_response_id:
+            logger.info(
+                "defer continuation lesson=%s response_id=%s active_response=%s",
+                self.lesson_id, response_id, self.active_response_id,
+            )
             return
         for attempt in range(3):
             try:
-                await realtime.request_response()
-                self._schedule_continuation_watchdog(response_id)
+                created = await self._request_realtime_response(reason=f"continue:{response_id}")
+                if created:
+                    self.continuation_sent.add(response_id)
+                    self._schedule_continuation_watchdog(response_id)
                 return
             except Exception:  # pragma: no cover - reconnect/retry path
                 if attempt == 2:
@@ -1769,7 +1812,7 @@ class LessonVoiceSession:
                 "Continue teaching aloud from what is on the board. "
                 "Do not write silently."
             )
-            await realtime.request_response()
+            await self._request_realtime_response(reason=f"watchdog:{response_id}")
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - watchdog must never crash
@@ -1805,8 +1848,11 @@ class LessonVoiceSession:
         await self._broadcast_to_room(done_payload)
         await _send_json(self.websocket, state_payload)
         await self._broadcast_to_room(state_payload)
-        if response_id == self.active_response_id:
-            self.active_response_id = None
+        if response_id == self.active_response_id or not self.active_response_id:
+            self.active_response_id = None if response_id == self.active_response_id or not response_id else self.active_response_id
+        if not self.active_response_id:
+            self.response_create_pending = False
+            self.response_create_pending_at = 0.0
         # A response whose tools were all settled may still need one
         # continuation (tool results were sent after response.done).
         if response_id and response_id in self.response_calls:
@@ -1818,6 +1864,8 @@ class LessonVoiceSession:
             self.interrupted_responses.add(response_id)
         if response_id == self.active_response_id:
             self.active_response_id = None
+        self.response_create_pending = False
+        self.response_create_pending_at = 0.0
         payload = {MSG_TYPE: MSG_AUDIO_TRUNCATED, "response_id": response_id, "reason": "cancelled"}
         await _send_json(self.websocket, payload)
         await self._broadcast_to_room(payload)
@@ -2094,7 +2142,7 @@ class LessonVoiceSession:
                 "time left. Finish the current idea and wrap up gracefully; do not "
                 "start a long new topic."
             )
-            await realtime.request_response()
+            await self._request_realtime_response(reason="billing_wrap_up")
         except Exception:  # pragma: no cover - best effort
             logger.debug("wrap-up prompt failed", exc_info=True)
 
