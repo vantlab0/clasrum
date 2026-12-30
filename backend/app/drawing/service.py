@@ -313,6 +313,11 @@ class SvgStreamAccumulator:
                             i = (tag_end - pos) + 1
                             continue
                     else:
+                        # If resuming a buffered in-progress top-level group, the
+                        # pending buffer starts at its already-counted opening tag.
+                        if pos == 0 and self._in_group:
+                            i = tag_end + 1
+                            continue
                         self._group_depth += 1
                 i = tag_end + 1
             else:

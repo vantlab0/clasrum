@@ -980,19 +980,22 @@ class _BoardPainter extends CustomPainter {
       // Progressive SVG stream preview: render the partially assembled SVG
       // (shell+defs+completed <g> groups) inside the reserved region as it
       // arrives. This is the "true streaming" render path.
-      if (controller.drawingStreamSvg != null && controller.drawingStreamRegion != null) {
+      final streamSvg = controller.drawingStreamSvg;
+      final hasStreamPreview = streamSvg != null && controller.drawingStreamRegion != null;
+      final hasVisibleStreamContent = hasStreamPreview && streamSvg.toLowerCase().contains('<g');
+      final streamDecoded = hasVisibleStreamContent && SvgPictureCache.instance.get(streamSvg) != null;
+      if (hasStreamPreview) {
         _paintSvgStreamPreview(
           canvas,
-          controller.drawingStreamSvg!,
+          streamSvg,
           controller.drawingStreamRegion!,
           transform,
         );
       }
 
-      // Waiting pen: a subtle animated chalk indicator inside a reserved
-      // drawing region while a progressive illustration is pending. It never
-      // creates board content and is removed as soon as real drawing starts.
-      if (controller.waitingPenRegion != null) {
+      // Waiting pen: subtle indicator only while no streamed SVG is visible yet.
+      // Once streamed SVG is actually decoded and showing, the diagram itself is the feedback.
+      if (controller.waitingPenRegion != null && !streamDecoded) {
         _paintWaitingPen(
           canvas,
           controller.waitingPenRegion!,
