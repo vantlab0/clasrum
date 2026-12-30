@@ -781,7 +781,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
         : '${product.minutes} minutes of live tutoring';
     return <_Benefit>[
       _Benefit(Icons.timer_outlined, time),
-      const _Benefit(Icons.smart_toy_outlined, 'Grok Live Voice tutor'),
+      const _Benefit(Icons.smart_toy_outlined, 'Live AI voice tutor (realtime)'),
       const _Benefit(Icons.auto_awesome_outlined, 'Infinite native blackboard'),
       const _Benefit(Icons.bolt_outlined, 'Faster board writing & SVG illustrations'),
       const _Benefit(
