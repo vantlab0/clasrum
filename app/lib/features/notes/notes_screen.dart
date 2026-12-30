@@ -847,6 +847,15 @@ class _NotesScreenState extends State<NotesScreen> {
               children: <Widget>[
                 Row(
                   children: <Widget>[
+                    if (Navigator.of(context).canPop()) ...[
+                      IconButton(
+                        icon: const Icon(Icons.arrow_back_ios_new_rounded, color: AppColors.primary, size: 20),
+                        onPressed: () => Navigator.of(context).maybePop(),
+                        tooltip: 'Back',
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      const SizedBox(width: 2),
+                    ],
                     const Expanded(
                       child: Text(
                         'Your Notes',
@@ -1579,6 +1588,11 @@ class _NoteDetailScreenState extends State<NoteDetailScreen> {
         elevation: 0,
         scrolledUnderElevation: 0,
         foregroundColor: const Color(0xFF1F1A1A),
+        leading: IconButton(
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Color(0xFF1F1A1A), size: 20),
+          onPressed: () => Navigator.of(context).maybePop(),
+          tooltip: 'Back',
+        ),
         title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(color: Color(0xFF1F1A1A), fontWeight: FontWeight.w700)),
         actions: _editing
             ? <Widget>[

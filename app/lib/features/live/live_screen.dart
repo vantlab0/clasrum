@@ -1015,6 +1015,9 @@ class _LiveScreenState extends State<LiveScreen>
           requestId: requestId,
           region: region,
         );
+        if (region != null) {
+          unawaited(_viewportController.focusOnRect(region, animate: true));
+        }
         break;
       case 'drawing_stream':
         final region = BoardRect.tryParse(body['region']);
@@ -1024,6 +1027,9 @@ class _LiveScreenState extends State<LiveScreen>
           svgPartial: svgPartial,
           region: region,
         );
+        if (region != null) {
+          unawaited(_viewportController.focusOnRect(region, animate: true));
+        }
         break;
       case 'drawing_failed':
         _boardController.notifyDrawingFailed(requestId: requestId);

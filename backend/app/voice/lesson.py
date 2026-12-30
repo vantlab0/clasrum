@@ -173,6 +173,8 @@ CLIENT_MESSAGE_TYPES = frozenset(
 MAX_TOOL_RESULT_CHARS = 4000
 #: How long a tool continuation may stay silent before one nudge.
 CONTINUATION_WATCHDOG_SECONDS = 8.0
+#: How long after a normal spoken response (no question) before nudging tutor to continue.
+TEACHING_CONTINUE_SECONDS = 3.0
 
 
 def _jsonable(value: Any) -> Any:
@@ -1977,7 +1979,7 @@ class LessonVoiceSession:
 
     async def _keep_teaching_watchdog(self, response_id: str) -> None:
         try:
-            await asyncio.sleep(CONTINUATION_WATCHDOG_SECONDS)
+            await asyncio.sleep(TEACHING_CONTINUE_SECONDS)
             if self.closed.is_set() or self.lesson_finished:
                 return
             if self.active_response_id is not None or self._student_turn_open:
