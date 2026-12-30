@@ -131,7 +131,7 @@ async def room_to_summary(db: AsyncSession, room: Room, *, viewer_id: str | None
         if viewer_id == room.host_student_id:
             role = "host"
         else:
-            member = await get_room_member(db, room.id, viewer_id)
+            member = await _get_member(db, room.id, viewer_id)
             role = member.role if member and member.status in _ACTIVE_MEMBER_STATUSES else None
     return _room_summary(room, participant_count=await _active_member_count(db, room.id), role=role)
 
