@@ -1990,11 +1990,9 @@ class LessonVoiceSession:
             if realtime is None or not realtime.is_connected:
                 return
             logger.info("teaching watchdog nudging lesson=%s after response=%s", self.lesson_id, response_id)
-            await realtime.send_text(
-                "Continue teaching aloud from where you stopped. "
-                "Do not wait for the student unless you asked them a question. "
-                "Do not write silently."
-            )
+            # Do NOT inject a fake user text here: Qwen realtime treats it as
+            # student speech and may read/answer it aloud. Just request a
+            # continuation response.
             await self._request_realtime_response(reason=f"teach:{response_id}")
         except asyncio.CancelledError:
             raise

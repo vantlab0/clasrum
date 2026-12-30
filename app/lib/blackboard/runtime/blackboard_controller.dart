@@ -503,7 +503,11 @@ class BlackboardController extends ChangeNotifier {
             completed.kind == BoardEventType.svgIllustration) &&
         (_waitingPenElementId == null ||
             _waitingPenElementId == completed.elementId)) {
-      _clearWaitingPen();
+      final keepPreview = completed.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
+      _clearWaitingPen(keepStreamPreview: keepPreview);
+      if (keepPreview) {
+        _scheduleStreamPreviewClear();
+      }
     }
     // The handwriting pen leaves when the followed element finishes revealing.
     if (_writingPenElementId == completed?.elementId) {
@@ -523,7 +527,11 @@ class BlackboardController extends ChangeNotifier {
     // Real drawing content arriving retires the waiting pen immediately.
     if (event.kind == BoardEventType.drawPlan ||
         event.kind == BoardEventType.svgIllustration) {
-      _clearWaitingPen();
+      final keepPreview = event.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
+      _clearWaitingPen(keepStreamPreview: keepPreview);
+      if (keepPreview) {
+        _scheduleStreamPreviewClear();
+      }
       // A plan with optional subtle motion needs the ambient ticker to keep
       // repainting; static illustrations do not.
       if (event.kind == BoardEventType.drawPlan) {
@@ -537,7 +545,7 @@ class BlackboardController extends ChangeNotifier {
     }
   }
 
-  void _clearWaitingPen() {
+  void _clearWaitingPen({bool keepStreamPreview = false}) {
     _waitingPenTimeout?.cancel();
     _waitingPenTimeout = null;
     final had = _waitingPenRegion != null || _waitingPenFailed || _drawingStreamSvg != null;
@@ -545,11 +553,25 @@ class BlackboardController extends ChangeNotifier {
     _waitingPenElementId = null;
     _waitingPenRequestId = null;
     _waitingPenFailed = false;
-    _drawingStreamSvg = null;
-    _drawingStreamRequestId = null;
-    _drawingStreamRegion = null;
+    if (!keepStreamPreview) {
+      _drawingStreamSvg = null;
+      _drawingStreamRequestId = null;
+      _drawingStreamRegion = null;
+    }
     _scheduler.stopAmbient();
     if (had) notifyListeners();
+  }
+
+  void _scheduleStreamPreviewClear() {
+    final svg = _drawingStreamSvg;
+    Future<void>.delayed(const Duration(seconds: 2), () {
+      if (_disposed) return;
+      if (_drawingStreamSvg == null || _drawingStreamSvg != svg) return;
+      _drawingStreamSvg = null;
+      _drawingStreamRequestId = null;
+      _drawingStreamRegion = null;
+      notifyListeners();
+    });
   }
 
   /// Called by the transport on a transient `drawing_requested` lifecycle
