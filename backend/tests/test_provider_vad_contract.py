@@ -30,6 +30,7 @@ class FakeGrok:
             instructions="Teach.", server_vad=server_vad
         )
         self.calls: list[str] = []
+        self.is_connected = True
 
     async def commit_audio(self) -> None:
         self.calls.append("commit")
