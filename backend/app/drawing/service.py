@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from xml.etree import ElementTree as ET
 
 from app.drawing.svg_sanitizer import SVG_NS, SvgInfo, validate_svg
+import re as _re
 from app.config import Settings, get_settings
 from app.drawing.contracts import DrawingRequest, DrawingResult
 from app.drawing.errors import DrawingGenerationError
@@ -47,12 +48,11 @@ BRIGHT_ILLUSTRATION_PALETTE: tuple[str, ...] = (
     "#B388FF",  # violet
     "#FF8A65",  # coral
 )
-_NEUTRAL_NAMED = frozenset(
-    {
-        "black", "white", "gray", "grey", "silver", "darkgray", "darkgrey",
-        "lightgray", "lightgrey", "dimgray", "dimgrey", "gainsboro",
-        "whitesmoke", "snow", "ivory", "currentcolor",
-    }
+_DARK_NAMED = frozenset(
+    {"black", "gray", "grey", "dimgray", "dimgrey", "darkgray", "darkgrey", "currentcolor"}
+)
+_LIGHT_NAMED = frozenset(
+    {"white", "silver", "lightgray", "lightgrey", "gainsboro", "whitesmoke", "snow", "ivory"}
 )
 
 
@@ -79,17 +79,30 @@ def _parse_rgb(value: str) -> tuple[int, int, int] | None:
 
 
 def _is_dark_or_neutral(value: object) -> bool:
-    """True for black/white/gray and any low-saturation or dark colour."""
+    """True for colours that would be invisible/muddy on a black board.
+
+    Dark colours are rejected. Light chalk neutrals (white/off-white/light
+    gray) are allowed because the board is dark and the chalk style uses them.
+    """
     raw = str(value or "").strip().lower()
     if not raw or raw in {"none", "transparent"} or raw.startswith("url("):
         return False
-    if raw.split()[0] in _NEUTRAL_NAMED:
+    name = raw.split()[0]
+    if name in _LIGHT_NAMED:
+        return False
+    if name in _DARK_NAMED:
         return True
     rgb = _parse_rgb(raw)
     if rgb is None:
         return False
     high, low = max(rgb), min(rgb)
-    return high < 120 or (high - low) < 32
+    # Too dark to read on a black board.
+    if high < 140:
+        return True
+    # Muddy/desaturated mid-tone gray.
+    if (high - low) < 28 and high < 200:
+        return True
+    return False
 
 
 def _as_float(value: object) -> float | None:
@@ -210,6 +223,133 @@ class _CacheEntry:
     result: DrawingResult
 
 
+
+
+class SvgStreamAccumulator:
+    """Assembles a stream-friendly SVG progressively (balanced <g> flushes).
+
+    Mounts the root <svg ...> + <defs>...</defs> shell once, then appends each
+    completed top-level <g>...</g> group when its depth returns to zero.
+    """
+
+    def __init__(self) -> None:
+        self.raw = ""
+        self._shell: str | None = None
+        self._groups: list[str] = []
+        self._pending: str = ""
+        self._group_depth = 0
+        self._in_group = False
+
+    def feed_text(self, chunk: str) -> str | None:
+        if not chunk:
+            return None
+        self.raw += chunk
+        if self._shell is None:
+            lower = self.raw.lower()
+            svg_start = lower.find("<svg")
+            if svg_start < 0:
+                return None
+            tag_end = lower.find(">", svg_start)
+            if tag_end < 0:
+                return None
+            defs_start = lower.find("<defs", tag_end)
+            defs_end = lower.find("</defs>", tag_end)
+            if defs_start != -1 and defs_end != -1:
+                defs_end += len("</defs>")
+                self._shell = self.raw[svg_start:defs_end]
+                self._pending = self.raw[defs_end:]
+            else:
+                after = lower[tag_end + 1 :]
+                if "<g" in after and "<defs" not in after:
+                    self._shell = self.raw[svg_start:tag_end + 1]
+                    self._pending = self.raw[tag_end + 1 :]
+                elif "</svg>" in after and "<defs" not in after:
+                    self._shell = self.raw[svg_start:tag_end + 1]
+                    self._pending = self.raw[tag_end + 1 :]
+                else:
+                    return None
+            return self._consume_pending(force=True)
+        # only append the new chunk to pending
+        self._pending += chunk
+        return self._consume_pending(force=False)
+
+    def _consume_pending(self, force: bool = False) -> str | None:
+        if self._shell is None:
+            return None
+        emitted = force
+        i = 0
+        s = self._pending
+        lower = s.lower()
+        while i < len(s):
+            next_open = lower.find("<g", i)
+            next_close = lower.find("</g>", i)
+            candidates = []
+            if next_open != -1:
+                nxt = next_open + 2
+                if nxt <= len(s) and (nxt == len(s) or s[nxt] in " >\t\r\n/"):
+                    candidates.append(("open", next_open))
+            if next_close != -1:
+                candidates.append(("close", next_close))
+            if not candidates:
+                break
+            kind, pos = min(candidates, key=lambda x: x[1])
+            if kind == "open":
+                tag_end = lower.find(">", pos)
+                if tag_end == -1:
+                    break
+                token = s[pos:tag_end + 1]
+                self_closing = token.rstrip().endswith("/>")
+                if not self_closing:
+                    if self._group_depth == 0:
+                        if not self._in_group:
+                            prefix = s[:pos]
+                            if prefix.strip() and "<svg" not in prefix.lower() and "</defs>" not in prefix.lower():
+                                # keep stray comments/text before first group by dropping; defs already in shell
+                                pass
+                            s = s[pos:]
+                            lower = s.lower()
+                            self._in_group = True
+                            self._group_depth = 1
+                            i = (tag_end - pos) + 1
+                            continue
+                    else:
+                        self._group_depth += 1
+                i = tag_end + 1
+            else:
+                close_end = pos + len("</g>")
+                if self._group_depth > 0:
+                    self._group_depth -= 1
+                    i = close_end
+                    if self._group_depth == 0 and self._in_group:
+                        group = s[:close_end]
+                        self._groups.append(group)
+                        s = s[close_end:]
+                        lower = s.lower()
+                        i = 0
+                        self._in_group = False
+                        emitted = True
+                        continue
+                else:
+                    i = close_end
+        self._pending = s
+        if emitted:
+            return self.renderable()
+        return None
+
+    def renderable(self) -> str | None:
+        if self._shell is None:
+            return None
+        body = self._shell + "".join(self._groups)
+        low = body.lower()
+        if "</svg>" in low:
+            end = low.rfind("</svg>") + len("</svg>")
+            return body[:end]
+        return body + "</svg>"
+
+    def final_svg(self) -> str:
+        raw = self.raw.strip()
+        return raw if raw else (self.renderable() or "")
+
 class SvgDrawingService:
     """Generates validated SVG illustrations with Qwen 3.7 Flash."""
 
@@ -264,6 +404,43 @@ class SvgDrawingService:
             self._cache.popitem(last=False)
 
     # -- generation -------------------------------------------------------
+    async def _request_svg_streaming(self, request: DrawingRequest, *, on_partial_svg) -> str:
+        user_prompt = draw_user_prompt(
+            concept=request.concept,
+            instruction=request.drawing_instruction,
+            labels=request.labels,
+            complexity=request.complexity,
+            visual_style=request.visual_style,
+            title=request.title,
+        )
+        req = ModelRequest(
+            purpose="drawing",
+            system_prompt=DRAW_SYSTEM_PROMPT,
+            user_prompt=user_prompt,
+            schema_name="svg_illustration",
+            temperature=0.35,
+            max_tokens=4096,
+            timeout_seconds=self.settings.drawing_timeout_seconds,
+            response_mode="text",
+        )
+        acc = SvgStreamAccumulator()
+        chunks: list[str] = []
+        async for chunk in self.provider.stream_text(req):
+            if not chunk:
+                continue
+            chunks.append(chunk)
+            partial = acc.feed_text(chunk)
+            if partial:
+                try:
+                    await on_partial_svg(partial)
+                except Exception:
+                    logger.debug("drawing.stream.partial_callback_failed", exc_info=True)
+        raw = "".join(chunks).strip()
+        if not raw:
+            # fallback to non-streaming if stream yielded nothing
+            raw = await self._request_svg(request)
+        return _extract_svg_text(raw, {})
+
     async def _request_svg(self, request: DrawingRequest, *, feedback: str | None = None) -> str:
         user_prompt = draw_user_prompt(
             concept=request.concept,
@@ -289,12 +466,21 @@ class SvgDrawingService:
         )
         return _extract_svg_text(response.raw_text, response.content)
 
-    async def generate(self, request: DrawingRequest) -> DrawingResult:
+    async def generate(
+        self,
+        request: DrawingRequest,
+        *,
+        on_partial_svg=None,
+    ) -> DrawingResult:
         """Generate (or reuse) one validated illustration.
 
         Never raises for a recoverable drawing failure without first trying
         exactly one controlled correction; callers report the failure and keep
         the lesson going.
+
+        When ``on_partial_svg`` is provided and the provider supports streaming,
+        it is called with a renderable partial SVG string as balanced top-level
+        <g> groups complete.
         """
         if request.output_format != "svg":
             raise DrawingGenerationError(f"unsupported output format {request.output_format!r}")
@@ -309,10 +495,11 @@ class SvgDrawingService:
         while attempts <= self.max_correction_attempts:
             attempts += 1
             try:
-                raw = await self._request_svg(
-                    request,
-                    feedback=correction_prompt(last_svg, last_error) if attempts > 1 else None,
-                )
+                feedback = correction_prompt(last_svg, last_error) if attempts > 1 else None
+                if on_partial_svg is not None and attempts == 1 and hasattr(self.provider, "stream_text"):
+                    raw = await self._request_svg_streaming(request, on_partial_svg=on_partial_svg)
+                else:
+                    raw = await self._request_svg(request, feedback=feedback)
             except ProviderError as exc:
                 raise DrawingGenerationError(
                     f"drawing model unavailable: {exc.message}", details=exc.details

@@ -699,8 +699,20 @@ class BoardTools:
             if usage_before is not None
             else None
         )
+        async def _on_partial_svg(partial_svg: str) -> None:
+            await self.board.publish_transient(
+                lesson_id,
+                "drawing_stream",
+                {
+                    "drawing_id": drawing_id,
+                    "svg_partial": partial_svg,
+                    "region": provisional.as_payload() if provisional is not None else None,
+                    "call_id": call_id,
+                },
+            )
+
         try:
-            result = await self.drawing.generate(request)
+            result = await self.drawing.generate(request, on_partial_svg=_on_partial_svg)
         finally:
             if provisional is not None:
                 layout.release_world_region(lesson_id, provisional)

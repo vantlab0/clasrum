@@ -977,6 +977,18 @@ class _BoardPainter extends CustomPainter {
         canvas.drawPicture(picture);
       }
 
+      // Progressive SVG stream preview: render the partially assembled SVG
+      // (shell+defs+completed <g> groups) inside the reserved region as it
+      // arrives. This is the "true streaming" render path.
+      if (controller.drawingStreamSvg != null && controller.drawingStreamRegion != null) {
+        _paintSvgStreamPreview(
+          canvas,
+          controller.drawingStreamSvg!,
+          controller.drawingStreamRegion!,
+          transform,
+        );
+      }
+
       // Waiting pen: a subtle animated chalk indicator inside a reserved
       // drawing region while a progressive illustration is pending. It never
       // creates board content and is removed as soon as real drawing starts.
@@ -2243,6 +2255,37 @@ class _BoardPainter extends CustomPainter {
         bounds.putOwned(element.elementId, id, b);
       }
     }
+  }
+
+  void _paintSvgStreamPreview(
+    ui.Canvas canvas,
+    String svg,
+    BoardRect rect,
+    BoardTransform transform,
+  ) {
+    if (svg.trim().isEmpty) return;
+    SvgPictureCache.instance.request(svg);
+    final decoded = SvgPictureCache.instance.get(svg);
+    if (decoded == null) return; // will repaint when decoded
+
+    final topLeft = transform.toPixels(rect.topLeft);
+    final bottomRight = transform.toPixels(rect.bottomRight);
+    final width = bottomRight.dx - topLeft.dx;
+    final height = bottomRight.dy - topLeft.dy;
+    if (width <= 0 || height <= 0 || decoded.size.width <= 0 || decoded.size.height <= 0) {
+      return;
+    }
+    final scale = math.min(width / decoded.size.width, height / decoded.size.height);
+    final drawnW = decoded.size.width * scale;
+    final drawnH = decoded.size.height * scale;
+    canvas.save();
+    canvas.translate(
+      topLeft.dx + (width - drawnW) / 2,
+      topLeft.dy + (height - drawnH) / 2,
+    );
+    canvas.scale(scale, scale);
+    canvas.drawPicture(decoded.picture);
+    canvas.restore();
   }
 
   static final Set<String> _loggedPlanRenders = <String>{};

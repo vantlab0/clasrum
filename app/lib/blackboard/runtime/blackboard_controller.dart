@@ -56,6 +56,13 @@ class BlackboardController extends ChangeNotifier {
   String? _waitingPenRequestId;
   bool _waitingPenFailed = false;
 
+  // Progressive SVG streaming preview: partial SVG assembled from balanced
+  // top-level groups as the model streams. Rendered in the reserved region
+  // until the final svg_illustration event is committed.
+  String? _drawingStreamSvg;
+  String? _drawingStreamRequestId;
+  BoardRect? _drawingStreamRegion;
+
   /// Last-resort guard so a lost lifecycle message can never leave the
   /// waiting shimmer running forever.
   Timer? _waitingPenTimeout;
@@ -138,6 +145,10 @@ class BlackboardController extends ChangeNotifier {
 
   /// Reserved region (normalized board rect) for the waiting pen, if any.
   BoardRect? get waitingPenRegion => _waitingPenRegion;
+
+  /// Partial SVG being streamed for the in-progress drawing (null when none).
+  String? get drawingStreamSvg => _drawingStreamSvg;
+  BoardRect? get drawingStreamRegion => _drawingStreamRegion ?? _waitingPenRegion;
 
   /// Whether the waiting pen is in a subtle retry/error state (drawing failed).
   bool get waitingPenFailed => _waitingPenFailed;
@@ -529,13 +540,16 @@ class BlackboardController extends ChangeNotifier {
   void _clearWaitingPen() {
     _waitingPenTimeout?.cancel();
     _waitingPenTimeout = null;
-    if (_waitingPenRegion == null && !_waitingPenFailed) return;
+    final had = _waitingPenRegion != null || _waitingPenFailed || _drawingStreamSvg != null;
     _waitingPenRegion = null;
     _waitingPenElementId = null;
     _waitingPenRequestId = null;
     _waitingPenFailed = false;
+    _drawingStreamSvg = null;
+    _drawingStreamRequestId = null;
+    _drawingStreamRegion = null;
     _scheduler.stopAmbient();
-    notifyListeners();
+    if (had) notifyListeners();
   }
 
   /// Called by the transport on a transient `drawing_requested` lifecycle
@@ -571,6 +585,23 @@ class BlackboardController extends ChangeNotifier {
   void notifyDrawingCancelled({String? requestId}) {
     if (_disposed) return;
     _clearWaitingPen();
+  }
+
+  /// Called on a transient `drawing_stream` lifecycle message carrying a
+  /// progressively assembled partial SVG (mounted shell + completed <g> groups).
+  void notifyDrawingStream({String? requestId, String? svgPartial, BoardRect? region}) {
+    if (_disposed) return;
+    if (svgPartial == null || svgPartial.trim().isEmpty) return;
+    _drawingStreamRequestId = requestId ?? _drawingStreamRequestId;
+    _drawingStreamSvg = svgPartial;
+    if (region != null) {
+      _drawingStreamRegion = region;
+      _waitingPenRegion ??= region;
+    }
+    _waitingPenFailed = false;
+    // Keep ambient scheduler alive so the painter repaints as frames arrive.
+    _scheduler.startAmbient();
+    notifyListeners();
   }
 
   /// True for element kinds the handwriting pen follows while they are being

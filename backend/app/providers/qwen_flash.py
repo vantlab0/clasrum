@@ -186,6 +186,77 @@ class QwenFlashProvider:
                 json=self._payload(request),
             )
 
+    async def stream_text(self, request: ModelRequest):
+        """Yield text deltas from a streaming chat-completions request.
+
+        Best-effort: falls back to a single full completion when streaming is
+        unavailable. Yields ``str`` chunks.
+        """
+        if not self.configured:
+            raise ProviderNotConfigured(
+                "Qwen 3.7 Flash is not configured (QWEN_API_KEY / QWEN_FLASH_API_KEY)"
+            )
+        timeout = float(request.timeout_seconds or self.settings.qwen_flash_timeout_seconds)
+        payload = self._payload(request)
+        payload["stream"] = True
+        kwargs: dict[str, Any] = {}
+        if self._transport is not None:
+            kwargs["transport"] = self._transport
+        async with self._semaphore:
+            started = time.monotonic()
+            self.usage.requests += 1
+            try:
+                async with httpx.AsyncClient(timeout=timeout, **kwargs) as client:
+                    async with client.stream(
+                        "POST",
+                        self._endpoint(),
+                        headers={
+                            "Authorization": f"Bearer {self._api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json=payload,
+                    ) as response:
+                        if response.status_code >= 400:
+                            body = await response.aread()
+                            self.usage.failures += 1
+                            raise ProviderUnavailable(
+                                f"Qwen Flash returned HTTP {response.status_code}: {body[:300]!r}"
+                            )
+                        async for line in response.aiter_lines():
+                            if not line:
+                                continue
+                            if line.startswith("data:"):
+                                line = line[5:].strip()
+                            if not line or line == "[DONE]":
+                                if line == "[DONE]":
+                                    break
+                                continue
+                            try:
+                                data = json.loads(line)
+                            except ValueError:
+                                continue
+                            choices = data.get("choices") or []
+                            if not choices:
+                                usage_data = data.get("usage")
+                                if isinstance(usage_data, dict):
+                                    self.usage.input_tokens += int(usage_data.get("prompt_tokens") or 0)
+                                    self.usage.output_tokens += int(usage_data.get("completion_tokens") or 0)
+                                continue
+                            delta = (choices[0] or {}).get("delta") or {}
+                            chunk = delta.get("content")
+                            if isinstance(chunk, str) and chunk:
+                                yield chunk
+                            usage_data = data.get("usage")
+                            if isinstance(usage_data, dict):
+                                self.usage.input_tokens += int(usage_data.get("prompt_tokens") or 0)
+                                self.usage.output_tokens += int(usage_data.get("completion_tokens") or 0)
+            except (httpx.TimeoutException, httpx.HTTPError) as exc:
+                self.usage.failures += 1
+                if isinstance(exc, httpx.TimeoutException):
+                    raise ProviderTimeout("Qwen Flash stream timed out") from exc
+                raise ProviderUnavailable(f"Qwen Flash stream transport error: {exc}") from exc
+            logger.info("qwen.stream.done purpose=%s ms=%s", request.purpose, int((time.monotonic()-started)*1000))
+
     # -- protocol ---------------------------------------------------------
     async def complete(self, request: ModelRequest) -> ModelResponse:
         if not self.configured:

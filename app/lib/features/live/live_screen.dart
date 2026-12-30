@@ -1016,6 +1016,15 @@ class _LiveScreenState extends State<LiveScreen>
           region: region,
         );
         break;
+      case 'drawing_stream':
+        final region = BoardRect.tryParse(body['region']);
+        final svgPartial = body['svg_partial']?.toString();
+        _boardController.notifyDrawingStream(
+          requestId: requestId,
+          svgPartial: svgPartial,
+          region: region,
+        );
+        break;
       case 'drawing_failed':
         _boardController.notifyDrawingFailed(requestId: requestId);
         break;

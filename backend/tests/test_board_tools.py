@@ -22,8 +22,9 @@ class _FakeDrawing:
         self.fail = fail
         self.requests = []
 
-    async def generate(self, request):
+    async def generate(self, request, *, on_partial_svg=None):
         self.requests.append(request)
+        self.on_partial_svg = on_partial_svg
         if self.fail:
             raise DrawingGenerationError("the illustration model failed")
         return DrawingResult(
