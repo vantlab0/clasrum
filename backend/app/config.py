@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 from functools import lru_cache
 from pathlib import Path
 
@@ -89,9 +91,27 @@ class Settings(BaseSettings):
     qwen_flash_max_retries: int = 2
     qwen_flash_max_concurrency: int = 4
 
-    # --- Grok Live Voice (speech-to-speech realtime) -----------------------
-    # Backend-managed xAI realtime WebSocket. The API key never reaches
-    # Flutter; the app only talks to our own lesson WebSocket.
+    # --- Qwen Audio 3.1 Realtime (speech-to-speech tutor) -----------------
+    # Backend-managed Alibaba Model Studio realtime WebSocket. The API key
+    # never reaches Flutter; the app only talks to our own lesson WebSocket.
+    qwen_realtime_api_key: str = ""
+    qwen_realtime_base_url: str = ""
+    qwen_realtime_model: str = "qwen-audio-3.1-realtime-flash"
+    qwen_realtime_voice: str = "David_v3.1"
+    qwen_realtime_connect_timeout_seconds: float = 25.0
+    qwen_realtime_handshake_timeout_seconds: float = 20.0
+    qwen_realtime_input_sample_rate: int = 16000
+    qwen_realtime_output_sample_rate: int = 24000
+    #: Turn detection mode: smart_turn_v2 (recommended), smart_turn, server_vad.
+    qwen_realtime_turn_detection: str = "smart_turn_v2"
+    #: Used when turn detection mode is server_vad.
+    qwen_realtime_vad_silence_ms: int = 700
+    qwen_realtime_vad_threshold: float = 0.35
+    #: Provider reconnects attempted within one lesson before giving up.
+    qwen_realtime_max_reconnect_attempts: int = 3
+
+    # --- Grok Live Voice (legacy fallback) ---------------------------------
+    # Kept for rollback/fallback. Qwen realtime is preferred when configured.
     grok_live_api_key: str = ""
     grok_live_base_url: str = "wss://api.x.ai/v1/realtime"
     grok_live_model: str = "grok-voice-latest"
@@ -225,8 +245,51 @@ class Settings(BaseSettings):
         return self.notes_api_key or self.effective_qwen_flash_api_key
 
     @property
+    def effective_qwen_realtime_api_key(self) -> str:
+        return (self.qwen_realtime_api_key or self.qwen_api_key or "").strip()
+
+    @property
+    def effective_qwen_realtime_base_url(self) -> str:
+        return (
+            self.qwen_realtime_base_url
+            or os.getenv("QWEN_REALTIME_URL", "")
+            or os.getenv("QWEN_REALTIME_BASE_URL", "")
+        ).strip()
+
+    @property
+    def effective_qwen_realtime_model(self) -> str:
+        return (
+            self.qwen_realtime_model
+            or os.getenv("QWEN_REALTIME_MODEL", "")
+            or os.getenv("QWEN_MODEL", "")
+            or "qwen-audio-3.1-realtime-flash"
+        ).strip()
+
+    @property
+    def effective_qwen_realtime_voice(self) -> str:
+        return (
+            self.qwen_realtime_voice
+            or os.getenv("QWEN_REALTIME_VOICE", "")
+            or os.getenv("QWEN_VOICE", "")
+            or "David_v3.1"
+        ).strip()
+
+    @property
+    def effective_qwen_realtime_turn_detection(self) -> str:
+        return (
+            self.qwen_realtime_turn_detection
+            or os.getenv("QWEN_REALTIME_TURN_DETECTION", "")
+            or os.getenv("QWEN_TURN_DETECTION", "")
+            or "smart_turn_v2"
+        ).strip()
+
+    @property
     def qwen_configured(self) -> bool:
         return bool(self.effective_qwen_flash_api_key)
+
+    @property
+    def qwen_realtime_configured(self) -> bool:
+        return bool(self.effective_qwen_realtime_api_key and self.effective_qwen_realtime_base_url)
 
     @property
     def grok_configured(self) -> bool:

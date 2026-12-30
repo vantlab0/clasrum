@@ -55,15 +55,25 @@ from app.lessons.transcripts import append_transcript_entry
 from app.billing import engine, usage as billing_usage, wallet
 from app.voice.audio import AdaptiveNoiseGate
 from app.voice.grok import (
-    AUDIO_TRANSCRIPT_DONE,
-    FUNCTION_CALL_DONE,
+    AUDIO_TRANSCRIPT_DONE as GROK_AUDIO_TRANSCRIPT_DONE,
+    FUNCTION_CALL_DONE as GROK_FUNCTION_CALL_DONE,
     GrokConnectionError,
     GrokError,
     GrokHandshakeError,
     GrokSession,
     GrokSessionConfig,
-    STUDENT_TRANSCRIPT_EVENTS,
+    STUDENT_TRANSCRIPT_EVENTS as GROK_STUDENT_TRANSCRIPT_EVENTS,
     pcm16_samples_from_b64,
+)
+from app.voice.qwen_realtime import (
+    AUDIO_TRANSCRIPT_DONE,
+    FUNCTION_CALL_DONE,
+    QwenRealtimeConnectionError,
+    QwenRealtimeError,
+    QwenRealtimeHandshakeError,
+    QwenRealtimeSession,
+    QwenRealtimeSessionConfig,
+    STUDENT_TRANSCRIPT_EVENTS,
 )
 from app.voice.prompts import build_tutor_instructions
 
@@ -389,7 +399,7 @@ async def apply_student_board_operation(
 
 @dataclass(eq=False)
 class LessonVoiceSession:
-    """One live lesson socket bound to one Grok realtime session."""
+    """One live lesson socket bound to one realtime voice session."""
 
     websocket: WebSocket
     lesson_id: str
@@ -399,8 +409,12 @@ class LessonVoiceSession:
     student_display_name: str = ""
     lesson_title: str = ""
     applied_sequence: int = 0
-    grok: GrokSession | None = None
+    realtime: Any = None
+    grok: Any = None  # legacy alias; kept for compatibility
+    realtime_task: asyncio.Task[None] | None = None
     grok_task: asyncio.Task[None] | None = None
+    provider_name: str = "qwen"
+    provider_model: str = ""
     closed: asyncio.Event = field(default_factory=asyncio.Event)
     connected_at: float = field(default_factory=time.monotonic)
 
@@ -448,6 +462,11 @@ class LessonVoiceSession:
     stats_last_flush_at: float = field(default_factory=time.monotonic)
     usage_input_tokens: int = 0
     usage_output_tokens: int = 0
+    usage_total_tokens: int = 0
+    usage_input_text_tokens: int = 0
+    usage_input_audio_tokens: int = 0
+    usage_output_text_tokens: int = 0
+    usage_output_audio_tokens: int = 0
     usage_content_tokens: int = 0
     prev_usage_input_tokens: int = 0
     usage_response_ids: set[str] = field(default_factory=set)
@@ -477,7 +496,8 @@ class LessonVoiceSession:
             await self._send_session_ready(context)
             if not await self._start_billing():
                 return
-            self.grok_task = asyncio.create_task(self._grok_loop(), name=f"grok-{self.lesson_id}")
+            self.realtime_task = asyncio.create_task(self._realtime_loop(), name=f"realtime-{self.lesson_id}")
+            self.grok_task = self.realtime_task
             if self.billing_billable:
                 self.billing_task = asyncio.create_task(
                     self._billing_loop(), name=f"billing-{self.lesson_id}"
@@ -600,7 +620,7 @@ class LessonVoiceSession:
             "cursor": self.transcript_cursor,
         }
 
-    async def _connect_grok(self, context: dict[str, Any]) -> bool:
+    async def _connect_realtime(self, context: dict[str, Any]) -> bool:
         detail = context["detail"]
         plan = detail.get("plan") if isinstance(detail.get("plan"), Mapping) else {}
         concepts = [
@@ -697,38 +717,65 @@ class LessonVoiceSession:
             student_question=self.student_question,
             timeline=timeline,
         )
-        config = GrokSessionConfig(
-            instructions=instructions,
-            tools=tool_schemas(),
-            voice=self.settings.grok_live_voice,
-            model=self.settings.grok_live_model,
-            reasoning_effort=self.settings.grok_live_reasoning_effort,
-            input_sample_rate=self.settings.grok_live_input_sample_rate,
-            output_sample_rate=self.settings.grok_live_output_sample_rate,
-            vad_silence_ms=self.settings.grok_live_vad_silence_ms,
-            vad_threshold=self.settings.grok_live_vad_threshold,
-            # Provider server_vad with threshold configured in settings to
-            # avoid noise triggering turns. This is Grok's only automatic
-            # turn-detection mode (official schema); the negotiated echo is
-            # verified in GrokSession.connect before we advertise it.
-            server_vad=True,
-            resumption=self.settings.grok_live_resumption,
-            kickoff_text=kickoff,
-        )
-        self.grok = GrokSession(self.settings, config=config)
-        try:
-            await asyncio.wait_for(
-                self.grok.connect(),
-                timeout=max(
-                    1.0,
-                    float(self.settings.grok_live_connect_timeout_seconds)
-                    + float(self.settings.grok_live_handshake_timeout_seconds),
-                ),
+        if self.settings.qwen_realtime_configured:
+            qwen_config = QwenRealtimeSessionConfig(
+                instructions=instructions,
+                tools=tool_schemas(),
+                voice=self.settings.effective_qwen_realtime_voice,
+                model=self.settings.effective_qwen_realtime_model,
+                input_sample_rate=self.settings.qwen_realtime_input_sample_rate,
+                output_sample_rate=self.settings.qwen_realtime_output_sample_rate,
+                turn_detection=self.settings.effective_qwen_realtime_turn_detection,
+                vad_silence_ms=self.settings.qwen_realtime_vad_silence_ms,
+                vad_threshold=self.settings.qwen_realtime_vad_threshold,
+                kickoff_text=kickoff,
             )
+            session = QwenRealtimeSession(self.settings, config=qwen_config)
+            self.provider_name = "qwen"
+            self.provider_model = self.settings.effective_qwen_realtime_model
+            connect_timeout = max(
+                1.0,
+                float(self.settings.qwen_realtime_connect_timeout_seconds)
+                + float(self.settings.qwen_realtime_handshake_timeout_seconds),
+            )
+            provider_label = "Qwen realtime"
+        else:
+            config = GrokSessionConfig(
+                instructions=instructions,
+                tools=tool_schemas(),
+                voice=self.settings.grok_live_voice,
+                model=self.settings.grok_live_model,
+                reasoning_effort=self.settings.grok_live_reasoning_effort,
+                input_sample_rate=self.settings.grok_live_input_sample_rate,
+                output_sample_rate=self.settings.grok_live_output_sample_rate,
+                vad_silence_ms=self.settings.grok_live_vad_silence_ms,
+                vad_threshold=self.settings.grok_live_vad_threshold,
+                # Provider server_vad with threshold configured in settings to
+                # avoid noise triggering turns. This is Grok's only automatic
+                # turn-detection mode (official schema); the negotiated echo is
+                # verified in GrokSession.connect before we advertise it.
+                server_vad=True,
+                resumption=self.settings.grok_live_resumption,
+                kickoff_text=kickoff,
+            )
+            session = GrokSession(self.settings, config=config)
+            self.provider_name = "grok"
+            self.provider_model = self.settings.grok_live_model
+            connect_timeout = max(
+                1.0,
+                float(self.settings.grok_live_connect_timeout_seconds)
+                + float(self.settings.grok_live_handshake_timeout_seconds),
+            )
+            provider_label = "Grok"
+
+        self.realtime = session
+        self.grok = session  # legacy alias
+        try:
+            await asyncio.wait_for(session.connect(), timeout=connect_timeout)
         except Exception as exc:  # noqa: BLE001 - bounded, reported to the client
-            logger.exception("Grok connect failed lesson=%s", self.lesson_id)
+            logger.exception("%s connect failed lesson=%s", provider_label, self.lesson_id)
             message = "Could not connect to the live tutor."
-            if isinstance(exc, GrokError):
+            if isinstance(exc, (GrokError, QwenRealtimeError)):
                 message += f" {exc.message}"
             await _send_error(
                 self.websocket, "tutor_unavailable", message[:400], retryable=True
@@ -736,16 +783,28 @@ class LessonVoiceSession:
             await self.websocket.close(code=CLOSE_PROVIDER_UNAVAILABLE)
             return False
         logger.info(
-            "grok session established lesson=%s lease=%s model=%s "
+            "realtime session established lesson=%s lease=%s provider=%s model=%s "
             "negotiated_turn_detection=%s",
             self.lesson_id,
             self.lease_id,
-            self.settings.grok_live_model,
-            self.grok.provider_turn_detection,
+            self.provider_name,
+            self.provider_model,
+            getattr(session, "provider_turn_detection", None),
         )
         return True
 
+    async def _connect_grok(self, context: dict[str, Any]) -> bool:
+        return await self._connect_realtime(context)
+
     async def _send_session_ready(self, context: dict[str, Any]) -> None:
+        if self.provider_name == "qwen":
+            turn_detection = self.settings.effective_qwen_realtime_turn_detection or "smart_turn_v2"
+            input_rate = self.settings.qwen_realtime_input_sample_rate
+            output_rate = self.settings.qwen_realtime_output_sample_rate
+        else:
+            turn_detection = "server_vad"
+            input_rate = self.settings.grok_live_input_sample_rate
+            output_rate = self.settings.grok_live_output_sample_rate
         await _send_json(
             self.websocket,
             {
@@ -757,16 +816,11 @@ class LessonVoiceSession:
                 "transcript_cursor": context["cursor"],
                 "lesson": context["detail"],
                 "audio": {
-                    "input_sample_rate": self.settings.grok_live_input_sample_rate,
-                    "output_sample_rate": self.settings.grok_live_output_sample_rate,
+                    "input_sample_rate": input_rate,
+                    "output_sample_rate": output_rate,
                     "format": "pcm16",
                     "channels": 1,
-                    # The Grok session above is configured with provider
-                    # server_vad (verified against the session.updated echo
-                    # in grok.py). Advertise exactly that: telling Flutter
-                    # "manual" here made it stop the physical recorder
-                    # whenever the tutor started speaking.
-                    "turn_detection": "server_vad",
+                    "turn_detection": turn_detection,
                     "mic_locked": False,
                 },
             },
@@ -812,8 +866,8 @@ class LessonVoiceSession:
         return room_id
 
     async def _client_audio(self, data: bytes) -> None:
-        grok = self.grok
-        if grok is None or not grok.is_connected:
+        realtime = self.realtime or self.realtime
+        if realtime is None or not realtime.is_connected:
             return
         room_id = await self._ensure_room_id()
         if room_id:
@@ -829,7 +883,7 @@ class LessonVoiceSession:
                 data, force_forward=self._student_turn_open
             )
             self._recent_level = level
-            await grok.append_audio(gated)
+            await realtime.append_audio(gated)
         except Exception:
             logger.debug("audio forward failed lesson=%s", self.lesson_id, exc_info=True)
 
@@ -912,32 +966,39 @@ class LessonVoiceSession:
         elif mtype in {CLIENT_AUDIO_START, CLIENT_AUDIO_STOP}:
             # audio.start/stop only mark the client-perceived turn window.
             # Turn boundaries belong to whoever owns VAD: with provider
-            # server_vad Grok commits the buffer and creates the response
-            # itself on speech_stopped, so a client "submitted" stop must
-            # NOT also commit/request a response (double response, and it
-            # can cut off audio the provider is still segmenting). Only in
-            # manual mode (turn_detection null) does a submitted stop commit.
+            # server_vad/smart_turn Grok/Qwen commits the buffer and creates
+            # the response itself on speech_stopped, so a client "submitted"
+            # stop must NOT also commit/request a response (double response).
+            # Only in manual mode (turn_detection null) does a submitted stop
+            # commit.
             if mtype == CLIENT_AUDIO_START:
                 self._student_turn_open = True
             if mtype == CLIENT_AUDIO_STOP:
                 self._student_turn_open = False
-                provider_vad = bool(
-                    self.grok and self.grok.config.server_vad
-                )
-                if message.get("submitted") and self.grok and not provider_vad:
+                provider_vad = False
+                if self.realtime is not None:
+                    cfg = getattr(self.realtime, "config", None)
+                    if cfg is not None and hasattr(cfg, "server_vad"):
+                        provider_vad = bool(getattr(cfg, "server_vad"))
+                    elif cfg is not None and hasattr(cfg, "turn_detection"):
+                        td = str(getattr(cfg, "turn_detection") or "").lower()
+                        provider_vad = td not in {"", "none", "null", "off", "manual"}
+                    else:
+                        provider_vad = True
+                if message.get("submitted") and self.realtime and not provider_vad:
                     try:
-                        await self.grok.commit_audio()
+                        await self.realtime.commit_audio()
                     except Exception:  # pragma: no cover - best effort
                         logger.debug("audio commit failed lesson=%s", self.lesson_id, exc_info=True)
                     try:
-                        await self.grok.request_response()
+                        await self.realtime.request_response()
                     except Exception:  # pragma: no cover - best effort
                         logger.warning("manual response request failed lesson=%s", self.lesson_id, exc_info=True)
         elif mtype == "board.student_snapshot":
             # Student finished drawing/writing: understand snapshot with vision
             # model (only for draw/write snapshots) then notify Grok.
             image = message.get("image_base64")
-            if isinstance(image, str) and image and self.grok and self.grok.is_connected:
+            if isinstance(image, str) and image and self.realtime and self.realtime.is_connected:
                 from app.board.vision import describe_board_snapshot
 
                 try:
@@ -967,8 +1028,8 @@ class LessonVoiceSession:
                             "Ask the student to explain what they just added/drew (not existing AI board content)."
                         )
                     try:
-                        await self.grok.send_text(text, role="user")
-                        await self.grok.request_response()
+                        await self.realtime.send_text(text, role="user")
+                        await self.realtime.request_response()
                         logger.info(
                             "student board snapshot processed lesson=%s bytes=%s described=%s",
                             self.lesson_id, len(image), bool(desc),
@@ -1071,7 +1132,7 @@ class LessonVoiceSession:
             author_display_name=self.student_display_name or "Host",
             author_role="host" if room_id else "student",
             room_id=room_id,
-            grok_session=self.grok,
+            grok_session=self.realtime,
         )
         if not ok:
             msg = err or "The annotation could not be saved."
@@ -1092,7 +1153,7 @@ class LessonVoiceSession:
 
     async def _handle_student_snapshot(self, message: Mapping[str, Any]) -> None:
         """Describe a student board snapshot and inject it into the live tutor."""
-        if self.grok is None or not self.grok.is_connected:
+        if self.realtime is None or not self.realtime.is_connected:
             return
         image_b64 = message.get("image_base64")
         if not isinstance(image_b64, str) or not image_b64.strip():
@@ -1139,8 +1200,8 @@ class LessonVoiceSession:
                 f"If it is meaningful, respond naturally and address {who} by name when appropriate. "
                 "Do not invent details that are not visible."
             )
-            await self.grok.send_text(prompt, role="user")
-            await self.grok.request_response()
+            await self.realtime.send_text(prompt, role="user")
+            await self.realtime.request_response()
         except Exception:
             logger.warning("student board snapshot notify failed lesson=%s", self.lesson_id, exc_info=True)
     async def _clear_board(self) -> None:
@@ -1160,26 +1221,34 @@ class LessonVoiceSession:
 
     # -- Grok -> backend ---------------------------------------------------
     async def _grok_loop(self) -> None:
+        await self._realtime_loop()
+
+    async def _realtime_loop(self) -> None:
         attempts = 0
         while not self.closed.is_set():
-            grok = self.grok
-            if grok is None:
+            realtime = self.realtime
+            if realtime is None:
                 return
             try:
-                async for event in grok.iterate():
+                async for event in realtime.iterate():
                     await self._handle_grok_event(event)
                 if self.closed.is_set():
                     return
             except asyncio.CancelledError:
                 raise
-            except (GrokConnectionError, GrokHandshakeError, GrokError) as exc:
-                logger.warning("Grok stream ended lesson=%s error=%s", self.lesson_id, exc)
+            except (GrokConnectionError, GrokHandshakeError, GrokError, QwenRealtimeConnectionError, QwenRealtimeHandshakeError, QwenRealtimeError) as exc:
+                logger.warning("Realtime stream ended lesson=%s provider=%s error=%s", self.lesson_id, self.provider_name, exc)
             except Exception:
-                logger.exception("Grok loop failed lesson=%s", self.lesson_id)
+                logger.exception("Realtime loop failed lesson=%s provider=%s", self.lesson_id, self.provider_name)
             if self.closed.is_set() or self.lesson_finished:
                 return
             attempts += 1
-            if attempts > max(0, int(self.settings.grok_live_max_reconnect_attempts)):
+            max_reconnects = (
+                int(self.settings.qwen_realtime_max_reconnect_attempts)
+                if self.provider_name == "qwen"
+                else int(self.settings.grok_live_max_reconnect_attempts)
+            )
+            if attempts > max(0, max_reconnects):
                 await _send_error(
                     self.websocket,
                     "tutor_unavailable",
@@ -1192,16 +1261,19 @@ class LessonVoiceSession:
                 {MSG_TYPE: "session.recovering", "attempt": attempts},
             )
             try:
-                await asyncio.wait_for(grok.reconnect(), timeout=30.0)
+                await asyncio.wait_for(realtime.reconnect(), timeout=30.0)
                 await _send_json(
                     self.websocket,
                     {MSG_TYPE: "session.restored", "attempt": attempts},
                 )
             except Exception:
-                logger.warning("Grok reconnect failed lesson=%s attempt=%s", self.lesson_id, attempts, exc_info=True)
+                logger.warning("Realtime reconnect failed lesson=%s provider=%s attempt=%s", self.lesson_id, self.provider_name, attempts, exc_info=True)
                 continue
 
     async def _handle_grok_event(self, event: dict[str, Any]) -> None:
+        await self._handle_realtime_event(event)
+
+    async def _handle_realtime_event(self, event: dict[str, Any]) -> None:
         etype = str(event.get("type") or "")
         if etype in {"response.audio.delta", "response.output_audio.delta"}:
             await self._forward_audio(event)
@@ -1241,8 +1313,8 @@ class LessonVoiceSession:
             await self._on_response_cancelled(event)
         elif etype == "error":
             error = event.get("error")
-            message = str((error or {}).get("message") if isinstance(error, dict) else error or "Grok error")
-            logger.warning("Grok error lesson=%s message=%s", self.lesson_id, message[:300])
+            message = str((error or {}).get("message") if isinstance(error, dict) else error or "Realtime provider error")
+            logger.warning("Realtime error lesson=%s provider=%s message=%s", self.lesson_id, self.provider_name, message[:300])
             lower = message.lower()
             benign = (
                 "cancellation failed: no active response found" in lower
@@ -1251,7 +1323,7 @@ class LessonVoiceSession:
             if not benign:
                 await _send_error(self.websocket, "tutor_error", message[:300], retryable=True)
         else:
-            logger.debug("Grok event lesson=%s type=%s", self.lesson_id, etype)
+            logger.debug("Realtime event lesson=%s provider=%s type=%s", self.lesson_id, self.provider_name, etype)
 
     async def _forward_audio(self, event: dict[str, Any]) -> None:
         delta = event.get("delta")
@@ -1381,7 +1453,7 @@ class LessonVoiceSession:
             logger.warning("transcript persist failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _on_speech_started(self, event: dict[str, Any]) -> None:
-        # Grok Live only offers server VAD (no semantic-VAD mode). Confirm its
+        # Provider VAD can false-trigger on noise. Confirm its
         # detection against the gated signal level before treating it as a
         # real interruption: a cough, fan or keyboard click must not cancel
         # the tutor mid-explanation.
@@ -1419,7 +1491,7 @@ class LessonVoiceSession:
             self.websocket,
             {
                 MSG_TYPE: MSG_USER_SPEECH_STARTED,
-                "source": "grok",
+                "source": self.provider_name,
                 "response_id": response_id,
                 "interrupt": interrupt,
                 "item_id": event.get("item_id"),
@@ -1451,11 +1523,11 @@ class LessonVoiceSession:
                 "reason": reason,
             },
         )
-        # Only ask Grok to cancel when there is/was an active response.
-        # Cancelling with no active response produces a benign Grok error that
+        # Only ask the provider to cancel when there is/was an active response.
+        # Cancelling with no active response produces a benign provider error that
         # should not surface to the client as a scary failure.
-        if self.grok is not None and (rid or self.active_response_id):
-            await self.grok.cancel_response()
+        if self.realtime is not None and (rid or self.active_response_id):
+            await self.realtime.cancel_response()
         elif reason == "manual_barge_in":
             # No active tutor response: nothing to cancel; keep session smooth.
             pass
@@ -1514,11 +1586,11 @@ class LessonVoiceSession:
             if (
                 call.task.done()
                 and call.call_id in self.tool_results
-                and self.grok is not None
-                and self.grok.is_connected
+                and self.realtime is not None
+                and self.realtime.is_connected
             ):
                 try:
-                    await self.grok.send_tool_output(
+                    await self.realtime.send_tool_output(
                         call.call_id,
                         self.tool_results[call.call_id],
                         request_continuation=False,
@@ -1565,10 +1637,10 @@ class LessonVoiceSession:
                 }
             )[:MAX_TOOL_RESULT_CHARS]
             self.tool_results[call.call_id] = output
-            grok = self.grok
-            if grok is not None and grok.is_connected:
+            realtime = self.realtime
+            if realtime is not None and realtime.is_connected:
                 try:
-                    await grok.send_tool_output(
+                    await realtime.send_tool_output(
                         call.call_id, output, request_continuation=False
                     )
                 except Exception:  # pragma: no cover
@@ -1590,7 +1662,7 @@ class LessonVoiceSession:
                         call.name,
                         call.arguments,
                         call_id=call.call_id,
-                        source="grok_tool",
+                        source=("qwen_realtime" if self.provider_name == "qwen" else "grok_tool"),
                         student_id=self.student_id,
                         billing_session_id=self.billing_session_id,
                     )
@@ -1608,10 +1680,10 @@ class LessonVoiceSession:
             while len(self.tool_results) > 256:
                 oldest = next(iter(self.tool_results))
                 self.tool_results.pop(oldest, None)
-        grok = self.grok
-        if grok is not None and grok.is_connected:
+        realtime = self.realtime
+        if realtime is not None and realtime.is_connected:
             try:
-                await grok.send_tool_output(call.call_id, output, request_continuation=False)
+                await realtime.send_tool_output(call.call_id, output, request_continuation=False)
             except Exception:  # pragma: no cover - reconnect handles it
                 logger.warning("tool output delivery failed lesson=%s", self.lesson_id, exc_info=True)
         self.completed_calls.add(call.call_id)
@@ -1627,7 +1699,7 @@ class LessonVoiceSession:
                     call.name,
                     call.arguments,
                     call_id=call.call_id,
-                    source="grok_tool",
+                    source=("qwen_realtime" if self.provider_name == "qwen" else "grok_tool"),
                     student_id=self.student_id,
                     billing_session_id=self.billing_session_id,
                 )
@@ -1647,12 +1719,12 @@ class LessonVoiceSession:
         if any(call_id not in self.completed_calls for call_id in call_ids):
             return
         self.continuation_sent.add(response_id)
-        grok = self.grok
-        if grok is None or not grok.is_connected:
+        realtime = self.realtime or self.realtime
+        if realtime is None or not realtime.is_connected:
             return
         for attempt in range(3):
             try:
-                await grok.request_response()
+                await realtime.request_response()
                 self._schedule_continuation_watchdog(response_id)
                 return
             except Exception:  # pragma: no cover - reconnect/retry path
@@ -1689,15 +1761,15 @@ class LessonVoiceSession:
                 return
             if self._last_tutor_text_was_question:
                 return
-            grok = self.grok
-            if grok is None or not grok.is_connected:
+            realtime = self.realtime
+            if realtime is None or not realtime.is_connected:
                 return
             logger.info("continuation watchdog nudging lesson=%s", self.lesson_id)
-            await grok.send_text(
+            await realtime.send_text(
                 "Continue teaching aloud from what is on the board. "
                 "Do not write silently."
             )
-            await grok.request_response()
+            await realtime.request_response()
         except asyncio.CancelledError:
             raise
         except Exception:  # pragma: no cover - watchdog must never crash
@@ -1773,43 +1845,72 @@ class LessonVoiceSession:
             return
         input_tokens = int(usage.get("input_tokens") or 0)
         output_tokens = int(usage.get("output_tokens") or 0)
-        total_tokens = int(usage.get("total_tokens") or 0)
+        total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
         if not input_tokens and not output_tokens and total_tokens:
             input_tokens = total_tokens
+        input_details = usage.get("input_tokens_details") if isinstance(usage.get("input_tokens_details"), Mapping) else {}
+        output_details = usage.get("output_tokens_details") if isinstance(usage.get("output_tokens_details"), Mapping) else {}
+        input_text_tokens = int((input_details or {}).get("text_tokens") or 0)
+        input_audio_tokens = int((input_details or {}).get("audio_tokens") or 0)
+        output_text_tokens = int((output_details or {}).get("text_tokens") or 0)
+        output_audio_tokens = int((output_details or {}).get("audio_tokens") or 0)
         self.usage_input_tokens += input_tokens
         self.usage_output_tokens += output_tokens
+        self.usage_total_tokens += total_tokens
+        self.usage_input_text_tokens += input_text_tokens
+        self.usage_input_audio_tokens += input_audio_tokens
+        self.usage_output_text_tokens += output_text_tokens
+        self.usage_output_audio_tokens += output_audio_tokens
         self.usage_content_tokens += max(
             0, input_tokens - self.prev_usage_input_tokens
         ) + output_tokens
         self.prev_usage_input_tokens = input_tokens
         logger.info(
-            "grok usage lesson=%s response_id=%s input_tokens=%s output_tokens=%s",
+            "realtime usage lesson=%s provider=%s model=%s response_id=%s input_tokens=%s output_tokens=%s total_tokens=%s input_text=%s input_audio=%s output_text=%s output_audio=%s",
             self.lesson_id,
+            self.provider_name,
+            self.provider_model,
             response_id,
             input_tokens,
             output_tokens,
+            total_tokens,
+            input_text_tokens,
+            input_audio_tokens,
+            output_text_tokens,
+            output_audio_tokens,
         )
         try:
             async with session_scope() as db:
-                await billing_usage.record_grok_usage(
-                    db,
-                    student_id=self.student_id,
-                    lesson_id=self.lesson_id,
-                    session_id=self.billing_session_id,
-                    model=self.settings.grok_live_model,
-                    usage={
-                        "input_tokens": input_tokens,
-                        "output_tokens": output_tokens,
-                        "total_tokens": total_tokens,
-                    },
-                    # No provider-invoiced cost is available; token rates (when
-                    # configured) produce an explicitly estimated cost.
-                    elapsed_seconds=0,
-                    settings=self.settings,
-                    request_id=response_id or None,
-                )
+                if self.provider_name == "qwen":
+                    await billing_usage.record_qwen_realtime_usage(
+                        db,
+                        student_id=self.student_id,
+                        lesson_id=self.lesson_id,
+                        session_id=self.billing_session_id,
+                        model=self.provider_model or self.settings.effective_qwen_realtime_model,
+                        usage=dict(usage),
+                        elapsed_seconds=0,
+                        settings=self.settings,
+                        request_id=response_id or None,
+                    )
+                else:
+                    await billing_usage.record_grok_usage(
+                        db,
+                        student_id=self.student_id,
+                        lesson_id=self.lesson_id,
+                        session_id=self.billing_session_id,
+                        model=self.provider_model or self.settings.grok_live_model,
+                        usage={
+                            "input_tokens": input_tokens,
+                            "output_tokens": output_tokens,
+                            "total_tokens": total_tokens,
+                        },
+                        elapsed_seconds=0,
+                        settings=self.settings,
+                        request_id=response_id or None,
+                    )
         except Exception:  # pragma: no cover - cost tracking must not break voice
-            logger.warning("grok usage record failed lesson=%s", self.lesson_id, exc_info=True)
+            logger.warning("realtime usage record failed lesson=%s provider=%s", self.lesson_id, self.provider_name, exc_info=True)
         await self._flush_session_stats()
 
     async def _flush_session_stats(self) -> None:
@@ -1817,24 +1918,45 @@ class LessonVoiceSession:
         delta_seconds = max(0, int(now - self.stats_last_flush_at))
         delta_input = self.usage_input_tokens
         delta_output = self.usage_output_tokens
+        delta_total = self.usage_total_tokens
+        delta_input_text = self.usage_input_text_tokens
+        delta_input_audio = self.usage_input_audio_tokens
+        delta_output_text = self.usage_output_text_tokens
+        delta_output_audio = self.usage_output_audio_tokens
         delta_content = self.usage_content_tokens
-        if not (delta_seconds or delta_input or delta_output or delta_content):
+        if not (delta_seconds or delta_input or delta_output or delta_content or delta_total):
             return
         try:
             async with session_scope() as db:
+                values: dict[str, Any] = {
+                    "input_tokens": Lesson.input_tokens + delta_input,
+                    "output_tokens": Lesson.output_tokens + delta_output,
+                    "live_seconds": Lesson.live_seconds + delta_seconds,
+                    "content_tokens": Lesson.content_tokens + delta_content,
+                }
+                if hasattr(Lesson, "total_tokens"):
+                    values["total_tokens"] = Lesson.total_tokens + delta_total
+                if hasattr(Lesson, "input_text_tokens"):
+                    values["input_text_tokens"] = Lesson.input_text_tokens + delta_input_text
+                if hasattr(Lesson, "input_audio_tokens"):
+                    values["input_audio_tokens"] = Lesson.input_audio_tokens + delta_input_audio
+                if hasattr(Lesson, "output_text_tokens"):
+                    values["output_text_tokens"] = Lesson.output_text_tokens + delta_output_text
+                if hasattr(Lesson, "output_audio_tokens"):
+                    values["output_audio_tokens"] = Lesson.output_audio_tokens + delta_output_audio
                 result = await db.execute(
                     sa_update(Lesson)
                     .where(Lesson.id == self.lesson_id)
-                    .values(
-                        input_tokens=Lesson.input_tokens + delta_input,
-                        output_tokens=Lesson.output_tokens + delta_output,
-                        live_seconds=Lesson.live_seconds + delta_seconds,
-                        content_tokens=Lesson.content_tokens + delta_content,
-                    )
+                    .values(**values)
                 )
             if result.rowcount == 1:
                 self.usage_input_tokens -= delta_input
                 self.usage_output_tokens -= delta_output
+                self.usage_total_tokens -= delta_total
+                self.usage_input_text_tokens -= delta_input_text
+                self.usage_input_audio_tokens -= delta_input_audio
+                self.usage_output_text_tokens -= delta_output_text
+                self.usage_output_audio_tokens -= delta_output_audio
                 self.usage_content_tokens -= delta_content
                 self.stats_last_flush_at += delta_seconds
         except Exception:  # pragma: no cover - stats are best effort
@@ -1962,17 +2084,17 @@ class LessonVoiceSession:
             logger.warning("billing loop failed lesson=%s", self.lesson_id, exc_info=True)
 
     async def _ask_tutor_to_wrap_up(self, warn_seconds: int) -> None:
-        grok = self.grok
-        if grok is None or not grok.is_connected:
+        realtime = self.realtime or self.grok
+        if realtime is None or not realtime.is_connected:
             return
         minutes = max(1, int(warn_seconds) // 60)
         try:
-            await grok.send_text(
+            await realtime.send_text(
                 f"System note: the student has about {minutes} minute(s) of tutoring "
                 "time left. Finish the current idea and wrap up gracefully; do not "
                 "start a long new topic."
             )
-            await grok.request_response()
+            await realtime.request_response()
         except Exception:  # pragma: no cover - best effort
             logger.debug("wrap-up prompt failed", exc_info=True)
 
@@ -2092,9 +2214,11 @@ class LessonVoiceSession:
             self.billing_task.cancel()
             self.billing_task = None
         await self._end_billing_session(reason="disconnected")
-        if self.grok_task is not None:
-            self.grok_task.cancel()
-            self.grok_task = None
+        task = self.realtime_task or self.realtime_task
+        if task is not None:
+            task.cancel()
+        self.realtime_task = None
+        self.grok_task = None
         for task in list(self.continuation_watchdogs.values()):
             task.cancel()
         self.continuation_watchdogs.clear()
@@ -2102,9 +2226,9 @@ class LessonVoiceSession:
             # Committed board content is never rolled back; the tasks simply
             # finish on their own. We do not cancel them here.
             task.add_done_callback(lambda _t: None)
-        if self.grok is not None:
+        if self.realtime is not None:
             try:
-                await self.grok.close()
+                await self.realtime.close()
             except Exception:  # pragma: no cover
                 logger.debug("Grok close failed", exc_info=True)
         await _send_json(
@@ -2128,7 +2252,7 @@ class LessonVoiceSession:
 
     async def notify_participant_event(self, *, name: str, event: str) -> None:
         """Inject a room participant event into the live tutor context."""
-        if self.closed.is_set() or not self.grok or not self.grok.is_connected:
+        if self.closed.is_set() or not self.realtime or not self.realtime.is_connected:
             return
         safe_name = str(name or "A participant").strip()[:80] or "A participant"
         safe_event = "joined" if event == "joined" else "left"
@@ -2137,15 +2261,15 @@ class LessonVoiceSession:
             "Acknowledge briefly when natural and continue teaching from the current board state."
         )
         try:
-            await self.grok.send_text(text, role="user")
+            await self.realtime.send_text(text, role="user")
         except Exception:
             logger.debug("failed to notify participant event lesson=%s", self.lesson_id, exc_info=True)
 
     async def ingest_room_audio(self, pcm_bytes: bytes) -> bool:
-        if self.closed.is_set() or self.grok is None or not self.grok.is_connected:
+        if self.closed.is_set() or self.realtime is None or not self.realtime.is_connected:
             return False
         try:
-            await self.grok.append_audio(pcm_bytes)
+            await self.realtime.append_audio(pcm_bytes)
             return True
         except Exception:
             logger.debug("room audio ingest failed lesson=%s", self.lesson_id, exc_info=True)
@@ -2161,9 +2285,9 @@ class LessonVoiceSession:
         }
         if turn_id and getattr(self, '_announced_speaker_turn_id', None) != turn_id:
             self._announced_speaker_turn_id = turn_id
-            if self.grok is not None and self.grok.is_connected:
+            if self.realtime is not None and self.realtime.is_connected:
                 try:
-                    await self.grok.send_text(
+                    await self.realtime.send_text(
                         f"[Classroom speaker turn] The current speaker is {display_name} ({speaker_type}, participant_id={participant_id}). "
                         f"Address {display_name} by name when replying to this turn. Do not confuse them with other participants.",
                         role="user",

@@ -2,7 +2,7 @@
 (3) the realtime model, and report whether the AI actually responds.
 
 Never prints secrets. Text model default qwen3.7-flash; realtime default
-qwen3.8-omni-flash-realtime.
+qwen-audio-3.1-realtime-flash.
 
     backend/.venv/bin/python scripts/test_models.py
 """
@@ -107,9 +107,9 @@ def test_minigpt_backend(env: dict[str, str], api_base: str) -> bool:
 
 
 async def test_realtime_model(env: dict[str, str]) -> bool:
-    key = env.get("QWEN_API_KEY", "").strip()
-    base = env.get("QWEN_REALTIME_URL", "").strip()
-    model = env.get("QWEN_MODEL") or "qwen3.8-omni-flash-realtime"
+    key = (env.get("QWEN_REALTIME_API_KEY") or env.get("QWEN_API_KEY", "")).strip()
+    base = (env.get("QWEN_REALTIME_URL") or env.get("QWEN_REALTIME_BASE_URL", "")).strip()
+    model = env.get("QWEN_REALTIME_MODEL") or env.get("QWEN_MODEL") or "qwen-audio-3.1-realtime-flash"
     print(f"--- realtime model: {model}")
     try:
         import websockets
@@ -123,9 +123,9 @@ async def test_realtime_model(env: dict[str, str]) -> bool:
         async with websockets.connect(url, additional_headers=headers, open_timeout=25) as ws:
             await ws.send(json.dumps({"type": "session.update", "session": {
                 "instructions": "You are a helpful assistant.",
-                "modalities": ["audio", "text"], "voice": env.get("QWEN_VOICE", "Andre"),
+                "modalities": ["audio", "text"], "voice": env.get("QWEN_REALTIME_VOICE") or env.get("QWEN_VOICE") or "David_v3.1",
                 "input_audio_format": "pcm", "output_audio_format": "pcm",
-                "turn_detection": None, "tools": [],
+                "turn_detection": {"type": env.get("QWEN_REALTIME_TURN_DETECTION") or "smart_turn_v2"}, "tools": [],
             }}))
             loop = asyncio.get_event_loop()
             updated = False

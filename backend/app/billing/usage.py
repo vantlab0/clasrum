@@ -164,6 +164,89 @@ async def record_qwen_usage(
     return record
 
 
+def _usage_details(usage: dict[str, Any], key: str) -> dict[str, int]:
+    raw = usage.get(key)
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for name in ("text_tokens", "audio_tokens"):
+        value = raw.get(name)
+        if value is not None:
+            try:
+                out[name] = max(0, int(value))
+            except Exception:
+                pass
+    return out
+
+
+async def record_qwen_realtime_usage(
+    db: AsyncSession,
+    *,
+    student_id: str,
+    lesson_id: str | None,
+    session_id: str | None,
+    model: str,
+    usage: dict[str, Any],
+    elapsed_seconds: int = 0,
+    settings: Settings,
+    request_id: str | None = None,
+) -> ProviderUsageRecord:
+    input_tokens = int(usage.get("input_tokens") or 0)
+    output_tokens = int(usage.get("output_tokens") or 0)
+    total_tokens = int(usage.get("total_tokens") or (input_tokens + output_tokens))
+    input_details = _usage_details(usage, "input_tokens_details") or _usage_details(usage, "input_token_details")
+    output_details = _usage_details(usage, "output_tokens_details") or _usage_details(usage, "output_token_details")
+    input_text_tokens = int(input_details.get("text_tokens") or 0)
+    input_audio_tokens = int(input_details.get("audio_tokens") or 0)
+    output_text_tokens = int(output_details.get("text_tokens") or 0)
+    output_audio_tokens = int(output_details.get("audio_tokens") or 0)
+    if usage.get("cost_minor") is not None:
+        cost = int(usage["cost_minor"])
+        kind = COST_ACTUAL
+    else:
+        cost, kind = estimate_qwen_cost_cents(
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            settings=settings,
+        )
+    record = ProviderUsageRecord(
+        student_id=student_id,
+        lesson_id=lesson_id,
+        provider=PROVIDER_QWEN,
+        model=model,
+        purpose="tutoring",
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        total_tokens=total_tokens,
+        input_text_tokens=input_text_tokens,
+        input_audio_tokens=input_audio_tokens,
+        output_text_tokens=output_text_tokens,
+        output_audio_tokens=output_audio_tokens,
+        audio_seconds=float(max(0, int(elapsed_seconds))),
+        requests=1,
+        failures=0,
+        cost_minor=cost,
+        cost_currency="USD",
+        cost_kind=kind,
+        request_id=request_id,
+        billing_session_id=session_id,
+        detail={"usage": usage},
+    )
+    db.add(record)
+    if session_id and cost:
+        column = (
+            BillingSession.cost_actual_minor if kind == COST_ACTUAL
+            else BillingSession.cost_estimate_minor
+        )
+        await db.execute(
+            update(BillingSession)
+            .where(BillingSession.id == session_id)
+            .values(**{column.key: column + cost})
+        )
+    await db.flush()
+    return record
+
+
 __all__ = [
     "COST_ACTUAL",
     "COST_ESTIMATED",
@@ -172,5 +255,6 @@ __all__ = [
     "estimate_grok_cost_cents",
     "estimate_qwen_cost_cents",
     "record_grok_usage",
+    "record_qwen_realtime_usage",
     "record_qwen_usage",
 ]

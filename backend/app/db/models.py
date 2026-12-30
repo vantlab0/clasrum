@@ -140,6 +140,11 @@ class Lesson(IdMixin, TimestampMixin, Base):
     # lessons taught before usage capture existed.
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    input_text_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    input_audio_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_text_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_audio_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     # Accumulated connected (live) seconds across all sockets of this lesson.
     # Unlike ended_at-started_at this excludes time the lesson sat paused or
     # was reopened days later, so it is the correct "time spent" measure.
@@ -869,6 +874,11 @@ class ProviderUsageRecord(IdMixin, TimestampMixin, Base):
     purpose: Mapped[str] = mapped_column(String(32), default="teaching", nullable=False)
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    total_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    input_text_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    input_audio_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_text_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    output_audio_tokens: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
     audio_seconds: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     requests: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)

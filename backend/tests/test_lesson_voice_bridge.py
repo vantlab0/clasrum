@@ -127,6 +127,9 @@ def _session(lesson_id: str = "lesson-1") -> tuple[LessonVoiceSession, FakeWebSo
     )
     grok = FakeGrok()
     session.grok = grok  # type: ignore[assignment]
+    session.realtime = grok  # type: ignore[assignment]
+    session.provider_name = "grok"
+    session.provider_model = "grok-voice-latest"
     session.tools = FakeTools()  # type: ignore[assignment]
     return session, ws, grok
 

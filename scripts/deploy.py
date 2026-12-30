@@ -175,6 +175,11 @@ def main() -> int:
             "CLASRUM_NOTES_BASE_URL",
             qwen_flash_base_url,
         ).strip()
+        qwen_realtime_api_key = os.environ.get("CLASRUM_QWEN_REALTIME_API_KEY", "").strip() or qwen_api_key
+        qwen_realtime_base_url = os.environ.get("CLASRUM_QWEN_REALTIME_BASE_URL", "").strip()
+        qwen_realtime_model = os.environ.get("CLASRUM_QWEN_REALTIME_MODEL", "qwen-audio-3.1-realtime-flash").strip()
+        qwen_realtime_voice = os.environ.get("CLASRUM_QWEN_REALTIME_VOICE", "David_v3.1").strip()
+        qwen_realtime_turn_detection = os.environ.get("CLASRUM_QWEN_REALTIME_TURN_DETECTION", "smart_turn_v2").strip()
         grok_live_api_key = os.environ.get("CLASRUM_GROK_LIVE_API_KEY", "").strip()
         grok_live_model = os.environ.get(
             "CLASRUM_GROK_LIVE_MODEL", "grok-voice-latest"
@@ -206,7 +211,19 @@ QWEN_FLASH_TIMEOUT_SECONDS=120
 QWEN_FLASH_MAX_RETRIES=2
 QWEN_FLASH_MAX_CONCURRENCY=4
 
-# --- Grok Live Voice: speech-to-speech tutor ---------------------------
+# --- Qwen Audio 3.1 Realtime: speech-to-speech tutor -------------------
+QWEN_REALTIME_API_KEY={qwen_realtime_api_key}
+QWEN_REALTIME_BASE_URL={qwen_realtime_base_url}
+QWEN_REALTIME_MODEL={qwen_realtime_model}
+QWEN_REALTIME_VOICE={qwen_realtime_voice}
+QWEN_REALTIME_TURN_DETECTION={qwen_realtime_turn_detection}
+QWEN_REALTIME_INPUT_SAMPLE_RATE=16000
+QWEN_REALTIME_OUTPUT_SAMPLE_RATE=24000
+QWEN_REALTIME_CONNECT_TIMEOUT_SECONDS=25
+QWEN_REALTIME_HANDSHAKE_TIMEOUT_SECONDS=20
+QWEN_REALTIME_MAX_RECONNECT_ATTEMPTS=3
+
+# --- Grok Live Voice: legacy fallback ----------------------------------
 GROK_LIVE_API_KEY={grok_live_api_key}
 GROK_LIVE_BASE_URL=wss://api.x.ai/v1/realtime
 GROK_LIVE_MODEL={grok_live_model}
