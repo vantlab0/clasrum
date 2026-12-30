@@ -282,7 +282,7 @@ void main() {
     expect(find.text('2x'), findsOneWidget);
     expect(find.text('more tutoring time compared to Student'), findsOneWidget);
     expect(find.text('AI Benefits'), findsOneWidget);
-    expect(find.text('Grok Live Voice tutor'), findsOneWidget);
+    expect(find.text('Live AI voice tutor (realtime)'), findsOneWidget);
     expect(find.text('Infinite native blackboard'), findsOneWidget);
     expect(find.text(r'$39.99'), findsOneWidget);
     expect(find.text(r'$399.90'), findsOneWidget);
