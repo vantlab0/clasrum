@@ -207,7 +207,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       _ended = false;
       _status = 'Rejoining...';
       _speaking = false;
-      _listening = true;
     });
     try {
       await _releaseMic();
@@ -408,7 +407,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
         if (mounted) {
           setState(() {
             _speaking = msg['speaking'] == true;
-            _listening = msg['listening'] == true;
           });
         }
         break;

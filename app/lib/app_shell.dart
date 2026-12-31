@@ -151,7 +151,7 @@ class _AppShellState extends State<AppShell> {
       builder: (_) => RoomsScreen(
         config: widget.config,
         storage: widget.storage,
-        onStartLesson: (lessonId) {
+        onStartLesson: (lessonId, {roomId}) {
           Navigator.of(context).pop();
           _openLive(lessonId);
         },
