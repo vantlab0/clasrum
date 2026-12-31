@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/core/widgets/translucent_popup.dart';
+import 'package:clasrum/core/widgets/translucent_popup.dart';
 
 /// Regression guards for:
 /// * the connecting loader staying up until the first AI response

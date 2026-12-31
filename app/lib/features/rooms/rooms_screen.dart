@@ -169,6 +169,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
           lessonObjective,
           objectiveMode,
           studentQuestion,
+          lessonConfig,
         }) async {
           return 'Room creation is unavailable in this flow.';
         },
@@ -195,6 +196,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
     String? objectiveMode,
     String? studentQuestion,
     required RoomCreationConfig room,
+    Map<String, dynamic>? lessonConfig,
   }) async {
     try {
       final response = await http.post(
@@ -216,6 +218,7 @@ class _RoomsScreenState extends State<RoomsScreen> {
           'scheduled_start_at':
               room.scheduledStartAt?.toUtc().toIso8601String(),
           'access_mode': room.accessMode,
+          if (lessonConfig != null) 'lesson_config': lessonConfig,
         }),
       );
       if (response.statusCode != 200) {

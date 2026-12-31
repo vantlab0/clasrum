@@ -10,7 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../../core/config.dart';
 import '../../core/theme.dart';
 import '../../core/storage.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import 'store_billing.dart';
 import 'subscription_service.dart';
 
@@ -546,7 +546,7 @@ class _SubscriptionSheetState extends State<SubscriptionSheet> {
                 icon: const Icon(Icons.close_rounded, color: Color(0xFF636366)),
               ),
             ),
-          const PwonyIcon(PwonyIconKind.info, size: 32, color: Color(0xFF111111)),
+          const ClasrumIcon(ClasrumIconKind.info, size: 32, color: Color(0xFF111111)),
           const SizedBox(height: 14),
           Text(
             _error ?? 'Could not load billing.',

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/render/board_render_cache.dart'
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/render/board_render_cache.dart'
     show BoardBoundsRegistry, LatexExpressionCache;
 
 void main() {

@@ -2,7 +2,7 @@ import 'dart:ui';
 
 import 'package:flutter/material.dart';
 
-import '../../../core/widgets/pwony_icons.dart';
+import '../../../core/widgets/clasrum_icons.dart';
 import '../models/flashcard.dart';
 
 enum FlashcardFaceSide { question, answer }
@@ -72,8 +72,8 @@ class FlashcardFace extends StatelessWidget {
                 Positioned(
                   top: compact ? 17 : 20,
                   right: compact ? 17 : 20,
-                  child: PwonyIcon(
-                    PwonyIconKind.flip,
+                  child: ClasrumIcon(
+                    ClasrumIconKind.flip,
                     size: compact ? 16 : 17,
                     strokeWidth: 1.35,
                     color:

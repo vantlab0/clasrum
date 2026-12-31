@@ -9,7 +9,7 @@ import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/feature_input_card.dart';
 import '../../core/widgets/glass_widgets.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../services/learning_context_service.dart';
 
 /// Test Yourself entry sheet — generate a quick AI-grounded quiz from a topic.
@@ -390,7 +390,7 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
             choiceFormatter: (value) => '$value questions',
             onChoiceChanged: (value) => setState(() => _questionCount = value),
             actionLabel: 'Start Test',
-            actionIcon: PwonyIconKind.startLearning,
+            actionIcon: ClasrumIconKind.startLearning,
             actionError: _error,
             loading: _isGenerating,
             onAction: _generateQuiz,
@@ -524,8 +524,8 @@ class _TestYourselfScreenState extends State<TestYourselfScreen> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: <Widget>[
-                const PwonyIcon(
-                  PwonyIconKind.startLearning,
+                const ClasrumIcon(
+                  ClasrumIconKind.startLearning,
                   size: 44,
                   color: AppColors.primary,
                 ),

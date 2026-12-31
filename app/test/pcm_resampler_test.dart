@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/pcm_resampler.dart';
+import 'package:clasrum/features/live/pcm_resampler.dart';
 
 Float32List _constant(int length, double value) =>
     Float32List.fromList(List<double>.filled(length, value));

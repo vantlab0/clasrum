@@ -2,9 +2,9 @@ import 'dart:ui' show Size;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_transform.dart';
-import 'package:pwony/features/live/device_orientation.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_transform.dart';
+import 'package:clasrum/features/live/device_orientation.dart';
 
 void main() {
   group('DeviceOrientationPolicy', () {

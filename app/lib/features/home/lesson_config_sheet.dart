@@ -8,7 +8,7 @@ import '../../core/config.dart';
 import '../../core/errors.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../core/widgets/water_loading_button.dart';
 
 enum LessonConfigSubmitMode { lesson, room }
@@ -74,6 +74,7 @@ class LessonConfigSheet extends StatefulWidget {
     String? lessonObjective,
     String? objectiveMode,
     String? studentQuestion,
+    Map<String, dynamic>? lessonConfig,
   }) onStart;
 
   /// When [LessonConfigSubmitMode.room], shows a Classroom step and submits
@@ -89,6 +90,7 @@ class LessonConfigSheet extends StatefulWidget {
     String? objectiveMode,
     String? studentQuestion,
     required RoomCreationConfig room,
+    Map<String, dynamic>? lessonConfig,
   })? onCreateRoom;
 
   @override
@@ -132,6 +134,19 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
   String _objective = 'learn_topic';
   String? _objectiveMode;
 
+  // AI lesson configuration suggestion.
+  bool _aiLoading = false;
+  String? _aiError;
+  Map<String, dynamic>? _aiConfig;
+  String _aiTopicKey = '';
+  late final TextEditingController _subjectLabelController;
+  late final TextEditingController _domainController;
+  late final TextEditingController _categoryController;
+  late final TextEditingController _subcategoryController;
+  late final TextEditingController _focusController;
+  late final TextEditingController _approachController;
+  late final TextEditingController _academicLevelController;
+
   // Room-only configuration.
   int _memberCapacity = 5;
   bool _startNow = true;
@@ -155,6 +170,13 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
     _topicController = TextEditingController(text: widget.initialTopic);
     _descriptionController =
         TextEditingController(text: widget.initialDescription);
+    _subjectLabelController = TextEditingController();
+    _domainController = TextEditingController();
+    _categoryController = TextEditingController();
+    _subcategoryController = TextEditingController();
+    _focusController = TextEditingController();
+    _approachController = TextEditingController();
+    _academicLevelController = TextEditingController();
     _images = List<Uint8List>.from(widget.attachedImages);
     _loadCatalog();
   }
@@ -163,6 +185,13 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
   void dispose() {
     _topicController.dispose();
     _descriptionController.dispose();
+    _subjectLabelController.dispose();
+    _domainController.dispose();
+    _categoryController.dispose();
+    _subcategoryController.dispose();
+    _focusController.dispose();
+    _approachController.dispose();
+    _academicLevelController.dispose();
     super.dispose();
   }
 
@@ -272,13 +301,11 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
   bool get _canContinue {
     switch (_step) {
       case 0:
-        return _topicController.text.trim().length >= 2;
+        return _topicController.text.trim().length >= 2 && !_aiLoading;
       case 1:
-        // A catalog outage must not block starting a lesson: the backend
-        // falls back to its own defaults when no subject is sent.
-        return !_catalogLoading;
+        return !_aiLoading; // AI suggestion is preselected; allow continue.
       case 2:
-        return _methodology != null || _catalogError != null;
+        return (_methodology != null && _methodology!.isNotEmpty) || _catalogError != null;
       case 3:
         return _objective.isNotEmpty;
       case 4:
@@ -311,12 +338,166 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
     return DateTime(date.year, date.month, date.day, time.hour, time.minute);
   }
 
-  void _next() {
+  Future<void> _ensureAiConfig({bool force = false}) async {
+    final topic = _topicController.text.trim();
+    if (topic.length < 2) return;
+    final key = topic.toLowerCase();
+    if (!force && _aiConfig != null && _aiTopicKey == key) return;
+    if (_aiLoading) return;
+    setState(() {
+      _aiLoading = true;
+      _aiError = null;
+      _error = null;
+    });
+    try {
+      final token = widget.storage.token;
+      final response = await http
+          .post(
+            widget.config.apiUri('/ai/lesson-config'),
+            headers: <String, String>{
+              'Content-Type': 'application/json',
+              if (token != null && token.isNotEmpty)
+                'Authorization': 'Bearer $token',
+            },
+            body: convert.jsonEncode(<String, dynamic>{
+              'topic': topic,
+              'description': _descriptionController.text.trim().isEmpty
+                  ? null
+                  : _descriptionController.text.trim(),
+              // Learning level unknown in this sheet; backend may infer.
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (!mounted) return;
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        final data =
+            convert.jsonDecode(convert.utf8.decode(response.bodyBytes))
+                as Map<String, dynamic>;
+        _applyAiConfig(data, topicKey: key);
+      } else {
+        setState(() {
+          _aiError =
+              'Could not generate suggestions (HTTP ${response.statusCode}). You can still continue.';
+          _aiTopicKey = key;
+          _applyFallbackAiConfig(topic);
+        });
+      }
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _aiError = 'Could not generate suggestions. You can still continue.';
+        _aiTopicKey = topic.toLowerCase();
+        _applyFallbackAiConfig(topic);
+      });
+    } finally {
+      if (mounted) setState(() => _aiLoading = false);
+    }
+  }
+
+  void _applyFallbackAiConfig(String topic) {
+    _applyAiConfig(<String, dynamic>{
+      'subject_category': _subject ?? 'mathematics',
+      'subject': _subjectEntry?['name'] ?? 'General',
+      'domain': _subjectEntry?['name'] ?? 'General',
+      'category': 'General',
+      'subcategory': topic.trim(),
+      'topic': topic.trim(),
+      'learning_focus': 'Understand ${topic.trim()}',
+      'teaching_methodology': _methodology ?? 'step_by_step',
+      'teaching_methodology_name': '',
+      'teaching_approach': '',
+      'lesson_objective': _objective,
+      'objective_mode': _objectiveMode,
+      'academic_level': null,
+      'reasoning': 'Fallback configuration.',
+      'source': 'fallback',
+    }, topicKey: topic.toLowerCase(), fromFallback: true);
+  }
+
+  void _applyAiConfig(Map<String, dynamic> data, {required String topicKey, bool fromFallback = false}) {
+    final subjectCategory = (data['subject_category'] as String?)?.trim();
+    final subjectName = (data['subject'] as String?)?.trim();
+    final domain = (data['domain'] as String?)?.trim();
+    final category = (data['category'] as String?)?.trim();
+    final subcategory = (data['subcategory'] as String?)?.trim();
+    final focus = (data['learning_focus'] as String?)?.trim();
+    final approach = (data['teaching_approach'] as String?)?.trim();
+    final method = (data['teaching_methodology'] as String?)?.trim();
+    final objective = (data['lesson_objective'] as String?)?.trim();
+    final mode = (data['objective_mode'] as String?)?.trim();
+    final academic = (data['academic_level'] as String?)?.trim();
+
+    if (subjectCategory != null && subjectCategory.isNotEmpty) {
+      final exists = _subjects.any((s) => s['code'] == subjectCategory);
+      if (exists) _subject = subjectCategory;
+    }
+    if (_subject == null && _subjects.isNotEmpty) {
+      _subject = _subjects.first['code']?.toString();
+    }
+    _syncMethodology();
+    if (method != null && method.isNotEmpty) {
+      final exists = _methodologies.any((m) => m['code'] == method);
+      if (exists) _methodology = method;
+    }
+    if (objective != null && objective.isNotEmpty) {
+      final exists = _objectives.any((o) => o['code'] == objective);
+      if (exists) _objective = objective;
+    }
+    _syncObjectiveMode();
+    if (mode != null && mode.isNotEmpty) {
+      final exists = _objectiveModes.any((m) => m['code'] == mode);
+      if (exists) _objectiveMode = mode;
+    }
+
+    _subjectLabelController.text = subjectName?.isNotEmpty == true
+        ? subjectName!
+        : (_subjectEntry?['name']?.toString() ?? 'General');
+    _domainController.text = domain?.isNotEmpty == true ? domain! : _subjectLabelController.text;
+    _categoryController.text = category?.isNotEmpty == true ? category! : _domainController.text;
+    _subcategoryController.text = subcategory?.isNotEmpty == true ? subcategory! : _topicController.text.trim();
+    _focusController.text = focus?.isNotEmpty == true ? focus! : '';
+    _approachController.text = approach?.isNotEmpty == true ? approach! : '';
+    _academicLevelController.text = academic ?? '';
+
+    _aiConfig = data;
+    _aiTopicKey = topicKey;
+    if (fromFallback && _aiError == null) {
+      _aiError = null;
+    }
+  }
+
+  Map<String, dynamic> get _lessonConfigPayload {
+    return <String, dynamic>{
+      'subject_category': _subject ?? 'mathematics',
+      'subject': _subjectLabelController.text.trim(),
+      'domain': _domainController.text.trim(),
+      'category': _categoryController.text.trim(),
+      'subcategory': _subcategoryController.text.trim(),
+      'topic': _topicController.text.trim(),
+      'learning_focus': _focusController.text.trim(),
+      'teaching_methodology': _methodology ?? 'step_by_step',
+      'teaching_methodology_name': (_methodologies.where((m) => m['code'] == _methodology).map((m) => m['name']).cast<String?>().firstWhere((_) => true, orElse: () => null)) ?? '',
+      'teaching_approach': _approachController.text.trim(),
+      'lesson_objective': _objective,
+      'objective_mode': _objectiveMode,
+      'academic_level': _academicLevelController.text.trim().isEmpty ? null : _academicLevelController.text.trim(),
+      'reasoning': _aiConfig?['reasoning'],
+      'source': _aiConfig?['source'] ?? 'user',
+    };
+  }
+
+  Future<void> _next() async {
     if (_step >= _stepCount - 1) {
-      _start();
+      await _start();
       return;
     }
     if (!_canContinue) return;
+    if (_step == 0) {
+      await _ensureAiConfig();
+      if (!mounted) return;
+      // Proceed even on AI failure (fallback/defaults applied).
+    }
+    if (!mounted) return;
     setState(() {
       _forward = true;
       _step++;
@@ -445,6 +626,7 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
               durationMinutes: _durationMinutes,
               accessMode: _accessMode,
             ),
+            lessonConfig: _lessonConfigPayload,
           );
         }
       } else {
@@ -458,6 +640,7 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
           objectiveMode: _objective == 'solve_question' ? _objectiveMode : null,
           studentQuestion:
               _objective == 'solve_question' ? _topicController.text : null,
+          lessonConfig: _lessonConfigPayload,
         );
       }
       if (!mounted || error == null) return;
@@ -651,6 +834,15 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
             ),
           ),
         ),
+        const SizedBox(height: 10),
+        const Text(
+          'AI will suggest subject, method and goal on the next step. You can edit everything.',
+          style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12, height: 1.35),
+        ),
+        if (_aiLoading) ...[
+          const SizedBox(height: 12),
+          _aiStatusBanner(),
+        ],
         if (_images.isNotEmpty) ...<Widget>[
           const SizedBox(height: 14),
           const Text(
@@ -694,8 +886,8 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
                             shape: BoxShape.circle,
                           ),
                           child: const Center(
-                            child: PwonyIcon(
-                              PwonyIconKind.close,
+                            child: ClasrumIcon(
+                              ClasrumIconKind.close,
                               size: 12,
                               color: AppColors.pureWhite,
                             ),
@@ -713,64 +905,147 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
     );
   }
 
+  Widget _aiStatusBanner() {
+    if (_aiLoading) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(color: AppColors.softWhite, borderRadius: BorderRadius.circular(AppRadius.sm), border: Border.all(color: AppColors.silver)),
+        child: const Row(children: [
+          SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.primary)),
+          SizedBox(width: 10),
+          Expanded(child: Text('Generating suggestions…', style: TextStyle(color: AppColors.mediumGraphite, fontSize: 12.5))),
+        ]),
+      );
+    }
+    if (_aiError != null) {
+      return Container(
+        margin: const EdgeInsets.only(bottom: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(color: AppColors.softWhite, borderRadius: BorderRadius.circular(AppRadius.sm), border: Border.all(color: AppColors.silver)),
+        child: Row(children: [
+          Expanded(child: Text(_aiError!, style: const TextStyle(color: AppColors.darkGraphite, fontSize: 12))),
+          TextButton(onPressed: () => _ensureAiConfig(force: true), child: const Text('Retry')),
+        ]),
+      );
+    }
+    return const SizedBox.shrink();
+  }
+
+  Widget _editField(String label, TextEditingController controller, {String? hint, int maxLines = 1}) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: TextField(
+        controller: controller,
+        minLines: 1,
+        maxLines: maxLines,
+        onChanged: (_) => setState(() {}),
+        style: const TextStyle(color: AppColors.ink, fontSize: 14, height: 1.35),
+        cursorColor: AppColors.primary,
+        decoration: InputDecoration(
+          labelText: label,
+          hintText: hint,
+          labelStyle: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12),
+          hintStyle: const TextStyle(color: AppColors.lightGraphite),
+          filled: true,
+          fillColor: AppColors.softWhite,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.silver)),
+          enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.silver)),
+          focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(AppRadius.md), borderSide: const BorderSide(color: AppColors.primary, width: 1.2)),
+        ),
+      ),
+    );
+  }
+
   Widget _subjectStep() {
-    if (_catalogLoading) {
-      return _catalogLoadingView('Loading subjects…');
-    }
-    if (_catalogError != null) {
-      return _catalogErrorView(_catalogError!);
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _stepIntro('Choose a subject',
-            'The tutor adapts its vocabulary, examples and board style.'),
-        const SizedBox(height: 14),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: <Widget>[
-            for (final subject in _subjects)
-              _ChoicePill(
-                label: subject['name']?.toString() ?? '',
-                selected: subject['code'] == _subject,
-                onTap: () {
-                  setState(() {
-                    _subject = subject['code']?.toString();
-                    _syncMethodology();
-                  });
-                },
-              ),
-          ],
-        ),
+        _stepIntro('Suggested learning area',
+            'AI picked this based on your request. You can edit anything.'),
+        const SizedBox(height: 10),
+        Row(children: [
+          const Spacer(),
+          TextButton.icon(
+            onPressed: _aiLoading ? null : () => _ensureAiConfig(force: true),
+            icon: const Icon(Icons.auto_awesome, size: 16),
+            label: const Text('Regenerate'),
+          ),
+        ]),
+        _aiStatusBanner(),
+        _editField('Subject', _subjectLabelController, hint: 'e.g. Mathematics'),
+        _editField('Domain', _domainController, hint: 'e.g. Algebra'),
+        _editField('Category', _categoryController, hint: 'e.g. Equations'),
+        _editField('Subcategory', _subcategoryController, hint: 'e.g. Linear equations'),
+        _editField('Learning focus', _focusController, hint: 'What to focus on', maxLines: 2),
+        if (_academicLevelController.text.trim().isNotEmpty || _aiConfig != null)
+          _editField('Academic level (optional)', _academicLevelController, hint: 'e.g. High school / University'),
+        const SizedBox(height: 4),
+        const Text('TEACHING PROFILE MATCH', style: TextStyle(color: AppColors.mediumGraphite, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.9)),
+        const SizedBox(height: 8),
+        if (_catalogLoading)
+          _catalogLoadingView('Loading subjects…')
+        else if (_catalogError != null)
+          Text(_catalogError!, style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12))
+        else
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <Widget>[
+              for (final subject in _subjects)
+                _ChoicePill(
+                  label: subject['name']?.toString() ?? '',
+                  selected: subject['code'] == _subject,
+                  onTap: () {
+                    setState(() {
+                      _subject = subject['code']?.toString();
+                      _syncMethodology();
+                    });
+                  },
+                ),
+            ],
+          ),
       ],
     );
   }
 
   Widget _methodologyStep() {
-    if (_catalogLoading) {
-      return _catalogLoadingView('Loading teaching methods…');
-    }
-    if (_catalogError != null) {
-      return _catalogErrorView(_catalogError!);
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: <Widget>[
-        _stepIntro('How should it teach?',
-            'Pick the teaching method for ${_subjectEntry?['name'] ?? 'this subject'}.'),
-        const SizedBox(height: 12),
-        for (final method in _methodologies) ...<Widget>[
-          _ChoiceCard(
-            title: method['name']?.toString() ?? '',
-            subtitle: method['description']?.toString() ?? '',
-            selected: method['code'] == _methodology,
-            onTap: () {
-              setState(() => _methodology = method['code']?.toString());
-            },
+        _stepIntro('Recommended teaching method',
+            'AI suggested a method for ${_subjectLabelController.text.trim().isEmpty ? (_subjectEntry?['name'] ?? 'this topic') : _subjectLabelController.text.trim()}. You can change it.'),
+        const SizedBox(height: 10),
+        Row(children: [
+          const Spacer(),
+          TextButton.icon(
+            onPressed: _aiLoading ? null : () => _ensureAiConfig(force: true),
+            icon: const Icon(Icons.auto_awesome, size: 16),
+            label: const Text('Regenerate'),
           ),
-          const SizedBox(height: 8),
-        ],
+        ]),
+        _aiStatusBanner(),
+        _editField('Teaching approach', _approachController, hint: 'How the tutor should teach this', maxLines: 3),
+        const SizedBox(height: 4),
+        const Text('METHOD', style: TextStyle(color: AppColors.mediumGraphite, fontSize: 11, fontWeight: FontWeight.w700, letterSpacing: 0.9)),
+        const SizedBox(height: 8),
+        if (_catalogLoading)
+          _catalogLoadingView('Loading teaching methods…')
+        else if (_catalogError != null)
+          Text(_catalogError!, style: const TextStyle(color: AppColors.mediumGraphite, fontSize: 12))
+        else
+          for (final method in _methodologies) ...<Widget>[
+            _ChoiceCard(
+              title: method['name']?.toString() ?? '',
+              subtitle: method['description']?.toString() ?? '',
+              selected: method['code'] == _methodology,
+              onTap: () {
+                setState(() => _methodology = method['code']?.toString());
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
       ],
     );
   }
@@ -957,8 +1232,8 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
                                   color: AppColors.primary,
                                 ),
                               )
-                            : const PwonyIcon(
-                                PwonyIconKind.magicWand,
+                            : const ClasrumIcon(
+                                ClasrumIconKind.magicWand,
                                 size: 17,
                                 color: AppColors.primary,
                               ),
@@ -1387,16 +1662,16 @@ class LessonConfigSheetState extends State<LessonConfigSheet> {
             child: WaterLoadingButton(
               label: last
                   ? (_isRoomMode ? 'Create Room' : 'Start Learning')
-                  : 'Continue',
-              loading: _starting,
+                  : (_aiLoading && _step == 0 ? 'Generating...' : 'Continue'),
+              loading: _starting || (_aiLoading && _step == 0),
               onPressed:
-                  (_starting || _generating || !_canContinue) ? null : _next,
-              icon: PwonyIcon(
+                  (_starting || _generating || _aiLoading || !_canContinue) ? null : () async { await _next(); },
+              icon: ClasrumIcon(
                 last
                     ? (_isRoomMode
-                        ? PwonyIconKind.room
-                        : PwonyIconKind.startLearning)
-                    : PwonyIconKind.chevronRight,
+                        ? ClasrumIconKind.room
+                        : ClasrumIconKind.startLearning)
+                    : ClasrumIconKind.chevronRight,
                 size: 17,
                 color: AppColors.pureWhite,
               ),

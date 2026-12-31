@@ -1,4 +1,4 @@
-# Managed by Pwony deploy script.
+# Managed by Clasrum deploy script.
 # The hosting panel maps realtime.avelut.xyz -> this VM's port 10000, so nginx
 # listens there and splits traffic: /api, /healthz and docs go to the FastAPI
 # backend, /clasrum/ serves the Flutter web app, everything else (the

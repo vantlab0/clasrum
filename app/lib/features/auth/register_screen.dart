@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../main.dart';
 import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
@@ -181,7 +181,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     controller: _nameController,
                     label: 'Full name',
                     hint: 'Your name',
-                    prefixIcon: PwonyIconKind.profile,
+                    prefixIcon: ClasrumIconKind.profile,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.name],
                     validator: _validateName,
@@ -192,7 +192,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     controller: _emailController,
                     label: 'Email',
                     hint: 'name@example.com',
-                    prefixIcon: PwonyIconKind.email,
+                    prefixIcon: ClasrumIconKind.email,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.email],
@@ -204,7 +204,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     controller: _passwordController,
                     label: 'Password',
                     hint: 'At least 8 characters',
-                    prefixIcon: PwonyIconKind.lock,
+                    prefixIcon: ClasrumIconKind.lock,
                     obscureText: _obscurePassword,
                     textInputAction: TextInputAction.next,
                     autofillHints: const [AutofillHints.newPassword],
@@ -215,10 +215,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ? null
                           : () => setState(
                               () => _obscurePassword = !_obscurePassword),
-                      icon: PwonyIcon(
+                      icon: ClasrumIcon(
                         _obscurePassword
-                            ? PwonyIconKind.visibility
-                            : PwonyIconKind.visibilityOff,
+                            ? ClasrumIconKind.visibility
+                            : ClasrumIconKind.visibilityOff,
                         size: 18,
                         color: Colors.white70,
                       ),
@@ -231,7 +231,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     controller: _confirmController,
                     label: 'Confirm password',
                     hint: 'Re-enter your password',
-                    prefixIcon: PwonyIconKind.lock,
+                    prefixIcon: ClasrumIconKind.lock,
                     obscureText: _obscureConfirm,
                     textInputAction: TextInputAction.done,
                     autofillHints: const [AutofillHints.newPassword],
@@ -243,10 +243,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
                           ? null
                           : () => setState(
                               () => _obscureConfirm = !_obscureConfirm),
-                      icon: PwonyIcon(
+                      icon: ClasrumIcon(
                         _obscureConfirm
-                            ? PwonyIconKind.visibility
-                            : PwonyIconKind.visibilityOff,
+                            ? ClasrumIconKind.visibility
+                            : ClasrumIconKind.visibilityOff,
                         size: 18,
                         color: Colors.white70,
                       ),
@@ -259,7 +259,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
                     controller: _dobController,
                     label: 'Date of birth',
                     hint: 'MM/DD/YYYY (18+ only)',
-                    prefixIcon: PwonyIconKind.profile,
+                    prefixIcon: ClasrumIconKind.profile,
                     keyboardType: TextInputType.datetime,
                     textInputAction: TextInputAction.done,
                     validator: _validateBirthDate,

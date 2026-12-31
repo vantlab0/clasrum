@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../main.dart';
 import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
@@ -112,7 +112,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
                     controller: _emailController,
                     label: 'Email',
                     hint: 'name@example.com',
-                    prefixIcon: PwonyIconKind.email,
+                    prefixIcon: ClasrumIconKind.email,
                     keyboardType: TextInputType.emailAddress,
                     textInputAction: TextInputAction.done,
                     autofillHints: const [AutofillHints.email],

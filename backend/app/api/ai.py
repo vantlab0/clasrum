@@ -11,6 +11,7 @@ from app.learning_context import (
     describe_images_detailed,
     generate_learning_description,
 )
+from app.lesson_config.service import generate_lesson_config
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
@@ -51,3 +52,19 @@ async def describe_images_endpoint(
             retryable=True,
         )
     return dtos.LearningContextResponse(description=description, title=title)
+
+@router.post("/lesson-config", response_model=dtos.LessonConfigSuggestResponse)
+async def lesson_config_suggest(
+    payload: dtos.LessonConfigSuggestRequest,
+    student: CurrentStudent,  # noqa: ARG001 - authenticated students only
+    settings: Settings = Depends(get_settings),
+) -> dtos.LessonConfigSuggestResponse:
+    """Suggest a structured lesson configuration for the setup wizard."""
+    result = await generate_lesson_config(
+        topic=payload.topic,
+        description=payload.description,
+        learning_level=payload.learning_level,
+        settings=settings,
+    )
+    return dtos.LessonConfigSuggestResponse(**result)
+

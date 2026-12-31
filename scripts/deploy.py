@@ -32,12 +32,12 @@ def _require(name: str, value: str | None) -> str:
     return value.strip()
 
 DOMAIN = "mingbai.vantlabltd.com"
-REMOTE_ROOT = "/opt/pwony"
+REMOTE_ROOT = "/opt/clasrum"
 REMOTE_BACKEND = REMOTE_ROOT + "/backend"
 REMOTE_DATA = REMOTE_ROOT + "/data"
-REMOTE_WEB = "/var/www/pwony-classroom"
-UPLOAD_TMP = "/tmp/pwony-backend.tar.gz"
-UPLOAD_WEB_TMP = "/tmp/pwony-app.tar.gz"
+REMOTE_WEB = "/var/www/clasrum-classroom"
+UPLOAD_TMP = "/tmp/clasrum-backend.tar.gz"
+UPLOAD_WEB_TMP = "/tmp/clasrum-app.tar.gz"
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCAL_BACKEND = os.path.join(REPO_ROOT, "backend")
@@ -258,12 +258,12 @@ BOARD_SNAPSHOT_KEEP=5
         print("    " + out.strip().splitlines()[-1] if out.strip() else "    done")
 
         print("==> Building and deploying Flutter web (/clasrum/)")
-        run(client, f"mkdir -p {REMOTE_WEB} /opt/pwony/app-src", sudo=True)
-        run(client, "chown -R {user}:{user} /opt/pwony/app-src".format(user=USER), sudo=True)
+        run(client, f"mkdir -p {REMOTE_WEB} /opt/clasrum/app-src", sudo=True)
+        run(client, "chown -R {user}:{user} /opt/clasrum/app-src".format(user=USER), sudo=True)
         web_payload = make_tarball(LOCAL_APP, WEB_EXCLUDES)
         with sftp.file(UPLOAD_WEB_TMP, "w") as f:
             f.write(web_payload)
-        run(client, f"rm -rf /opt/pwony/app-src/* && tar -xzf {UPLOAD_WEB_TMP} -C /opt/pwony/app-src && rm -f {UPLOAD_WEB_TMP}")
+        run(client, f"rm -rf /opt/clasrum/app-src/* && tar -xzf {UPLOAD_WEB_TMP} -C /opt/clasrum/app-src && rm -f {UPLOAD_WEB_TMP}")
         flutter_bin = run(
             client,
             "test -x /snap/bin/flutter && echo /snap/bin/flutter "
@@ -273,20 +273,20 @@ BOARD_SNAPSHOT_KEEP=5
         ).strip().splitlines()[-1]
         if flutter_bin == "MISSING":
             raise RuntimeError("Flutter is not installed on the VPS; cannot build web app")
-        run(client, f"cd /opt/pwony/app-src && {flutter_bin} pub get", timeout=900)
+        run(client, f"cd /opt/clasrum/app-src && {flutter_bin} pub get", timeout=900)
         supabase_url = os.environ.get("CLASRUM_SUPABASE_URL", "").strip()
         supabase_anon_key = os.environ.get("CLASRUM_SUPABASE_ANON_KEY", "").strip()
         run(
             client,
-            f"cd /opt/pwony/app-src && {flutter_bin} build web --release --base-href /clasrum/ "
+            f"cd /opt/clasrum/app-src && {flutter_bin} build web --release --base-href /clasrum/ "
             f"--dart-define=SUPABASE_URL={supabase_url} "
             f"--dart-define=SUPABASE_ANON_KEY={supabase_anon_key}",
             timeout=1800,
         )
         run(
             client,
-            f"test -f /opt/pwony/app-src/build/web/index.html && "
-            f"rm -rf {REMOTE_WEB}/* && cp -r /opt/pwony/app-src/build/web/* {REMOTE_WEB}/ && "
+            f"test -f /opt/clasrum/app-src/build/web/index.html && "
+            f"rm -rf {REMOTE_WEB}/* && cp -r /opt/clasrum/app-src/build/web/* {REMOTE_WEB}/ && "
             f"chown -R www-data:www-data {REMOTE_WEB}",
             sudo=True,
             timeout=300,
@@ -303,10 +303,10 @@ Wants=network-online.target
 Type=simple
 User=administrator
 Group=administrator
-WorkingDirectory=/opt/pwony/backend
+WorkingDirectory=/opt/clasrum/backend
 Environment=PYTHONUNBUFFERED=1
-EnvironmentFile=/opt/pwony/backend/.env
-ExecStart=/opt/pwony/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+EnvironmentFile=/opt/clasrum/backend/.env
+ExecStart=/opt/clasrum/backend/.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
 Restart=always
 RestartSec=3
 TimeoutStartSec=120
@@ -315,21 +315,21 @@ LimitNOFILE=65535
 [Install]
 WantedBy=multi-user.target
 """
-        with sftp.file("/tmp/pwony.service", "w") as f:
+        with sftp.file("/tmp/clasrum.service", "w") as f:
             f.write(unit)
         run(
             client,
-            "cp /tmp/pwony.service /etc/systemd/system/pwony.service "
-            "&& rm -f /tmp/pwony.service "
-            "&& systemctl daemon-reload && systemctl enable --now pwony "
-            "&& systemctl restart pwony",
+            "cp /tmp/clasrum.service /etc/systemd/system/clasrum.service "
+            "&& rm -f /tmp/clasrum.service "
+            "&& systemctl daemon-reload && systemctl enable --now clasrum "
+            "&& systemctl restart clasrum",
             sudo=True,
             timeout=180,
         )
         print("    service started")
 
         print("==> Configuring nginx (path-scoped; /clasrum/ static, /permit2/ proxy, existing proxy kept at /)")
-        nginx = f"""# Managed by Pwony deploy script.
+        nginx = f"""# Managed by Clasrum deploy script.
 # The hosting panel maps mingbai.vantlabltd.com -> this VM's port 10000, so nginx
 # listens there and splits traffic: /api, /healthz and docs go to the FastAPI
 # backend, /clasrum/ serves the Flutter web app, /permit2/ proxies to the
@@ -443,12 +443,12 @@ server {{
             sudo=True,
         )
         print("    backup: " + backup.strip().splitlines()[-1])
-        with sftp.file("/tmp/pwony-nginx.conf", "w") as f:
+        with sftp.file("/tmp/clasrum-nginx.conf", "w") as f:
             f.write(nginx)
         run(
             client,
-            "cp /tmp/pwony-nginx.conf /etc/nginx/sites-available/realtime "
-            "&& rm -f /tmp/pwony-nginx.conf "
+            "cp /tmp/clasrum-nginx.conf /etc/nginx/sites-available/realtime "
+            "&& rm -f /tmp/clasrum-nginx.conf "
             "&& ln -sf /etc/nginx/sites-available/realtime /etc/nginx/sites-enabled/realtime "
             "&& nginx -t && systemctl reload nginx",
             sudo=True,
@@ -475,7 +475,7 @@ server {{
             "curl -sS -m 10 -H 'Host: mingbai.vantlabltd.com' http://127.0.0.1/clasrum/ | grep -o 'base href=\"[^\"]*\"' | head -1",
             check=False,
         ).strip()
-        status = run(client, "systemctl is-active pwony", check=False).strip()
+        status = run(client, "systemctl is-active clasrum", check=False).strip()
         print(f"    service: {status}")
         print(f"    direct:  {local_health.strip()[:200]}")
         print(f"    via nginx: {proxy_health.strip()[:200]}")

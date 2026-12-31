@@ -13,7 +13,7 @@ import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../core/widgets/premium_bottom_sheet.dart';
 import '../../core/widgets/profile_menu.dart';
@@ -637,7 +637,7 @@ class _NotesScreenState extends State<NotesScreen> {
                     children: <Widget>[
                       _MenuItem(
                         label: 'Open note',
-                        icon: PwonyIconKind.notes,
+                        icon: ClasrumIconKind.notes,
                         onTap: () {
                           Navigator.of(context).pop(true);
                           _openNote(note['id']?.toString() ?? '',
@@ -647,7 +647,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       const Divider(color: AppColors.silver, height: 8),
                       _MenuItem(
                         label: 'Generate Quiz',
-                        icon: PwonyIconKind.notes,
+                        icon: ClasrumIconKind.notes,
                         onTap: () {
                           Navigator.of(context).pop(true);
                           _generateQuizFromNote(note);
@@ -659,7 +659,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       ),
                       _MenuItem(
                         label: 'Generate Flashcards',
-                        icon: PwonyIconKind.flashcard,
+                        icon: ClasrumIconKind.flashcard,
                         onTap: () {
                           Navigator.of(context).pop(true);
                           _generateFlashcardsFromNote(note);
@@ -782,7 +782,7 @@ class _NotesScreenState extends State<NotesScreen> {
                   _generateNotes(lessonId);
                 }
               },
-              icon: PwonyIconKind.notes,
+              icon: ClasrumIconKind.notes,
               label: note != null ? 'View notes' : 'Generate notes',
             ),
           ),
@@ -799,7 +799,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       if (mounted) setState(() {});
                       widget.onContinueLesson!(lessonId);
                     },
-              icon: PwonyIconKind.resume,
+              icon: ClasrumIconKind.resume,
               label: 'Continue Live Session',
               light: true,
             ),
@@ -897,7 +897,7 @@ class _NotesScreenState extends State<NotesScreen> {
                       hintStyle: TextStyle(color: AppColors.mediumGraphite),
                       prefixIcon: Padding(
                         padding: EdgeInsets.only(left: 4, right: 4),
-                        child: PwonyIcon(PwonyIconKind.search,
+                        child: ClasrumIcon(ClasrumIconKind.search,
                             size: 18, color: AppColors.mediumGraphite),
                       ),
                       prefixIconConstraints:
@@ -1168,8 +1168,8 @@ class _SessionLikeCardState extends State<_SessionLikeCard> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Center(
-                      child: PwonyIcon(
-                        PwonyIconKind.startLearning,
+                      child: ClasrumIcon(
+                        ClasrumIconKind.startLearning,
                         size: 19,
                         color: AppColors.primary,
                       ),
@@ -1264,8 +1264,8 @@ class _ImageCard extends StatelessWidget {
                 errorBuilder: (context, error, stackTrace) => Container(
                   color: AppColors.surfaceHigh,
                   alignment: Alignment.center,
-                  child: const PwonyIcon(
-                    PwonyIconKind.notes,
+                  child: const ClasrumIcon(
+                    ClasrumIconKind.notes,
                     size: 28,
                     color: AppColors.muted,
                   ),
@@ -1312,7 +1312,7 @@ class _ImageCard extends StatelessWidget {
                     },
                     child: const Padding(
                       padding: EdgeInsets.all(8),
-                      child: PwonyIcon(PwonyIconKind.moreOptions, size: 18, color: AppColors.white),
+                      child: ClasrumIcon(ClasrumIconKind.moreOptions, size: 18, color: AppColors.white),
                     ),
                   ),
                 ),
@@ -1356,8 +1356,8 @@ class _ImageCard extends StatelessWidget {
                       const SizedBox(width: 6),
                       const Padding(
                         padding: EdgeInsets.only(bottom: 2),
-                        child: PwonyIcon(
-                          PwonyIconKind.chevronRight,
+                        child: ClasrumIcon(
+                          ClasrumIconKind.chevronRight,
                           size: 16,
                           color: AppColors.white,
                         ),
@@ -1945,7 +1945,7 @@ class _MenuItem extends StatelessWidget {
   });
 
   final String label;
-  final PwonyIconKind icon;
+  final ClasrumIconKind icon;
   final VoidCallback onTap;
 
   @override
@@ -1959,7 +1959,7 @@ class _MenuItem extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
           child: Row(
             children: <Widget>[
-              PwonyIcon(icon, size: 18, color: AppColors.primary),
+              ClasrumIcon(icon, size: 18, color: AppColors.primary),
               const SizedBox(width: 12),
               Expanded(
                 child: Text(

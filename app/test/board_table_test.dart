@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_table.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_table.dart';
 
 Map<String, dynamic> _position(double x, double y) =>
     <String, dynamic>{'x': x, 'y': y};

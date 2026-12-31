@@ -9,7 +9,7 @@ import '../../core/errors.dart';
 import '../../core/formatters.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../main.dart';
 import '../../services/realtime_client.dart';
@@ -151,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       appBar: AppBar(
         leading: IconButton(
           onPressed: () => Navigator.of(context).maybePop(),
-          icon: const PwonyIcon(PwonyIconKind.back, size: 20),
+          icon: const ClasrumIcon(ClasrumIconKind.back, size: 20),
           tooltip: 'Back',
         ),
         title: const Text('Settings'),
@@ -171,7 +171,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: <Widget>[
-                          const PwonyIcon(PwonyIconKind.info,
+                          const ClasrumIcon(ClasrumIconKind.info,
                               size: 16, color: AppColors.white),
                           const SizedBox(width: 8),
                           Expanded(
@@ -208,7 +208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       _infoRow('Email', _student?['email'] as String? ?? '—'),
                       _divider(),
                       _actionRow(
-                        icon: PwonyIconKind.passwordSecurity,
+                        icon: ClasrumIconKind.passwordSecurity,
                         label: _sendingReset
                             ? 'Sending reset email…'
                             : 'Password & security',
@@ -222,7 +222,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                 child:
                                     CircularProgressIndicator(strokeWidth: 2),
                               )
-                            : const PwonyIcon(PwonyIconKind.chevronRight,
+                            : const ClasrumIcon(ClasrumIconKind.chevronRight,
                                 size: 18, color: AppColors.muted),
                       ),
                     ],
@@ -368,7 +368,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               child: Row(mainAxisSize: MainAxisSize.min, children: <Widget>[
                 Text(labelOf(value), style: const TextStyle(color: AppColors.primary, fontSize: 14, fontWeight: FontWeight.w500)),
                 const SizedBox(width: 6),
-                const PwonyIcon(PwonyIconKind.chevronDown, size: 16, color: AppColors.muted),
+                const ClasrumIcon(ClasrumIconKind.chevronDown, size: 16, color: AppColors.muted),
               ]),
             ),
           ),
@@ -378,7 +378,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Widget _actionRow({
-    required PwonyIconKind icon,
+    required ClasrumIconKind icon,
     required String label,
     String? subtitle,
     VoidCallback? onTap,
@@ -394,7 +394,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
-              PwonyIcon(icon, size: 20, color: AppColors.muted),
+              ClasrumIcon(icon, size: 20, color: AppColors.muted),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(

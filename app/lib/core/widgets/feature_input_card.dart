@@ -4,7 +4,7 @@ import '../errors.dart';
 import '../formatters.dart';
 import '../theme.dart';
 import 'glass_widgets.dart';
-import 'pwony_icons.dart';
+import 'clasrum_icons.dart';
 
 /// Shared input card for AI entry points (Flashcards, Test Yourself).
 ///
@@ -40,7 +40,7 @@ class FeatureInputCard extends StatefulWidget {
   final Future<String> Function(String topic) onGenerateDescription;
   final ValueChanged<String>? onDescriptionChanged;
   final String actionLabel;
-  final PwonyIconKind actionIcon;
+  final ClasrumIconKind actionIcon;
   final Future<void> Function() onAction;
   /// Generic numeric selector: cards, questions or any other count.
   final String choiceLabel;
@@ -256,8 +256,8 @@ class _FeatureInputCardState extends State<FeatureInputCard> {
                                     color: AppColors.primary,
                                   ),
                                 )
-                              : const PwonyIcon(
-                                  PwonyIconKind.magicWand,
+                              : const ClasrumIcon(
+                                  ClasrumIconKind.magicWand,
                                   size: 18,
                                   color: AppColors.primary,
                                 ),
@@ -325,7 +325,7 @@ class _FeatureInputCardState extends State<FeatureInputCard> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      PwonyIcon(
+                      ClasrumIcon(
                         widget.actionIcon,
                         size: 18,
                         color: AppColors.pureWhite,

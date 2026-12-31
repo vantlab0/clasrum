@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/ai_audio_playback.dart';
+import 'package:clasrum/features/live/ai_audio_playback.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();

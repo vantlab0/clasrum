@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/push_to_talk.dart';
+import 'package:clasrum/features/live/push_to_talk.dart';
 
 void main() {
   group('push-to-talk lifecycle', () {

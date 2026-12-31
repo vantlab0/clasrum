@@ -9,7 +9,7 @@ import '../../features/settings/settings_screen.dart';
 import '../../features/subscription/subscription_screen.dart';
 import '../../main.dart';
 import '../../services/realtime_client.dart';
-import 'pwony_icons.dart';
+import 'clasrum_icons.dart';
 
 /// Small circular profile control that opens an anchored glass account menu.
 class ProfileMenuButton extends StatefulWidget {
@@ -355,8 +355,8 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                                 width: widget.size,
                                 height: widget.size,
                                 fit: BoxFit.cover,
-                                errorBuilder: (_, __, ___) => PwonyIcon(
-                                  PwonyIconKind.profile,
+                                errorBuilder: (_, __, ___) => ClasrumIcon(
+                                  ClasrumIconKind.profile,
                                   size: widget.size * 0.5,
                                   color: widget.light
                                       ? AppColors.primary
@@ -364,8 +364,8 @@ class _ProfileMenuButtonState extends State<ProfileMenuButton>
                                 ),
                               ),
                             )
-                          : PwonyIcon(
-                              PwonyIconKind.profile,
+                          : ClasrumIcon(
+                              ClasrumIconKind.profile,
                               size: widget.size * 0.5,
                               color: widget.light
                                   ? AppColors.primary
@@ -430,14 +430,14 @@ class _AccountDropdownMenu extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: <Widget>[
               _MenuItem(
-                icon: PwonyIconKind.settings,
+                icon: ClasrumIconKind.settings,
                 label: 'Settings',
                 onTap: onSettings,
                 foreground: foreground,
                 light: light,
               ),
               _MenuItem(
-                icon: PwonyIconKind.upgradePro,
+                icon: ClasrumIconKind.upgradePro,
                 label: 'Subscription',
                 onTap: onUpgrade,
                 foreground: foreground,
@@ -455,7 +455,7 @@ class _AccountDropdownMenu extends StatelessWidget {
                 ),
               ),
               _MenuItem(
-                icon: PwonyIconKind.logout,
+                icon: ClasrumIconKind.logout,
                 label: 'Logout',
                 onTap: onLogout,
                 foreground: foreground,
@@ -478,7 +478,7 @@ class _MenuItem extends StatefulWidget {
     this.light = false,
   });
 
-  final PwonyIconKind icon;
+  final ClasrumIconKind icon;
   final String label;
   final VoidCallback onTap;
   final Color foreground;
@@ -521,7 +521,7 @@ class _MenuItemState extends State<_MenuItem> {
             ),
             child: Row(
               children: <Widget>[
-                PwonyIcon(widget.icon, size: 20, color: widget.foreground),
+                ClasrumIcon(widget.icon, size: 20, color: widget.foreground),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Text(

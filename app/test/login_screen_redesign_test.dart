@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/auth/login_screen.dart';
-import 'package:pwony/features/auth/register_screen.dart';
+import 'package:clasrum/features/auth/login_screen.dart';
+import 'package:clasrum/features/auth/register_screen.dart';
 
 Future<void> _pumpLogin(
   WidgetTester tester,

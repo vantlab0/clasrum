@@ -51,7 +51,7 @@ REMOTE_ENV_PATH = os.environ.get("CLASRUM_REMOTE_ENV_PATH", "").strip()
 
 LOCAL_BACKEND = os.path.join(os.getcwd(), "backend")
 
-REMOTE_DIR = "/opt/pwony/backend"
+REMOTE_DIR = "/opt/clasrum/backend"
 
 
 def _require(name: str, value: str | None) -> str:
@@ -180,7 +180,7 @@ def main() -> None:
 
     try:
         print("\n=== Step 1: Deploy directory ===")
-        out, err = run_sudo(client, f"mkdir -p {REMOTE_DIR} && chown -R {USER}:{USER} /opt/pwony")
+        out, err = run_sudo(client, f"mkdir -p {REMOTE_DIR} && chown -R {USER}:{USER} /opt/clasrum")
         if out.strip():
             print(out.strip()[-200:])
 

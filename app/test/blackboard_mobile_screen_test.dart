@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
 
 BoardEvent _event(int sequence, String type, String id, Map<String, dynamic> payload) {
   return BoardEvent.fromJson(<String, dynamic>{

@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import 'core/config.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
-import 'core/widgets/pwony_icons.dart';
+import 'core/widgets/clasrum_icons.dart';
 import 'features/auth/auth_gate.dart';
 import 'services/auth_service.dart';
 
@@ -25,15 +25,15 @@ void main() async {
   // AuthGate can route without flashing an incorrect screen.
   await authService.restoreSession();
 
-  runApp(PwonyApp(
+  runApp(ClasrumApp(
     config: config,
     storage: storage,
     authService: authService,
   ));
 }
 
-class PwonyApp extends StatelessWidget {
-  const PwonyApp({
+class ClasrumApp extends StatelessWidget {
+  const ClasrumApp({
     super.key,
     required this.config,
     required this.storage,

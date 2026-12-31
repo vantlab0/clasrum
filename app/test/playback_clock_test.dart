@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/playback_clock.dart';
+import 'package:clasrum/features/live/playback_clock.dart';
 
 /// Pure playback-clock tests: played position must come from fed samples +
 /// native remaining reports + elapsed playing time, frozen while paused and

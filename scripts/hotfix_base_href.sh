@@ -7,14 +7,14 @@
 # root and gets 404, leaving a blank page.
 #
 # Usage (on the VPS):
-#   sudo WEB_ROOT=/var/www/pwony-classroom ./hotfix_base_href.sh
+#   sudo WEB_ROOT=/var/www/clasrum-classroom ./hotfix_base_href.sh
 set -euo pipefail
 
 if [[ -n "${WEB_ROOT:-}" ]]; then
   WEB_ROOT_CANDIDATES=("$WEB_ROOT")
 else
   # Common web roots; auto-detect. (míngbai uses /opt/clasrum/app/build/web.)
-  WEB_ROOT_CANDIDATES=(/var/www/pwony-classroom /opt/clasrum/app/build/web /var/www/html)
+  WEB_ROOT_CANDIDATES=(/var/www/clasrum-classroom /opt/clasrum/app/build/web /var/www/html)
 fi
 
 INDEX=""

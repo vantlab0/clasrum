@@ -1,4 +1,4 @@
-package com.pwony.app
+package com.clasrum.app
 
 import io.flutter.embedding.android.FlutterActivity
 

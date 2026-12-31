@@ -1,7 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
 
 /// Exact `board.event` envelope the production server sends back for the
 /// student's own ink annotation (captured live on 2026-12-22).

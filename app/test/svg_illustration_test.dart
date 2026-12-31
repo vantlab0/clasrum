@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_event.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_event.dart';
 
 void main() {
   test('svg_illustration event parses sanitized SVG and turn keywords', () {

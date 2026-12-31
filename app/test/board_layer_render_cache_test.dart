@@ -2,10 +2,10 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/render/board_render_cache.dart'
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/render/board_render_cache.dart'
     show BoardBoundsRegistry, BoardLayerPictureCache;
-import 'package:pwony/blackboard/runtime/board_viewport_controller.dart'
+import 'package:clasrum/blackboard/runtime/board_viewport_controller.dart'
     show BoardViewportController;
 
 BoardEvent _textEvent({

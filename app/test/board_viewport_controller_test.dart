@@ -2,13 +2,13 @@ import 'dart:async';
 
 import 'dart:ui' show Offset, Size;
 
-import 'package:pwony/blackboard/model/board_geometry.dart';
+import 'package:clasrum/blackboard/model/board_geometry.dart';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:pwony/blackboard/runtime/board_viewport_controller.dart';
+import 'package:clasrum/blackboard/runtime/board_viewport_controller.dart';
 
 /// Minimal [TickerProvider] for tests without a Flutter binding.
 class _FakeTickerProvider extends ChangeNotifier implements TickerProvider {

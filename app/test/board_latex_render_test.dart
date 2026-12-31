@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_math_fork/tex.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_text_segments.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_text_segments.dart';
 
 /// Regression probe for live board writes (2026-12-12 session): body-style
 /// text carrying \(...\) inline math and equation-style payloads must parse

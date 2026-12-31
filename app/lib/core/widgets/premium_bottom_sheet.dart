@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
-import 'pwony_icons.dart';
+import 'clasrum_icons.dart';
 
 /// Builds the content of a premium modal sheet.
 typedef PremiumSheetBuilder = Widget Function(BuildContext context);
@@ -132,8 +132,8 @@ class PremiumSheetHeader extends StatelessWidget {
             child: IconButton(
               tooltip: 'Close',
               onPressed: () => Navigator.of(context).pop(),
-              icon: const PwonyIcon(
-                PwonyIconKind.close,
+              icon: const ClasrumIcon(
+                ClasrumIconKind.close,
                 size: 18,
                 color: AppColors.ink,
               ),

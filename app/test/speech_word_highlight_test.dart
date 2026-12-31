@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/model/board_element.dart';
-import 'package:pwony/blackboard/runtime/speech_word_highlight.dart';
+import 'package:clasrum/blackboard/model/board_element.dart';
+import 'package:clasrum/blackboard/runtime/speech_word_highlight.dart';
 
 BoardElement _element(String id, String text, {String type = 'write_text'}) {
   return BoardElement.fromJson(<String, dynamic>{

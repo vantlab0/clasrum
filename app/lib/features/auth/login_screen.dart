@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../core/theme.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../main.dart';
 import '../../services/auth_service.dart';
 import 'auth_widgets.dart';
@@ -243,10 +243,10 @@ class _LoginScreenState extends State<LoginScreen>
                                           ? null
                                           : () => setState(
                                               () => _obscure = !_obscure),
-                                      icon: PwonyIcon(
+                                      icon: ClasrumIcon(
                                         _obscure
-                                            ? PwonyIconKind.visibility
-                                            : PwonyIconKind.visibilityOff,
+                                            ? ClasrumIconKind.visibility
+                                            : ClasrumIconKind.visibilityOff,
                                         size: 18,
                                         color: Colors.white54,
                                       ),

@@ -1,9 +1,9 @@
 import 'dart:ui' as ui;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_transform.dart';
-import 'package:pwony/blackboard/render/generative_renderer.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_transform.dart';
+import 'package:clasrum/blackboard/render/generative_renderer.dart';
 
 Map<String, dynamic> _point(double x, double y) => {'x': x, 'y': y};
 

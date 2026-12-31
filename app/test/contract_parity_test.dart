@@ -3,9 +3,9 @@ import 'dart:io';
 import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_profile.dart';
-import 'package:pwony/services/realtime_client.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_profile.dart';
+import 'package:clasrum/services/realtime_client.dart';
 
 Map<String, dynamic> _fixture() {
   final file = File('${Directory.current.path}/../docs/contracts/event_types.json');

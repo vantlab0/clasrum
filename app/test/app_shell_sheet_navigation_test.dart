@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/app_shell.dart';
-import 'package:pwony/core/config.dart';
-import 'package:pwony/core/storage.dart';
-import 'package:pwony/core/theme.dart';
-import 'package:pwony/features/home/home_screen.dart';
-import 'package:pwony/features/notes/notes_screen.dart';
-import 'package:pwony/features/profile/profile_screen.dart';
+import 'package:clasrum/app_shell.dart';
+import 'package:clasrum/core/config.dart';
+import 'package:clasrum/core/storage.dart';
+import 'package:clasrum/core/theme.dart';
+import 'package:clasrum/features/home/home_screen.dart';
+import 'package:clasrum/features/notes/notes_screen.dart';
+import 'package:clasrum/features/profile/profile_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Widget _app(AppStorage storage) {

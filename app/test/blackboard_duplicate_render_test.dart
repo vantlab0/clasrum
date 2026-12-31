@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/blackboard/model/board_transform.dart';
-import 'package:pwony/blackboard/runtime/board_viewport_controller.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/model/board_transform.dart';
+import 'package:clasrum/blackboard/runtime/board_viewport_controller.dart';
 
 BoardEvent _event({
   required int sequence,

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
 
 /// Speech-synchronized reveal coordinator tests (phrase-level sync).
 ///

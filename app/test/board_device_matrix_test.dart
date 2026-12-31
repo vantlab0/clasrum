@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
 
 BoardEvent _event(int sequence, double y, {double x = 0.06}) {
   return BoardEvent.fromJson(<String, dynamic>{

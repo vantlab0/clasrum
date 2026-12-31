@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
-import 'package:pwony/features/live/student_board_controller.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
+import 'package:clasrum/features/live/student_board_controller.dart';
 
 void main() {
   test('server echo binds the created element and undo can erase it', () {

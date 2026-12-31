@@ -4,7 +4,7 @@ import 'package:flutter/widgets.dart';
 
 /// MingBai custom icon set — consistent geometric, rounded-stroke glyphs.
 /// Do not use Material Icons or emoji as substitutes for product UI icons.
-enum PwonyIconKind {
+enum ClasrumIconKind {
   home,
   notes,
   room,
@@ -49,8 +49,8 @@ enum PwonyIconKind {
 }
 
 /// Reusable custom icon widget with consistent sizing and optical alignment.
-class PwonyIcon extends StatelessWidget {
-  const PwonyIcon(
+class ClasrumIcon extends StatelessWidget {
+  const ClasrumIcon(
     this.kind, {
     super.key,
     this.size = 22,
@@ -58,7 +58,7 @@ class PwonyIcon extends StatelessWidget {
     this.strokeWidth,
   });
 
-  final PwonyIconKind kind;
+  final ClasrumIconKind kind;
   final double size;
   final Color? color;
   final double? strokeWidth;
@@ -71,7 +71,7 @@ class PwonyIcon extends StatelessWidget {
       width: size,
       height: size,
       child: CustomPaint(
-        painter: _PwonyIconPainter(
+        painter: _ClasrumIconPainter(
           kind: kind,
           color: iconColor,
           strokeWidth: sw,
@@ -81,14 +81,14 @@ class PwonyIcon extends StatelessWidget {
   }
 }
 
-class _PwonyIconPainter extends CustomPainter {
-  const _PwonyIconPainter({
+class _ClasrumIconPainter extends CustomPainter {
+  const _ClasrumIconPainter({
     required this.kind,
     required this.color,
     required this.strokeWidth,
   });
 
-  final PwonyIconKind kind;
+  final ClasrumIconKind kind;
   final Color color;
   final double strokeWidth;
 
@@ -111,31 +111,31 @@ class _PwonyIconPainter extends CustomPainter {
     canvas.save();
     // Subtle optical adjustments per glyph.
     switch (kind) {
-      case PwonyIconKind.home:
+      case ClasrumIconKind.home:
         canvas.translate(0, 0.2);
         break;
-      case PwonyIconKind.notes:
+      case ClasrumIconKind.notes:
         canvas.translate(0.2, 0);
         break;
-      case PwonyIconKind.room:
+      case ClasrumIconKind.room:
         canvas.translate(0, 0.2);
         break;
-      case PwonyIconKind.profile:
+      case ClasrumIconKind.profile:
         canvas.translate(0, 0.2);
         break;
-      case PwonyIconKind.back:
+      case ClasrumIconKind.back:
         canvas.translate(0.6, 0);
         break;
-      case PwonyIconKind.search:
+      case ClasrumIconKind.search:
         canvas.translate(-0.2, -0.2);
         break;
-      case PwonyIconKind.startLearning:
+      case ClasrumIconKind.startLearning:
         canvas.translate(0.4, 0);
         break;
-      case PwonyIconKind.microphone:
+      case ClasrumIconKind.microphone:
         canvas.translate(0, -0.2);
         break;
-      case PwonyIconKind.endLesson:
+      case ClasrumIconKind.endLesson:
         canvas.translate(0, 0.2);
         break;
       default:
@@ -143,124 +143,124 @@ class _PwonyIconPainter extends CustomPainter {
     }
 
     switch (kind) {
-      case PwonyIconKind.home:
+      case ClasrumIconKind.home:
         _home(canvas, s, stroke);
         break;
-      case PwonyIconKind.notes:
+      case ClasrumIconKind.notes:
         _notes(canvas, s, stroke);
         break;
-      case PwonyIconKind.room:
+      case ClasrumIconKind.room:
         _room(canvas, s, stroke);
         break;
-      case PwonyIconKind.profile:
+      case ClasrumIconKind.profile:
         _profile(canvas, s, stroke);
         break;
-      case PwonyIconKind.course:
+      case ClasrumIconKind.course:
         _course(canvas, s, stroke);
         break;
-      case PwonyIconKind.topic:
+      case ClasrumIconKind.topic:
         _topic(canvas, s, stroke);
         break;
-      case PwonyIconKind.back:
+      case ClasrumIconKind.back:
         _back(canvas, s, stroke);
         break;
-      case PwonyIconKind.search:
+      case ClasrumIconKind.search:
         _search(canvas, s, stroke);
         break;
-      case PwonyIconKind.startLearning:
+      case ClasrumIconKind.startLearning:
         _startLearning(canvas, s, stroke, fill);
         break;
-      case PwonyIconKind.microphone:
+      case ClasrumIconKind.microphone:
         _microphone(canvas, s, stroke);
         break;
-      case PwonyIconKind.pause:
+      case ClasrumIconKind.pause:
         _pause(canvas, s, stroke);
         break;
-      case PwonyIconKind.resume:
+      case ClasrumIconKind.resume:
         _resume(canvas, s, stroke, fill);
         break;
-      case PwonyIconKind.play:
+      case ClasrumIconKind.play:
         _resume(canvas, s, stroke, fill);
         break;
-      case PwonyIconKind.camera:
+      case ClasrumIconKind.camera:
         _camera(canvas, s, stroke);
         break;
-      case PwonyIconKind.gallery:
+      case ClasrumIconKind.gallery:
         _gallery(canvas, s, stroke);
         break;
-      case PwonyIconKind.plus:
+      case ClasrumIconKind.plus:
         _plus(canvas, s, stroke, c);
         break;
-      case PwonyIconKind.endLesson:
+      case ClasrumIconKind.endLesson:
         _endLesson(canvas, s, stroke);
         break;
-      case PwonyIconKind.settings:
+      case ClasrumIconKind.settings:
         _settings(canvas, s, stroke, c);
         break;
-      case PwonyIconKind.upgradePro:
+      case ClasrumIconKind.upgradePro:
         _upgradePro(canvas, s, stroke);
         break;
-      case PwonyIconKind.logout:
+      case ClasrumIconKind.logout:
         _logout(canvas, s, stroke);
         break;
-      case PwonyIconKind.editProfile:
+      case ClasrumIconKind.editProfile:
         _editProfile(canvas, s, stroke);
         break;
-      case PwonyIconKind.notifications:
+      case ClasrumIconKind.notifications:
         _notifications(canvas, s, stroke);
         break;
-      case PwonyIconKind.passwordSecurity:
+      case ClasrumIconKind.passwordSecurity:
         _passwordSecurity(canvas, s, stroke);
         break;
-      case PwonyIconKind.close:
+      case ClasrumIconKind.close:
         _close(canvas, s, stroke);
         break;
-      case PwonyIconKind.moreOptions:
+      case ClasrumIconKind.moreOptions:
         _moreOptions(canvas, s, fill);
         break;
-      case PwonyIconKind.menu:
+      case ClasrumIconKind.menu:
         _menu(canvas, s, stroke);
         break;
-      case PwonyIconKind.chevronDown:
+      case ClasrumIconKind.chevronDown:
         _chevronDown(canvas, s, stroke);
         break;
-      case PwonyIconKind.chevronRight:
+      case ClasrumIconKind.chevronRight:
         _chevronRight(canvas, s, stroke);
         break;
-      case PwonyIconKind.email:
+      case ClasrumIconKind.email:
         _email(canvas, s, stroke);
         break;
-      case PwonyIconKind.lock:
+      case ClasrumIconKind.lock:
         _passwordSecurity(canvas, s, stroke);
         break;
-      case PwonyIconKind.visibility:
+      case ClasrumIconKind.visibility:
         _visibility(canvas, s, stroke);
         break;
-      case PwonyIconKind.visibilityOff:
+      case ClasrumIconKind.visibilityOff:
         _visibilityOff(canvas, s, stroke);
         break;
-      case PwonyIconKind.info:
+      case ClasrumIconKind.info:
         _info(canvas, s, stroke, fill);
         break;
-      case PwonyIconKind.delete:
+      case ClasrumIconKind.delete:
         _delete(canvas, s, stroke);
         break;
-      case PwonyIconKind.transcript:
+      case ClasrumIconKind.transcript:
         _transcript(canvas, s, stroke);
         break;
-      case PwonyIconKind.interrupt:
+      case ClasrumIconKind.interrupt:
         _interrupt(canvas, s, stroke);
         break;
-      case PwonyIconKind.flashcard:
+      case ClasrumIconKind.flashcard:
         _flashcard(canvas, s, stroke);
         break;
-      case PwonyIconKind.flip:
+      case ClasrumIconKind.flip:
         _flip(canvas, s, stroke);
         break;
-      case PwonyIconKind.magicWand:
+      case ClasrumIconKind.magicWand:
         _magicWand(canvas, s, stroke);
         break;
-      case PwonyIconKind.brainCircuit:
+      case ClasrumIconKind.brainCircuit:
         // Handled by SvgPicture in the nav bar, no custom paint needed
         break;
     }
@@ -763,7 +763,7 @@ class _PwonyIconPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _PwonyIconPainter oldDelegate) {
+  bool shouldRepaint(covariant _ClasrumIconPainter oldDelegate) {
     return oldDelegate.kind != kind ||
         oldDelegate.color != color ||
         oldDelegate.strokeWidth != strokeWidth;
@@ -771,8 +771,8 @@ class _PwonyIconPainter extends CustomPainter {
 }
 
 /// Animated nav icon wrapper: subtle scale/slide/fade on selection changes.
-class AnimatedPwonyNavIcon extends StatelessWidget {
-  const AnimatedPwonyNavIcon({
+class AnimatedClasrumNavIcon extends StatelessWidget {
+  const AnimatedClasrumNavIcon({
     super.key,
     required this.kind,
     required this.selected,
@@ -780,7 +780,7 @@ class AnimatedPwonyNavIcon extends StatelessWidget {
     this.size = 22,
   });
 
-  final PwonyIconKind kind;
+  final ClasrumIconKind kind;
   final bool selected;
   final Color color;
   final double size;
@@ -798,7 +798,7 @@ class AnimatedPwonyNavIcon extends StatelessWidget {
         child: AnimatedOpacity(
           duration: const Duration(milliseconds: 360),
           opacity: 1.0,
-          child: PwonyIcon(kind, size: size, color: color),
+          child: ClasrumIcon(kind, size: size, color: color),
         ),
       ),
     );

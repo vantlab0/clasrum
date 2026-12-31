@@ -7,10 +7,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
-import 'package:pwony/core/config.dart';
-import 'package:pwony/core/storage.dart';
-import 'package:pwony/features/subscription/store_billing.dart';
-import 'package:pwony/features/subscription/subscription_screen.dart';
+import 'package:clasrum/core/config.dart';
+import 'package:clasrum/core/storage.dart';
+import 'package:clasrum/features/subscription/store_billing.dart';
+import 'package:clasrum/features/subscription/subscription_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 class _FakeStoreBilling implements StoreBilling {

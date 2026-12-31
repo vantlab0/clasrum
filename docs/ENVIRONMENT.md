@@ -99,7 +99,7 @@ admin API. Webhook URL: `/api/v1/webhooks/paddle`.
 
 ### Google Play Billing
 
-`GOOGLE_PLAY_PACKAGE_NAME` (default `com.pwony.app`),
+`GOOGLE_PLAY_PACKAGE_NAME` (default `com.clasrum.app`),
 `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (full JSON or a path; server-side only) and
 `GOOGLE_PLAY_RTDN_SECRET`. Map Play product ids in
 `billing_prices.provider_price_id` (provider `google_play`). RTDN push URL:
@@ -176,13 +176,13 @@ The backend is exposed on `:8000`; put nginx/TLS in front of it.
 ### systemd + nginx (single VPS)
 
 1. Install PostgreSQL and create the database/user.
-2. Copy the repo to `/opt/pwony` (or your path), create the venv and install
+2. Copy the repo to `/opt/clasrum` (or your path), create the venv and install
    `backend/requirements.txt`.
-3. Write `/opt/pwony/backend/.env` from `production.env.template` and
+3. Write `/opt/clasrum/backend/.env` from `production.env.template` and
    `chmod 600` it. Set a strong `JWT_SECRET`, `GROK_LIVE_API_KEY`,
    `QWEN_FLASH_API_KEY` and `DATABASE_URL`.
-4. Install `production.systemd.service` as `/etc/systemd/system/pwony.service`,
-   then `systemctl daemon-reload && systemctl enable --now pwony`.
+4. Install `production.systemd.service` as `/etc/systemd/system/clasrum.service`,
+   then `systemctl daemon-reload && systemctl enable --now clasrum`.
 5. Install `production.nginx.conf`, adjust the domain and web root, reload nginx.
 6. Build and upload the Flutter web bundle (below).
 
@@ -199,7 +199,7 @@ flutter build web --release --base-href /clasrum/ \
   --dart-define=SUPABASE_ANON_KEY=...
 ```
 
-Upload `build/web/*` to the web root (`/var/www/pwony-classroom/`) and reload
+Upload `build/web/*` to the web root (`/var/www/clasrum-classroom/`) and reload
 nginx. `scripts/build_web.sh` wraps this; `scripts/deploy.py` automates the
 whole VPS flow (SSH, upload, Alembic, web build, systemd).
 

@@ -3,15 +3,15 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:pwony/blackboard/model/board_event.dart';
-import 'package:pwony/blackboard/model/board_element.dart';
-import 'package:pwony/blackboard/model/board_geometry.dart';
-import 'package:pwony/blackboard/model/board_transform.dart';
-import 'package:pwony/blackboard/render/writing_pen.dart';
-import 'package:pwony/blackboard/render/board_render_cache.dart';
-import 'package:pwony/blackboard/render/chalk_text.dart';
-import 'package:pwony/blackboard/runtime/blackboard_controller.dart';
-import 'package:pwony/blackboard/runtime/animation_scheduler.dart';
+import 'package:clasrum/blackboard/model/board_event.dart';
+import 'package:clasrum/blackboard/model/board_element.dart';
+import 'package:clasrum/blackboard/model/board_geometry.dart';
+import 'package:clasrum/blackboard/model/board_transform.dart';
+import 'package:clasrum/blackboard/render/writing_pen.dart';
+import 'package:clasrum/blackboard/render/board_render_cache.dart';
+import 'package:clasrum/blackboard/render/chalk_text.dart';
+import 'package:clasrum/blackboard/runtime/blackboard_controller.dart';
+import 'package:clasrum/blackboard/runtime/animation_scheduler.dart';
 
 int _seq = 0;
 

@@ -24,7 +24,7 @@ import '../../blackboard/runtime/board_reveal_coordinator.dart';
 import '../../blackboard/runtime/speech_word_highlight.dart';
 import '../../blackboard/runtime/board_viewport_controller.dart';
 import '../../core/theme.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../services/realtime_client.dart';
 import '../subscription/subscription_screen.dart';
@@ -3369,8 +3369,8 @@ class _BottomControls extends StatelessWidget {
           onPressed: micPhase == _MicPhase.listening ? null : onCameraPressed,
           background: AppColors.surface.withValues(alpha: 0.45),
           borderColor: AppColors.border.withValues(alpha: 0.55),
-          child: const PwonyIcon(
-            PwonyIconKind.camera,
+          child: const ClasrumIcon(
+            ClasrumIconKind.camera,
             size: 20,
             color: AppColors.white,
           ),
@@ -3556,9 +3556,9 @@ class _MicControl extends StatelessWidget {
                                         AppColors.white.withValues(alpha: 0.95),
                                   ),
                                 )
-                              : PwonyIcon(
+                              : ClasrumIcon(
                                   key: const ValueKey<String>('mic'),
-                                  PwonyIconKind.microphone,
+                                  ClasrumIconKind.microphone,
                                   size: 22,
                                   color: locked
                                       ? AppColors.white.withValues(alpha: 0.45)
@@ -3711,8 +3711,8 @@ class _CameraOverlay extends StatelessWidget {
                                   AppColors.surface.withValues(alpha: 0.55),
                               borderColor:
                                   AppColors.border.withValues(alpha: 0.55),
-                              child: const PwonyIcon(
-                                PwonyIconKind.close,
+                              child: const ClasrumIcon(
+                                ClasrumIconKind.close,
                                 size: 16,
                                 color: AppColors.white,
                               ),

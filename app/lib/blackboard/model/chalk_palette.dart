@@ -1,40 +1,37 @@
 import 'dart:math' as math;
 import 'dart:ui' show Color;
 
-/// Chalk palette from CONTRACTS §1.
+/// Board palette (whiteboard theme).
 ///
-/// Ordinary teaching text uses the muted chalk roles below so prose stays
-/// readable and distinguishable from illustrations. Diagrams, graphs and
-/// generated drawings use [illustrationColors] exclusively: a black board can
-/// never show dark, gray or off-white illustration ink. Both sides validate
-/// colours (backend/app/board/palette.py mirrors this mapping).
+/// Teaching text uses dark ink roles for readability on a white board.
+/// Diagrams/visuals use saturated illustration colors with good contrast.
 class ChalkPalette {
   const ChalkPalette._();
 
-  /// Matte blackboard background (true dark).
-  static const Color board = Color(0xFF000000);
+  /// Whiteboard background.
+  static const Color board = Color(0xFFFAFAF8);
 
   /// Frame/edge color around the board (kept for compatibility; not drawn).
-  static const Color frame = Color(0xFF000000);
-  static const Color frameInner = Color(0xFF000000);
+  static const Color frame = Color(0xFFFAFAF8);
+  static const Color frameInner = Color(0xFFFAFAF8);
 
-  // -- teaching text chalk --------------------------------------------------
+  // -- teaching text ink ----------------------------------------------------
 
-  static const Color primary = Color(0xFFF2F0E8);
-  static const Color secondary = Color(0xFFA8A79E);
-  static const Color blue = Color(0xFF9CC9E3);
-  static const Color yellow = Color(0xFFE8D58C);
-  static const Color red = Color(0xFFE39C9C);
-  static const Color green = Color(0xFFA9D3A0);
+  static const Color primary = Color(0xFF1F1F1F);
+  static const Color secondary = Color(0xFF5F6368);
+  static const Color blue = Color(0xFF1A56DB);
+  static const Color yellow = Color(0xFFB45309);
+  static const Color red = Color(0xFFDC2626);
+  static const Color green = Color(0xFF15803D);
 
-  /// Hex alternatives for the chalk roles (CONTRACTS §1 / fixture).
+  /// Hex alternatives for the ink roles.
   static const Map<String, String> hexByRole = <String, String>{
-    'primary': '#F2F0E8',
-    'secondary': '#A8A79E',
-    'blue': '#9CC9E3',
-    'yellow': '#E8D58C',
-    'red': '#E39C9C',
-    'green': '#A9D3A0',
+    'primary': '#1F1F1F',
+    'secondary': '#5F6368',
+    'blue': '#1A56DB',
+    'yellow': '#B45309',
+    'red': '#DC2626',
+    'green': '#15803D',
   };
 
   static const Map<String, Color> colorsByRole = <String, Color>{
@@ -46,19 +43,19 @@ class ChalkPalette {
     'green': green,
   };
 
-  // -- bright illustration palette ------------------------------------------
+  // -- illustration palette (whiteboard-safe) -------------------------------
 
-  /// Approved, high-contrast colours for every visual component on the board.
+  /// Approved, high-contrast colours for visuals on white board.
   static const Map<String, Color> illustrationColors = <String, Color>{
-    'cyan': Color(0xFF00D9FF),
-    'blue': Color(0xFF2979FF),
-    'violet': Color(0xFFB388FF),
-    'coral': Color(0xFFFF5252),
-    'yellow': Color(0xFFFFD740),
-    'lime': Color(0xFF76FF03),
-    'orange': Color(0xFFFF9100),
-    'pink': Color(0xFFFF80AB),
-    'teal': Color(0xFF1DE9B6),
+    'cyan': Color(0xFF0891B2),
+    'blue': Color(0xFF2563EB),
+    'violet': Color(0xFF7C3AED),
+    'coral': Color(0xFFDC2626),
+    'yellow': Color(0xFFD97706),
+    'lime': Color(0xFF65A30D),
+    'orange': Color(0xFFEA580C),
+    'pink': Color(0xFFDB2777),
+    'teal': Color(0xFF0F766E),
   };
 
   static const List<String> illustrationRoles = <String>[
@@ -74,9 +71,9 @@ class ChalkPalette {
   ];
 
   /// Legacy roles/names accepted from older events and prompts, remapped to a
-  /// bright illustration role (never to the muted teaching chalk).
+  /// visible illustration role.
   static const Map<String, String> illustrationAliases = <String, String>{
-    'primary': 'cyan',
+    'primary': 'blue',
     'secondary': 'teal',
     'blue': 'blue',
     'electric_blue': 'blue',
@@ -92,8 +89,8 @@ class ChalkPalette {
     'orange': 'orange',
     'pink': 'pink',
     'teal': 'teal',
-    'white': 'cyan',
-    'black': 'cyan',
+    'white': 'blue',
+    'black': 'blue',
     'gray': 'teal',
     'grey': 'teal',
   };
@@ -111,6 +108,17 @@ class ChalkPalette {
 
   /// Resolve a palette role or an explicit `#RRGGBB` / `#AARRGGBB` string for
   /// teaching text. Unknown values use [fallback]. Never throws.
+  static const Map<String, Color> _legacyLightToInk = <String, Color>{
+    '#F2F0E8': primary,
+    '#A8A79E': secondary,
+    '#9CC9E3': blue,
+    '#E8D58C': yellow,
+    '#E39C9C': red,
+    '#A9D3A0': green,
+    '#FFFFFF': primary,
+    '#000000': primary,
+  };
+
   static Color resolve(Object? value, {Color fallback = primary}) {
     if (value == null) return fallback;
     if (value is Color) return value;
@@ -122,7 +130,10 @@ class ChalkPalette {
     if (hex.length == 6 || hex.length == 8) {
       final parsed = int.tryParse(hex, radix: 16);
       if (parsed != null) {
-        return Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
+        final color = Color(hex.length == 6 ? 0xFF000000 | parsed : parsed);
+        // Map old blackboard-light chalk colors to dark ink for whiteboard.
+        final legacy = _legacyLightToInk[_hex(color)];
+        return legacy ?? color;
       }
     }
     return fallback;
@@ -130,15 +141,14 @@ class ChalkPalette {
 
   /// Resolve an illustration colour safely.
   ///
-  /// Bright palette roles pass through. Legacy chalk roles map to their bright
-  /// counterpart. Any Qwen-provided hex is snapped to the closest approved
-  /// bright colour, so black/near-black/gray/off-white/dark input can never be
-  /// rendered as diagram ink. Never throws.
+  /// Palette roles pass through. Legacy names map to a visible counterpart.
+  /// Any provided hex is snapped to the closest approved colour so very-light
+  /// (invisible on whiteboard) inputs are still readable. Never throws.
   static Color resolveIllustration(
     Object? value, {
-    String fallbackRole = 'cyan',
+    String fallbackRole = 'blue',
   }) {
-    final fallback = illustrationColors[fallbackRole] ?? illustrationColors['cyan']!;
+    final fallback = illustrationColors[fallbackRole] ?? illustrationColors['blue']!;
     if (value is Color) {
       return _nearestIllustration(value);
     }
@@ -156,11 +166,9 @@ class ChalkPalette {
   }
 
   static Color _nearestIllustration(Color color) {
-    var best = illustrationColors['cyan']!;
+    var best = illustrationColors['blue']!;
     var bestDistance = double.infinity;
     for (final candidate in illustrationColors.values) {
-      // Weighted RGB distance approximates perceived brightness; green weighs
-      // most, blue least. Every candidate is already bright.
       final distance = 2.0 * math.pow(color.r - candidate.r, 2) +
           3.0 * math.pow(color.g - candidate.g, 2) +
           math.pow(color.b - candidate.b, 2);
@@ -175,7 +183,7 @@ class ChalkPalette {
   static String _hex(Color color) =>
       '#${(color.toARGB32() & 0xFFFFFF).toRadixString(16).toUpperCase().padLeft(6, '0')}';
 
-  /// Resolve with an alpha multiplier (chalk strokes are slightly translucent).
+  /// Resolve with an alpha multiplier.
   static Color withOpacity(Color color, double opacity) =>
       color.withValues(alpha: color.a * opacity.clamp(0.0, 1.0));
 

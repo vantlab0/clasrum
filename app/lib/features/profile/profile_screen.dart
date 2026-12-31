@@ -11,7 +11,7 @@ import '../../core/formatters.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/glass_widgets.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../main.dart';
 import '../../services/auth_service.dart';
 import '../../services/realtime_client.dart';
@@ -356,7 +356,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
             color: AppColors.softWhite,
             border: Border.all(color: AppColors.silver),
           ),
-          child: const PwonyIcon(PwonyIconKind.profile, color: AppColors.primary, size: 24),
+          child: const ClasrumIcon(ClasrumIconKind.profile, color: AppColors.primary, size: 24),
         ),
         const SizedBox(width: 14),
         Expanded(
@@ -713,13 +713,13 @@ class _ProfileScreenState extends State<ProfileScreen> {
           _infoRow('Session duration', duration),
           _divider(),
           _actionRow(
-            icon: PwonyIconKind.logout,
+            icon: ClasrumIconKind.logout,
             label: 'Sign out',
             onTap: _signOut,
           ),
           _divider(),
           _actionRow(
-            icon: PwonyIconKind.delete,
+            icon: ClasrumIconKind.delete,
             label: _deleting ? 'Deleting data…' : 'Delete all my data',
             subtitle: 'Removes lessons, transcripts, board history, notes and memory.',
             onTap: _deleting ? null : _deleteMyData,
@@ -772,7 +772,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
   }
 
   Widget _actionRow({
-    required PwonyIconKind icon,
+    required ClasrumIconKind icon,
     required String label,
     String? subtitle,
     VoidCallback? onTap,
@@ -791,7 +791,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
           child: Row(
             children: <Widget>[
-              PwonyIcon(icon, size: 20, color: iconColor ?? (enabled ? AppColors.primary : AppColors.lightGraphite)),
+              ClasrumIcon(icon, size: 20, color: iconColor ?? (enabled ? AppColors.primary : AppColors.lightGraphite)),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
@@ -808,7 +808,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               if (trailing != null)
                 trailing
               else if (showChevron)
-                PwonyIcon(PwonyIconKind.chevronRight, size: 18, color: enabled ? AppColors.primary : AppColors.lightGraphite),
+                ClasrumIcon(ClasrumIconKind.chevronRight, size: 18, color: enabled ? AppColors.primary : AppColors.lightGraphite),
             ],
           ),
         ),

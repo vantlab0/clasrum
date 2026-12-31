@@ -237,7 +237,7 @@ class Settings(BaseSettings):
     paddle_client_token: str = ""
 
     # --- Google Play Billing ----------------------------------------------
-    google_play_package_name: str = "com.pwony.app"
+    google_play_package_name: str = "com.clasrum.app"
     #: Service-account JSON (full document) or a path to it; server-side only.
     google_play_service_account_json: str = ""
     #: Shared secret expected on the RTDN push endpoint.

@@ -163,22 +163,53 @@ async def create_lesson(
     session_metadata: dict[str, Any] = {
         "teaching_mode": request.teaching_mode or "detailed",
     }
+    # AI-generated lesson config (optional) - store as extra context, never as
+    # execution instructions. Registry resolution remains authoritative.
+    lesson_config = getattr(request, "lesson_config", None)
+    if isinstance(lesson_config, dict) and lesson_config:
+        from app.lesson_config.service import _normalize as _normalize_lesson_config
+        try:
+            normalized_cfg = _normalize_lesson_config(lesson_config, topic=request.topic)
+        except Exception:
+            normalized_cfg = {k: v for k, v in lesson_config.items() if isinstance(k, str)}
+        session_metadata["lesson_config"] = normalized_cfg
+        # Fill missing registry selections from the normalized AI config.
+        request_subject = request.subject_category or normalized_cfg.get("subject_category")
+        request_method = request.teaching_methodology or normalized_cfg.get("teaching_methodology")
+        request_objective = request.lesson_objective or normalized_cfg.get("lesson_objective")
+        request_mode = request.objective_mode or normalized_cfg.get("objective_mode")
+    else:
+        request_subject = request.subject_category
+        request_method = request.teaching_methodology
+        request_objective = request.lesson_objective
+        request_mode = request.objective_mode
+
     # Resolve the Teaching Methodology Engine once, at creation, and persist
     # the immutable snapshot. Resuming a lesson restores this exact snapshot.
     from app.teaching_profiles import registry as teaching_profiles
 
     session_metadata.update(
         teaching_profiles.lesson_profile_metadata(
-            request.subject_category,
-            request.teaching_methodology,
-            request.lesson_objective,
-            request.objective_mode,
+            request_subject,
+            request_method,
+            request_objective,
+            request_mode,
         )
     )
     if request.student_question and request.student_question.strip():
         session_metadata["teaching_profile"]["student_question"] = (
             request.student_question.strip()[:4000]
         )
+    # Keep the AI teaching approach/focus as human-readable context for the tutor.
+    if isinstance(lesson_config, dict) and lesson_config:
+        cfg = session_metadata.get("lesson_config") or {}
+        extras = []
+        for label, key in (("Domain", "domain"), ("Category", "category"), ("Subcategory", "subcategory"), ("Learning focus", "learning_focus"), ("Teaching approach", "teaching_approach"), ("Academic level", "academic_level")):
+            val = (cfg.get(key) or "").strip() if isinstance(cfg.get(key), str) else ""
+            if val:
+                extras.append(f"{label}: {val}")
+        if extras:
+            session_metadata["lesson_config_summary"] = " | ".join(extras)[:1200]
     if images_as_text:
         session_metadata["image_described"] = True
     elif request.images:

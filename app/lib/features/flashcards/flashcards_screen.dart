@@ -4,7 +4,7 @@ import '../../core/config.dart';
 import '../../core/storage.dart';
 import '../../core/theme.dart';
 import '../../core/widgets/feature_input_card.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../services/learning_context_service.dart';
 import 'flashcard_study_screen.dart';
 import 'services/flashcard_service.dart';
@@ -223,7 +223,7 @@ class _FlashcardsScreenState extends State<FlashcardsScreen> {
             choiceFormatter: (value) => '$value cards',
             onChoiceChanged: (value) => setState(() => _cardCount = value),
             actionLabel: 'Generate Flashcards',
-            actionIcon: PwonyIconKind.flashcard,
+            actionIcon: ClasrumIconKind.flashcard,
             actionError: _error,
             loading: _isGenerating,
             onAction: _generateFlashcards,

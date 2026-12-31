@@ -1,3 +1,3 @@
-systemctl status pwony --no-pager -l | head -30
+systemctl status clasrum --no-pager -l | head -30
 echo "--- logs"
-sudo -n journalctl -u pwony -n 40 --no-pager
+sudo -n journalctl -u clasrum -n 40 --no-pager

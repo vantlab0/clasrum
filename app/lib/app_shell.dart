@@ -8,7 +8,7 @@ import 'core/config.dart';
 import 'core/storage.dart';
 import 'core/theme.dart';
 import 'core/widgets/premium_bottom_sheet.dart';
-import 'core/widgets/pwony_icons.dart';
+import 'core/widgets/clasrum_icons.dart';
 import 'features/home/home_screen.dart';
 import 'features/live/live_screen.dart';
 import 'features/notes/notes_screen.dart';
@@ -226,7 +226,7 @@ class LiquidNavItem {
   const LiquidNavItem({required this.label, required this.icon});
 
   final String label;
-  final PwonyIconKind icon;
+  final ClasrumIconKind icon;
 }
 
 /// One floating translucent dock with four destinations.
@@ -240,10 +240,10 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
     required this.selectedIndex,
     required this.onTabChanged,
     this.items = const <LiquidNavItem>[
-      LiquidNavItem(label: 'Home', icon: PwonyIconKind.home),
-      LiquidNavItem(label: 'Notes', icon: PwonyIconKind.notes),
-      LiquidNavItem(label: 'Room', icon: PwonyIconKind.room),
-      LiquidNavItem(label: 'Profile', icon: PwonyIconKind.profile),
+      LiquidNavItem(label: 'Home', icon: ClasrumIconKind.home),
+      LiquidNavItem(label: 'Notes', icon: ClasrumIconKind.notes),
+      LiquidNavItem(label: 'Room', icon: ClasrumIconKind.room),
+      LiquidNavItem(label: 'Profile', icon: ClasrumIconKind.profile),
     ],
   });
 
@@ -303,7 +303,7 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: <Widget>[
-                          PwonyIcon(
+                          ClasrumIcon(
                             item.icon,
                             size: 19,
                             color: selected

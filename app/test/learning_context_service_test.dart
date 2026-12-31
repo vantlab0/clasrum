@@ -3,10 +3,10 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
-import 'package:pwony/core/config.dart';
-import 'package:pwony/core/errors.dart';
-import 'package:pwony/core/storage.dart';
-import 'package:pwony/services/learning_context_service.dart';
+import 'package:clasrum/core/config.dart';
+import 'package:clasrum/core/errors.dart';
+import 'package:clasrum/core/storage.dart';
+import 'package:clasrum/services/learning_context_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

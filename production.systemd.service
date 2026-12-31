@@ -1,8 +1,8 @@
 # Production Systemd Service for míngbai Backend
 # ==============================================================
-# Place on VPS at: /etc/systemd/system/pwony.service
-# Manage with: systemctl {start|stop|restart|enable|disable} pwony
-# View logs with: journalctl -u pwony -f
+# Place on VPS at: /etc/systemd/system/clasrum.service
+# Manage with: systemctl {start|stop|restart|enable|disable} clasrum
+# View logs with: journalctl -u clasrum -f
 
 [Unit]
 Description=míngbai Backend Service
@@ -16,20 +16,20 @@ Wants=postgresql.service
 Type=simple
 # Change to a dedicated system user for security
 User=administrator
-# Could also use: User=pwony
+# Could also use: User=clasrum
 
 # Working directory
-WorkingDirectory=/opt/pwony/backend
+WorkingDirectory=/opt/clasrum/backend
 
 # Environment configuration
 Environment=PYTHONUNBUFFERED=1
-EnvironmentFile=/opt/pwony/backend/.env
+EnvironmentFile=/opt/clasrum/backend/.env
 
 # Secure the runtime
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/opt/pwony/backend/data /opt/pwony/backend/logs /tmp
+ReadWritePaths=/opt/clasrum/backend/data /opt/clasrum/backend/logs /tmp
 PrivateTmp=true
 
 # Resource limits (prevent resource exhaustion)
@@ -46,7 +46,7 @@ RestartSec=5
 
 # Security hardening
 # No journald access
-ExecStart=/opt/pwony/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
+ExecStart=/opt/clasrum/backend/.venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 
 # Capabilities (remove unnecessary ones)
 # AmbientCapabilities=
@@ -67,18 +67,18 @@ WantedBy=multi-user.target
 #    sudo systemctl daemon-reload
 #
 # 2. Enable service to start on boot
-#    sudo systemctl enable pwony
+#    sudo systemctl enable clasrum
 #
 # 3. Start the service
-#    sudo systemctl start pwony
+#    sudo systemctl start clasrum
 #
 # 4. Check status
-#    sudo systemctl status pwony
+#    sudo systemctl status clasrum
 #
 # 5. View real-time logs
-#    sudo journalctl -u pwony -f
+#    sudo journalctl -u clasrum -f
 #
 # 6. View last 50 log lines
-#    sudo journalctl -u pwony -n 50
+#    sudo journalctl -u clasrum -n 50
 #
 # =============================================================================

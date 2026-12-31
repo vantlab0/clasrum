@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/home/session_management_modal.dart';
+import 'package:clasrum/features/home/session_management_modal.dart';
 
 class _Calls {
   int continueCalls = 0;

@@ -3,7 +3,7 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 
 import '../theme.dart';
-import 'pwony_icons.dart';
+import 'clasrum_icons.dart';
 
 /// Frosted-glass surface with a hairline edge and realistic, restrained shadow.
 ///
@@ -110,7 +110,7 @@ class GlassIconButton extends StatelessWidget {
     this.light = false,
   });
 
-  final PwonyIconKind icon;
+  final ClasrumIconKind icon;
   final VoidCallback? onPressed;
   final double size;
   final double iconSize;
@@ -139,7 +139,7 @@ class GlassIconButton extends StatelessWidget {
             onTap: onPressed,
             customBorder: const CircleBorder(),
             child: Center(
-              child: PwonyIcon(
+              child: ClasrumIcon(
                 icon,
                 size: iconSize,
                 color: iconColor ??
@@ -213,7 +213,7 @@ class PrimaryActionButton extends StatelessWidget {
 
   final VoidCallback? onPressed;
   final String label;
-  final PwonyIconKind? icon;
+  final ClasrumIconKind? icon;
   final bool compact;
 
   @override
@@ -243,7 +243,7 @@ class PrimaryActionButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            PwonyIcon(icon!, size: compact ? 16 : 18, color: AppColors.white),
+            ClasrumIcon(icon!, size: compact ? 16 : 18, color: AppColors.white),
             const SizedBox(width: 8),
             Text(label),
           ],
@@ -267,7 +267,7 @@ class SecondaryActionButton extends StatelessWidget {
 
   final VoidCallback? onPressed;
   final String label;
-  final PwonyIconKind? icon;
+  final ClasrumIconKind? icon;
   final bool compact;
   final bool light;
 
@@ -302,7 +302,7 @@ class SecondaryActionButton extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            PwonyIcon(icon!, size: compact ? 16 : 18, color: foreground),
+            ClasrumIcon(icon!, size: compact ? 16 : 18, color: foreground),
             const SizedBox(width: 8),
             Text(label),
           ],

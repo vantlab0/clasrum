@@ -484,34 +484,8 @@ class ChalkTextEngine {
     double progress,
     double alpha,
   ) {
-    // The reveal clip already hides specks outside the written lines, so grain
-    // can be drawn in one pass without a second x-threshold per line.
-    final edge = layout.revealEdge(progress);
-    final paint = Paint()..style = PaintingStyle.fill;
-    for (var bucket = 0; bucket < layout.grainPaths.length; bucket++) {
-      final bucketAlpha = (bucket + 1) / layout.grainPaths.length;
-      paint.color = layout.color.withValues(
-        alpha: (bucketAlpha * alpha).clamp(0.0, 1.0),
-      );
-      canvas.drawPath(layout.grainPaths[bucket], paint);
-    }
-    if (progress < 1) {
-      // Chalk dust band right at the drawing edge: a few short dry strokes.
-      final edgePaint = Paint()
-        ..strokeWidth = math.max(0.7, layout.fontSizePx * 0.035)
-        ..strokeCap = StrokeCap.round
-        ..color = layout.color.withValues(alpha: 0.16 * alpha);
-      for (var i = 0; i < 5; i++) {
-        final y = edge.dy + (i - 2) * layout.fontSizePx * 0.13;
-        final length = layout.fontSizePx * (0.22 + (i % 3) * 0.12);
-        final startX = edge.dx - length * 0.5;
-        canvas.drawLine(
-          Offset(startX, y),
-          Offset(startX + length, y + layout.fontSizePx * 0.02),
-          edgePaint,
-        );
-      }
-    }
+    // Whiteboard theme: no chalk dust/grain or edge smudge.
+    return;
   }
 
   void _paintUnderline(
@@ -583,32 +557,8 @@ class ChalkTextEngine {
     double height,
     double fontSizePx,
   ) {
-    if (width <= 0 || height <= 0) return const <ChalkSpeck>[];
-    // Seed from the full content: same-length lines must not share a speckle
-    // pattern and look like duplicated chalk.
-    final random = math.Random(_stableHash('$text|${spec.cacheKey}'));
-    final count = (text.length * 1.6 + 8).clamp(10, 120).round();
-    final specks = <ChalkSpeck>[];
-    for (var i = 0; i < count; i++) {
-      final dx = random.nextDouble() * width;
-      final dy = random.nextDouble() * height;
-      final radius = (0.35 + random.nextDouble() * 1.1) *
-          (fontSizePx / 32).clamp(0.6, 2.2);
-      final alpha = 0.04 + random.nextDouble() * 0.13;
-      specks.add(ChalkSpeck(dx, dy, radius, alpha));
-    }
-    // A few larger dry patches where the chalk skipped.
-    for (var i = 0; i < 4; i++) {
-      specks.add(
-        ChalkSpeck(
-          random.nextDouble() * width,
-          random.nextDouble() * height,
-          (fontSizePx * 0.02) * (0.5 + random.nextDouble()),
-          0.035,
-        ),
-      );
-    }
-    return List<ChalkSpeck>.unmodifiable(specks);
+    // Whiteboard theme: no chalk dust/grain.
+    return const <ChalkSpeck>[];
   }
 
   static List<ui.Path> _bucketGrain(List<ChalkSpeck> specks) {

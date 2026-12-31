@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/mic_capture_gate.dart';
+import 'package:clasrum/features/live/mic_capture_gate.dart';
 
 void main() {
   test('tutor playback prevents microphone transmission', () {

@@ -24,3 +24,7 @@ app/web.local.env
 # Local DB backups (never commit)
 backend/*.db.bak-*
 backend/dev.db
+
+# Python venv
+.venv/
+backend/.venv/

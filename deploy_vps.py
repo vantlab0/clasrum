@@ -93,13 +93,13 @@ def main() -> None:
         print(out.strip()[-300:] if out else "(empty)")
 
         print("\n=== Step 5: Create deployment directory ===")
-        out, _ = run_cmd(client, "mkdir -p /opt/pwony && chown administrator:administrator /opt/pwony", use_sudo=True)
+        out, _ = run_cmd(client, "mkdir -p /opt/clasrum && chown administrator:administrator /opt/clasrum", use_sudo=True)
         print(out.strip())
 
         print("\n=== Basic setup complete ===")
         print(f"Server: {USER}@{HOST}:{PORT}")
         print(f"Domain: {DOMAIN}")
-        print("Deploy dir: /opt/pwony")
+        print("Deploy dir: /opt/clasrum")
     finally:
         client.close()
 

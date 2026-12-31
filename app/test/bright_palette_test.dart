@@ -1,7 +1,7 @@
 import 'dart:ui' show Color;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/blackboard.dart';
+import 'package:clasrum/blackboard/blackboard.dart';
 
 void main() {
   final approved = ChalkPalette.illustrationColors.values.toSet();

@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/core/config.dart';
+import 'package:clasrum/core/config.dart';
 
 void main() {
   group('AppConfig', () {

@@ -16,7 +16,7 @@ import '../../core/theme.dart';
 import '../../core/widgets/glass_widgets.dart';
 import '../../core/widgets/monochrome_light_background.dart';
 import '../../core/widgets/premium_bottom_sheet.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 import '../../core/widgets/profile_menu.dart';
 import '../../main.dart';
 import '../../services/learning_context_service.dart';
@@ -194,6 +194,7 @@ class _HomeScreenState extends State<HomeScreen> {
     String? lessonObjective,
     String? objectiveMode,
     String? studentQuestion,
+    Map<String, dynamic>? lessonConfig,
   }) async {
     _teachingMode =
         teachingMode == 'solution_only' ? 'solution_only' : 'detailed';
@@ -243,6 +244,7 @@ class _HomeScreenState extends State<HomeScreen> {
           if (objectiveMode != null) 'objective_mode': objectiveMode,
           if (studentQuestion != null && studentQuestion.trim().isNotEmpty)
             'student_question': studentQuestion.trim(),
+          if (lessonConfig != null) 'lesson_config': lessonConfig,
           // No duration_minutes: the server estimates lesson length with
           // the text model from topic/level/description.
           if (resolvedDescription.isNotEmpty)
@@ -435,7 +437,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 18),
                   _ImageSourceOption(
-                    icon: PwonyIconKind.camera,
+                    icon: ClasrumIconKind.camera,
                     label: 'Camera',
                     subtitle: 'Take a new photo',
                     onTap: () =>
@@ -443,7 +445,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   const SizedBox(height: 10),
                   _ImageSourceOption(
-                    icon: PwonyIconKind.gallery,
+                    icon: ClasrumIconKind.gallery,
                     label: 'Gallery',
                     subtitle: 'Choose from your photos',
                     onTap: () =>
@@ -797,6 +799,7 @@ class _HomeScreenState extends State<HomeScreen> {
           lessonObjective,
           objectiveMode,
           studentQuestion,
+          lessonConfig,
         }) =>
             _createLesson(
           topic: topic,
@@ -807,6 +810,7 @@ class _HomeScreenState extends State<HomeScreen> {
           lessonObjective: lessonObjective,
           objectiveMode: objectiveMode,
           studentQuestion: studentQuestion,
+          lessonConfig: lessonConfig,
         ),
       ),
     );
@@ -1021,8 +1025,8 @@ class _HomeScreenState extends State<HomeScreen> {
                               shape: BoxShape.circle,
                             ),
                             child: const Center(
-                              child: PwonyIcon(
-                                PwonyIconKind.close,
+                              child: ClasrumIcon(
+                                ClasrumIconKind.close,
                                 size: 11,
                                 color: AppColors.pureWhite,
                               ),
@@ -1058,8 +1062,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         border: Border.all(color: AppColors.silver),
                       ),
                       child: const Center(
-                        child: PwonyIcon(
-                          PwonyIconKind.plus,
+                        child: ClasrumIcon(
+                          ClasrumIconKind.plus,
                           size: 24,
                           color: AppColors.primary,
                         ),
@@ -1393,8 +1397,8 @@ class __StartButtonState extends State<_StartButton>
                         ),
                       ),
                       SizedBox(width: 8),
-                      PwonyIcon(
-                        PwonyIconKind.startLearning,
+                      ClasrumIcon(
+                        ClasrumIconKind.startLearning,
                         size: 19,
                         color: AppColors.pureWhite,
                       ),
@@ -1486,8 +1490,8 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                     child: const Center(
-                      child: PwonyIcon(
-                        PwonyIconKind.startLearning,
+                      child: ClasrumIcon(
+                        ClasrumIconKind.startLearning,
                         size: 19,
                         color: AppColors.primary,
                       ),
@@ -1536,8 +1540,8 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const PwonyIcon(
-                    PwonyIconKind.chevronRight,
+                  const ClasrumIcon(
+                    ClasrumIconKind.chevronRight,
                     size: 16,
                     color: AppColors.lightGraphite,
                   ),
@@ -1560,7 +1564,7 @@ class _ImageSourceOption extends StatelessWidget {
     required this.onTap,
   });
 
-  final PwonyIconKind icon;
+  final ClasrumIconKind icon;
   final String label;
   final String subtitle;
   final VoidCallback onTap;
@@ -1593,7 +1597,7 @@ class _ImageSourceOption extends StatelessWidget {
                     shape: BoxShape.circle,
                   ),
                   child: Center(
-                    child: PwonyIcon(icon, size: 21, color: AppColors.primary),
+                    child: ClasrumIcon(icon, size: 21, color: AppColors.primary),
                   ),
                 ),
                 const SizedBox(width: 14),
@@ -1620,8 +1624,8 @@ class _ImageSourceOption extends StatelessWidget {
                     ],
                   ),
                 ),
-                const PwonyIcon(
-                  PwonyIconKind.chevronRight,
+                const ClasrumIcon(
+                  ClasrumIconKind.chevronRight,
                   size: 18,
                   color: AppColors.mediumGraphite,
                 ),

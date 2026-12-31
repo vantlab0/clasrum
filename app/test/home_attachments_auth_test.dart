@@ -1,9 +1,9 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/core/config.dart';
-import 'package:pwony/core/storage.dart';
-import 'package:pwony/services/auth_service.dart';
+import 'package:clasrum/core/config.dart';
+import 'package:clasrum/core/storage.dart';
+import 'package:clasrum/services/auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {

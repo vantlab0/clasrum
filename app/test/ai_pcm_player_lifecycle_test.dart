@@ -2,7 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/features/live/ai_pcm_player_io.dart' as io_player;
+import 'package:clasrum/features/live/ai_pcm_player_io.dart' as io_player;
 
 /// PCM player lifecycle regressions (epoch invalidation).
 ///

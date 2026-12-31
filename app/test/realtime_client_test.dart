@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/model/board_geometry.dart';
-import 'package:pwony/services/realtime_client.dart';
+import 'package:clasrum/blackboard/model/board_geometry.dart';
+import 'package:clasrum/services/realtime_client.dart';
 
 void main() {
   group('RealtimeClient.parseType', () {

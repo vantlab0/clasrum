@@ -22,7 +22,7 @@ def _settings(**overrides) -> Settings:
     values = dict(
         paddle_webhook_secret="whsec_test",
         paddle_api_key="pdl_test",
-        google_play_package_name="com.pwony.app",
+        google_play_package_name="com.clasrum.app",
         google_play_service_account_json="{}",
         google_play_rtdn_secret="rtdn_test",
     )
@@ -150,7 +150,7 @@ def test_google_assertion_is_a_valid_rs256_jwt() -> None:
 
 def test_rtdn_message_decoding_and_secret() -> None:
     notification = {
-        "packageName": "com.pwony.app",
+        "packageName": "com.clasrum.app",
         "subscriptionNotification": {"purchaseToken": "tok", "subscriptionId": "student"},
     }
     body = {"message": {"data": base64.b64encode(json.dumps(notification).encode()).decode()}}

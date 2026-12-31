@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme.dart';
 import '../../core/widgets/glass_widgets.dart';
-import '../../core/widgets/pwony_icons.dart';
+import '../../core/widgets/clasrum_icons.dart';
 
 /// Smooth, premium route transition for auth flow (slowed for visibility).
 PageRoute<T> authRoute<T>(Widget page) {
@@ -84,8 +84,8 @@ class AuthScreenScaffold extends StatelessWidget {
                             Align(
                               alignment: Alignment.centerLeft,
                               child: IconButton(
-                                icon: const PwonyIcon(
-                                  PwonyIconKind.back,
+                                icon: const ClasrumIcon(
+                                  ClasrumIconKind.back,
                                   size: 20,
                                   color: Colors.white,
                                 ),
@@ -216,7 +216,7 @@ class AuthGlassField extends StatelessWidget {
   final String? Function(String?)? validator;
   final Iterable<String>? autofillHints;
   final Widget? suffixIcon;
-  final PwonyIconKind? prefixIcon;
+  final ClasrumIconKind? prefixIcon;
   final bool enabled;
   final bool readOnly;
   final VoidCallback? onTap;
@@ -258,7 +258,7 @@ class AuthGlassField extends StatelessWidget {
                 : Padding(
                     padding:
                         const EdgeInsetsDirectional.only(start: 12, end: 8),
-                    child: PwonyIcon(
+                    child: ClasrumIcon(
                       prefixIcon!,
                       size: 18,
                       color: Colors.white70,
@@ -317,8 +317,8 @@ class AuthMessage extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          PwonyIcon(
-            isError ? PwonyIconKind.info : PwonyIconKind.resume,
+          ClasrumIcon(
+            isError ? ClasrumIconKind.info : ClasrumIconKind.resume,
             size: 16,
             color: Colors.white70,
           ),

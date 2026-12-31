@@ -109,7 +109,7 @@ def _room_summary(room: Room, *, participant_count: int = 0, role: str | None = 
         lesson_objective=room.lesson_objective,
         objective_mode=room.objective_mode,
         teaching_mode=room.teaching_mode,
-        learning_description=room.learning_description,
+        learning_description=_unpack_lesson_config(room.learning_description)[0],
         member_capacity=room.member_capacity,
         duration_minutes=room.duration_minutes,
         scheduled_start_at=ensure_utc(room.scheduled_start_at),
@@ -167,7 +167,7 @@ async def create_room(
         lesson_objective=request.lesson_objective,
         objective_mode=request.objective_mode,
         teaching_mode=request.teaching_mode,
-        learning_description=request.learning_description,
+        learning_description=_pack_lesson_config(request.learning_description, request.lesson_config),
         member_capacity=request.member_capacity,
         duration_minutes=request.duration_minutes,
         scheduled_start_at=scheduled_start_at,
@@ -255,7 +255,46 @@ async def cancel_room(db: AsyncSession, student: User, room_id: str) -> Room:
     return room
 
 
+_AI_CONFIG_MARKER = "\n\n[AI_LESSON_CONFIG]\n"
+
+
+def _pack_lesson_config(description: str | None, lesson_config: dict | None) -> str | None:
+    desc = (description or "").strip() or None
+    if not isinstance(lesson_config, dict) or not lesson_config:
+        return desc
+    try:
+        import json as _json
+        payload = _json.dumps(lesson_config, ensure_ascii=False, separators=(",", ":"))
+    except Exception:
+        return desc
+    # Keep it bounded.
+    if len(payload) > 4000:
+        payload = payload[:4000]
+    base = desc or ""
+    combined = (base + _AI_CONFIG_MARKER + payload).strip()
+    return combined[:8000]
+
+
+def _unpack_lesson_config(description: str | None) -> tuple[str | None, dict | None]:
+    if not description:
+        return None, None
+    marker = _AI_CONFIG_MARKER
+    if marker not in description:
+        return description, None
+    base, _, raw = description.partition(marker)
+    base = base.strip() or None
+    try:
+        import json as _json
+        cfg = _json.loads(raw.strip())
+        if isinstance(cfg, dict):
+            return base, cfg
+    except Exception:
+        pass
+    return base, None
+
+
 async def _build_lesson_request(room: Room) -> dtos.CreateLessonRequest:
+    description, lesson_config = _unpack_lesson_config(room.learning_description)
     return dtos.CreateLessonRequest(
         topic=room.topic,
         learning_level=room.learning_level,
@@ -267,7 +306,8 @@ async def _build_lesson_request(room: Room) -> dtos.CreateLessonRequest:
         lesson_objective=room.lesson_objective,
         objective_mode=room.objective_mode,
         student_question=room.topic if room.lesson_objective == "solve_question" else None,
-        description=room.learning_description,
+        description=description,
+        lesson_config=lesson_config,
     )
 
 

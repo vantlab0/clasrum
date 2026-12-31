@@ -256,6 +256,9 @@ class CreateLessonRequest(WireModel):
     lesson_objective: str | None = Field(default=None, max_length=32)
     objective_mode: str | None = Field(default=None, max_length=32)
     student_question: str | None = Field(default=None, max_length=4000)
+    # AI-generated lesson setup config (domain/category/subcategory/approach etc.).
+    # Optional for backward compatibility; validated/sanitized by server when used.
+    lesson_config: dict[str, Any] | None = None
 
     @field_validator("images", mode="before")
     @classmethod
@@ -338,6 +341,56 @@ class DescribeImagesRequest(WireModel):
         if not validated:
             raise ValueError("at least one valid image is required")
         return validated
+
+class LessonConfigSuggestRequest(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    topic: str = Field(min_length=2, max_length=500)
+    description: str | None = Field(default=None, max_length=8000)
+    learning_level: str | None = Field(default=None, max_length=32)
+    images: list[str] | None = Field(default=None, max_length=4)
+
+    @field_validator("topic")
+    @classmethod
+    def _trim_topic(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("topic must be at least 2 characters")
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def _trim_description(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("images")
+    @classmethod
+    def _validate_images(cls, value: list[str] | None) -> list[str] | None:
+        return _validate_image_data_urls(value)
+
+
+class LessonConfigSuggestResponse(WireModel):
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    subject_category: str
+    subject: str
+    domain: str
+    category: str
+    subcategory: str
+    topic: str
+    learning_focus: str
+    teaching_methodology: str
+    teaching_methodology_name: str | None = None
+    teaching_approach: str
+    lesson_objective: str
+    objective_mode: str | None = None
+    academic_level: str | None = None
+    reasoning: str | None = None
+    source: str = "ai"
+
 
 
 class EndLessonRequest(WireModel):
@@ -860,6 +913,8 @@ class CreateRoomRequest(WireModel):
     duration_minutes: Literal[15, 30, 45, 60, 90, 120] = 30
     scheduled_start_at: OptUTCDateTime = None
     access_mode: Literal["invite_only", "link"] = "invite_only"
+    # AI-generated lesson setup config (optional; stored for teaching context).
+    lesson_config: dict[str, Any] | None = None
 
     @field_validator("topic")
     @classmethod

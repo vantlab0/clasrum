@@ -573,7 +573,7 @@ when the session ends.
 
 ## 11. Flutter API surface
 
-Package `pwony`, entry `lib/main.dart`.
+Package `clasrum`, entry `lib/main.dart`.
 
 `lib/blackboard/blackboard.dart` is the public barrel. Core classes:
 

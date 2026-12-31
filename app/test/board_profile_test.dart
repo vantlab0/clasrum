@@ -1,9 +1,9 @@
 import 'dart:ui' show Size;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:pwony/blackboard/model/board_metrics.dart';
-import 'package:pwony/blackboard/model/board_profile.dart';
-import 'package:pwony/features/live/device_orientation.dart';
+import 'package:clasrum/blackboard/model/board_metrics.dart';
+import 'package:clasrum/blackboard/model/board_profile.dart';
+import 'package:clasrum/features/live/device_orientation.dart';
 
 void main() {
   const viewports = <Size>[
