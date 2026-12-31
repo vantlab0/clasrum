@@ -417,6 +417,10 @@ async def resume_lesson(
 
     now = utcnow()
     lesson.last_activity_at = now
+    if reopened_from and lesson.status in ENDED_STATUSES:
+        # Graph state may still say completed; reopened lessons should be live.
+        lesson.status = LessonStatus.PAUSED
+        lesson.ended_at = None
     if lesson.status in RESUMABLE_STATUSES:
         lesson.status = LessonStatus.LIVE
         if lesson.started_at is None:

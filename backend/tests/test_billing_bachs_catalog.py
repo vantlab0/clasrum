@@ -44,7 +44,7 @@ async def test_bachs_checkout_accepts_catalog_subscription(
     # Bachs bills USD cards only; the catalog plan must still be the one purchased.
     assert captured["plan_code"] == "student"
     assert captured["currency"] == "USD"
-    assert captured["amount_cents"] == 1999  # USD price for student
+    assert captured["amount_cents"] == 999  # USD price for student
 
 
 async def test_bachs_checkout_rejects_non_subscription_products(

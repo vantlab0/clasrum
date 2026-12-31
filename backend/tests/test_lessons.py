@@ -260,10 +260,10 @@ async def test_resume_before_end(
     assert board["board_events"] == []
 
 
-async def test_resume_ended_lesson_is_permanently_closed(
+async def test_resume_ended_lesson_reopens_in_place(
     client, seeded_student, auth_headers, make_lesson, append_turns
 ):
-    """Ended sessions never re-enter live: resume is a 409, state unchanged."""
+    """Ended sessions can be resumed: reopen in place, preserving transcript/board context."""
     lesson = await make_lesson(seeded_student)
     await append_turns(lesson["id"], ["Explain differentiation.", ("student", "I see.")])
     await client.post(
@@ -275,19 +275,21 @@ async def test_resume_ended_lesson_is_permanently_closed(
         f"/api/v1/lessons/{lesson['id']}/resume",
         headers=auth_headers(seeded_student),
     )
-    assert response.status_code == 409, response.text
-    assert response.json()["error"]["code"] == "conflict"
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["lesson"]["status"] == "live"
+    assert body["transcript_cursor"] >= 2
 
     detail = await client.get(
         f"/api/v1/lessons/{lesson['id']}", headers=auth_headers(seeded_student)
     )
     assert detail.status_code == 200
-    body = detail.json()
-    assert body["status"] == "completed"
-    assert body["ended_at"] is not None
+    detail_body = detail.json()
+    assert detail_body["status"] == "live"
+    assert detail_body["ended_at"] is None
 
 
-async def test_ended_lesson_without_transcript_stays_closed(
+async def test_ended_lesson_without_transcript_can_be_resumed(
     client, seeded_student, auth_headers, make_lesson
 ):
     lesson = await make_lesson(seeded_student)
@@ -300,7 +302,8 @@ async def test_ended_lesson_without_transcript_stays_closed(
         f"/api/v1/lessons/{lesson['id']}/resume",
         headers=auth_headers(seeded_student),
     )
-    assert response.status_code == 409, response.text
+    assert response.status_code == 200, response.text
+    assert response.json()["lesson"]["status"] == "live"
 
 
 async def test_unknown_lesson_is_404(client, seeded_student, auth_headers):

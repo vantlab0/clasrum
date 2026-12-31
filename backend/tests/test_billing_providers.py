@@ -166,18 +166,18 @@ async def test_google_product_purchase_grants_time(seeded_student) -> None:
     settings = _settings()
     async with session_scope() as db:
         await catalog.ensure_catalog(db)
-        product = await catalog.get_product_by_code(db, "topup_30")
+        product = await catalog.get_product_by_code(db, "hour_single")
         db.add(
             BillingPrice(
                 product_id=product.id, provider="google_play", currency="USD",
-                region="US", price_minor=499, provider_price_id="clasrum_topup_30",
+                region="US", price_minor=299, provider_price_id="clasrum_hour_single",
                 tax_inclusive=True, active=True,
             )
         )
         await db.flush()
         verification = google_play.PurchaseVerification(
             valid=True,
-            product_id="clasrum_topup_30",
+            product_id="clasrum_hour_single",
             kind="product",
             order_id="GPA.1234",
             purchase_token="token-1",
@@ -193,8 +193,9 @@ async def test_google_product_purchase_grants_time(seeded_student) -> None:
         summary = await wallet.wallet_summary(db, seeded_student["id"])
     assert result["ok"] is True
     assert result["granted"] is True
-    assert summary.prepaid_seconds == 1800
-    assert summary.next_expiration is not None
+    assert summary.prepaid_seconds == 3600
+    # hour_single has no validity window in catalog; prepaid balance is granted without forced expiry.
+    assert summary.total_seconds == 3600
 
 
 async def test_google_subscription_renewal_grants_once_per_order(seeded_student) -> None:
@@ -228,8 +229,8 @@ async def test_google_subscription_renewal_grants_once_per_order(seeded_student)
             db, student_id=seeded_student["id"], verification=second, settings=settings
         )
         summary = await wallet.wallet_summary(db, seeded_student["id"])
-    # 120 allowance minutes, granted exactly once for the same order.
-    assert summary.subscription_seconds == 120 * 60
+    # student allowance (5 hours), granted exactly once for the same order.
+    assert summary.subscription_seconds == 5 * 60 * 60
 
 
 async def test_refund_puts_credits_on_hold(seeded_student) -> None:

@@ -59,15 +59,15 @@ async def test_localized_catalog_prices(client, seeded_student, auth_headers) ->
     )
     assert gb.status_code == 200
     prices = {item["code"]: (item["price_minor"], item["currency"]) for item in gb.json()["items"]}
-    assert prices["student"] == (1599, "GBP")
-    assert prices["premium"] == (5999, "GBP")
+    assert prices["student"] == (799, "GBP")
+    assert prices["premium"] == (3199, "GBP")
 
     eu = await client.get(
         "/api/v1/billing/products?kind=subscription&currency=EUR&region=EU",
         headers=auth_headers(seeded_student),
     )
     prices = {item["code"]: item["price_minor"] for item in eu.json()["items"]}
-    assert prices["pro"] == 3499
+    assert prices["pro"] == 1799
 
 
 async def test_checkout_paddle_and_google(

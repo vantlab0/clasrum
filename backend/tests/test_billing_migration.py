@@ -73,11 +73,12 @@ async def test_backfill_preserves_remaining_subscription_and_wallet(
         await catalog.ensure_catalog(db)
         report = await migration.backfill_legacy_entitlements(db, _settings())
         summary = await wallet.wallet_summary(db, seeded_student["id"])
-    # 900 min pool - 10 min used = 890 min; 12.99 USD wallet = one hour.
+    # 900 min pool - 10 min used = 890 min; 12.99 USD wallet buys hours at
+    # current hour_single USD price ($2.99/hr => 15640s for $12.99).
     assert report["subscriptions_granted"] == 1
-    assert report["wallet_seconds_granted"] == 3600
+    assert report["wallet_seconds_granted"] == 15640
     assert summary.subscription_seconds == (900 * 60) - 600
-    assert summary.prepaid_seconds == 3600
+    assert summary.prepaid_seconds == 15640
 
     # A second startup must not duplicate anything.
     async with session_scope() as db:

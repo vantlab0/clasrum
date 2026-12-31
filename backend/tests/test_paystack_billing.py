@@ -82,9 +82,9 @@ async def test_paystack_catalog_checkout_initializes_usd_transaction(seeded_stud
     assert result["provider"] == "paystack"
     assert result["checkout_url"] == "https://paystack.test/checkout/abc"
     assert result["currency"] == "USD"
-    assert result["amount_minor"] == 3999
+    assert result["amount_minor"] == 1999
     assert captured["currency"] == "USD"
-    assert captured["amount_minor"] == 3999
+    assert captured["amount_minor"] == 1999
     assert captured["email"] == seeded_student["email"]
     assert rows
     assert rows[0].status == payments.PAYMENT_PENDING
