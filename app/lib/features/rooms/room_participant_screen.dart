@@ -49,7 +49,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   String _status = 'Connecting...';
   String _role = 'participant';
   bool _speaking = false;
-  bool _listening = true;
   int _participantCount = 0;
   String? _roomStatus;
   String? _lessonId;
@@ -289,7 +288,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       case 'room.speaking_state':
         final active = msg['active'] == true;
         final name = msg['display_name'] as String?;
-        final holderId = msg['participant_id'] as String?;
         final isMe = _micActive && _leaseId != null; // we hold it locally
         if (active && !isMe) {
           // someone else has the floor

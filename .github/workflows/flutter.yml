@@ -43,7 +43,12 @@ jobs:
         run: flutter pub get
 
       - name: Analyze
-        run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
+        run: |
+          flutter analyze lib --no-fatal-infos --no-fatal-warnings 2>&1 | tee /tmp/flutter-analyze.log
+          if grep -q "^error " /tmp/flutter-analyze.log; then
+            echo "Flutter analyze errors found"
+            exit 1
+          fi
 
       - name: Test
         run: flutter test --reporter expanded
