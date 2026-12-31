@@ -63,9 +63,15 @@ Future<void> _openModal(
     ),
   );
   await tester.tap(find.text('open'));
-  await tester.pumpAndSettle();
+  await _settle(tester);
 }
 
+
+Future<void> _settle(WidgetTester tester, {int frames = 10}) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
 void main() {
   testWidgets('renders the session context and every action in order',
       (tester) async {
@@ -117,12 +123,12 @@ void main() {
     final calls = _Calls();
     await _openModal(tester, calls: calls);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.byType(SessionManagementModal), findsNothing);
 
     await _openModal(tester, calls: calls);
     await tester.tapAt(const Offset(4, 4));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.byType(SessionManagementModal), findsNothing);
   });
 
@@ -130,7 +136,7 @@ void main() {
     final calls = _Calls();
     await _openModal(tester, calls: calls);
     await tester.tap(find.text('Continue Session'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(calls.continueCalls, 1);
   });
 
@@ -148,9 +154,10 @@ void main() {
     );
     await tester.tap(find.text('Turn Into Note'));
     await tester.pump();
-    expect(find.byType(CircularProgressIndicator), findsWidgets);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.byType(LinearProgressIndicator), findsWidgets);
     gate.complete('Newton notes');
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(calls.noteCalls, 1);
     // A successful action dismisses the modal.
     expect(find.byType(SessionManagementModal), findsNothing);
@@ -162,20 +169,20 @@ void main() {
     await _openModal(tester, calls: calls);
     await tester.ensureVisible(find.text('Rename Session'));
     await tester.tap(find.text('Rename Session'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     final field = find.byType(TextField);
     expect(field, findsOneWidget);
     await tester.enterText(field, '   ');
     await tester.ensureVisible(find.text('Save'));
     await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.text('Enter a session title.'), findsOneWidget);
     expect(calls.renames, isEmpty);
 
     await tester.enterText(field, '  Laws of motion  ');
     await tester.ensureVisible(find.text('Save'));
     await tester.tap(find.text('Save'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(calls.renames, <String>['Laws of motion']);
     // A successful rename dismisses the modal.
     expect(find.byType(SessionManagementModal), findsNothing);
@@ -187,18 +194,18 @@ void main() {
 
     await tester.ensureVisible(find.text('Delete Session'));
     await tester.tap(find.text('Delete Session'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.text('Delete session?'), findsOneWidget);
     await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(calls.deleteCalls, 0);
     expect(find.byType(SessionManagementModal), findsOneWidget);
 
     await tester.ensureVisible(find.text('Delete Session'));
     await tester.tap(find.text('Delete Session'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     await tester.tap(find.text('Confirm Delete'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(calls.deleteCalls, 1);
     expect(find.byType(SessionManagementModal), findsNothing);
   });
@@ -214,9 +221,9 @@ void main() {
     await tester.ensureVisible(find.text('Delete Session'));
     await tester.ensureVisible(find.text('Delete Session'));
     await tester.tap(find.text('Delete Session'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     await tester.tap(find.text('Confirm Delete'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.byType(SessionManagementModal), findsOneWidget);
     expect(find.text('Network unavailable'), findsOneWidget);
   });

@@ -24,6 +24,12 @@ Finder _semantics(String label) => find.byWidgetPredicate(
       (widget) => widget is Semantics && widget.properties.label == label,
     );
 
+
+Future<void> _settle(WidgetTester tester, {int frames = 10}) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
+  }
+}
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -32,7 +38,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
     await tester.pumpWidget(_app(storage));
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     expect(tester.takeException(), isNull);
     expect(find.text('Ready to learn something new?'), findsOneWidget);
@@ -43,15 +49,15 @@ void main() {
 
     // The inline plus opens a translucent image source menu.
     await tester.tap(_semantics('Add image for AI'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.text('Add a picture for the AI'), findsOneWidget);
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Gallery'), findsOneWidget);
     await tester.tapAt(Offset.zero); // dismiss without picking a file
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     await tester.tap(find.text('Start'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.text('Lesson setup'), findsOneWidget);
     // The setup is now a phased wizard: first step is the topic.
     expect(find.text('Step 1 of 5'), findsOneWidget);
@@ -61,7 +67,7 @@ void main() {
     expect(find.text('DURATION'), findsNothing);
 
     await tester.tap(_semantics('Close Lesson setup'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     // Persistence still happens in _createLesson(), exactly as before.
     expect(storage.defaultDurationMinutes, isNull);
     expect(tester.takeException(), isNull);
@@ -72,11 +78,11 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
     await tester.pumpWidget(_app(storage));
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     await tester.enterText(find.byType(TextField).first, 'Quantum Mechanics');
     await tester.tap(find.text('Start'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     expect(find.text('Lesson setup'), findsOneWidget);
     expect(
@@ -94,17 +100,17 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
     await tester.pumpWidget(_app(storage));
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     await tester.enterText(find.byType(TextField).first, 'Fractions');
     await tester.tap(find.text('Start'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
 
     // Walk the wizard to the final style step. The teaching catalog cannot
     // load in the widget test (no network), and that must not block the flow.
     for (var step = 0; step < 4; step++) {
       await tester.tap(find.text('Continue'));
-      await tester.pumpAndSettle();
+      await _settle(tester);
     }
     expect(find.text('Step 5 of 5'), findsOneWidget);
     expect(find.text('Solution only'), findsOneWidget);
@@ -116,7 +122,7 @@ void main() {
 
     await tester.ensureVisible(find.text('Solution only'));
     await tester.tap(find.text('Solution only'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(
       find.textContaining('Straight to the solution'),
       findsOneWidget,
@@ -124,7 +130,7 @@ void main() {
 
     await tester.ensureVisible(find.text('Detailed explanation'));
     await tester.tap(find.text('Detailed explanation'));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(find.textContaining('A greeting by name first'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
@@ -136,7 +142,7 @@ void main() {
     SharedPreferences.setMockInitialValues({});
     final storage = AppStorage(await SharedPreferences.getInstance());
     await tester.pumpWidget(_app(storage));
-    await tester.pumpAndSettle();
+    await _settle(tester);
     expect(tester.takeException(), isNull);
     expect(find.text('Start'), findsOneWidget);
   });
