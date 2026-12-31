@@ -63,11 +63,16 @@ async def lessons_ws(
 
 
 @router.websocket("/rooms/{room_id}")
-async def room_participant_ws(
+async def room_ws(
     room_id: str,
     token: str | None = Query(default=None, description="JWT access token"),
     websocket: WebSocket = None,  # type: ignore[assignment]
 ) -> None:
+    """Unified room WebSocket (host + participants).
+
+    Everyone in the room connects here and receives the same board/audio/transcript
+    stream. Role is resolved from room membership (host vs participant).
+    """
     hub = get_hub()
     session = RoomParticipantSession(websocket=websocket, room_id=room_id, hub=hub)
     await session.run()

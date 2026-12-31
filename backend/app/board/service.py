@@ -1062,12 +1062,19 @@ class BoardService:
             self._validate_highlight_targets(document, payload)
 
         last_error: Exception | None = None
+        room_id = None
+        try:
+            from app.db.models import Room
+            room_id = await db.scalar(select(Room.id).where(Room.lesson_id == lesson_id))
+        except Exception:
+            room_id = None
         for attempt in range(MAX_SEQUENCE_ATTEMPTS):
             try:
                 async with db.begin_nested():
                     sequence = await self._allocate_sequence(db, lesson_id)
                     row = LessonBoardEvent(
                         lesson_id=lesson_id,
+                        room_id=room_id,
                         event_id=event_id,
                         sequence=sequence,
                         type=event_type,
@@ -1378,8 +1385,15 @@ class BoardService:
             return self._snapshot_envelope(existing)
 
         document = await self.reconstruct_document(db, lesson_id)
+        room_id = None
+        try:
+            from app.db.models import Room
+            room_id = await db.scalar(select(Room.id).where(Room.lesson_id == lesson_id))
+        except Exception:
+            room_id = None
         row = LessonBoardSnapshot(
             lesson_id=lesson_id,
+            room_id=room_id,
             revision=int(document.get("last_sequence") or last_sequence),
             last_sequence=int(document.get("last_sequence") or last_sequence),
             document=document,

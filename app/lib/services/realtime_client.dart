@@ -222,8 +222,20 @@ class RealtimeClient extends ChangeNotifier {
   ConnectionState _state = ConnectionState.disconnected;
   ConnectionState get state => _state;
 
+  // Dedupe for unified room WS (host may receive same event via legacy+room during migration).
+  final Set<String> _seenBoardEventIds = <String>{};
+  int _lastSeenBoardSequence = 0;
+
+  void _resetBoardDedupe() {
+    _seenBoardEventIds.clear();
+    _lastSeenBoardSequence = 0;
+  }
+
   String? _lessonId;
   String? get lessonId => _lessonId;
+  String? _roomId;
+  String? get roomId => _roomId;
+  bool get isRoomMode => _roomId != null;
 
   String? _leaseId;
   String? get leaseId => _leaseId;
@@ -256,12 +268,29 @@ class RealtimeClient extends ChangeNotifier {
   /// Throws [ApiException] on auth/transport failure so callers can show a
   /// friendly message and never leak stack traces.
   Future<void> connect({required String lessonId, Uri? uriOverride}) async {
+    await _connectUri(
+      lessonId: lessonId,
+      uriOverride: uriOverride,
+    );
+  }
+
+  /// Open the shared room WebSocket (host + participants, same stream).
+  Future<void> connectToRoom({required String roomId, Uri? uriOverride}) async {
+    await _connectUri(
+      roomId: roomId,
+      uriOverride: uriOverride,
+    );
+  }
+
+  Future<void> _connectUri({String? lessonId, String? roomId, Uri? uriOverride}) async {
     _disposed = false;
     _intentionallyDisconnected = false;
     _reconnectTimer?.cancel();
     _reconnectTimer = null;
     _lessonId = lessonId;
+    _roomId = roomId;
     _lastError = null;
+    _resetBoardDedupe();
     final token = storage.token;
     if (token == null) {
       _fail(ConnectionState.disconnected, 'unauthorized',
@@ -271,7 +300,9 @@ class RealtimeClient extends ChangeNotifier {
 
     _setState(ConnectionState.connecting);
 
-    final uri = uriOverride ?? config.lessonSocketUri(lessonId, token: token);
+    final uri = uriOverride ?? (roomId != null
+        ? config.roomSocketUri(roomId, token: token)
+        : config.lessonSocketUri(lessonId!, token: token));
     try {
       _channel = WebSocketChannel.connect(uri);
     } catch (e) {
@@ -311,6 +342,7 @@ class RealtimeClient extends ChangeNotifier {
     await _channel?.sink.close();
     _channel = null;
     _lessonId = null;
+    _roomId = null;
     _leaseId = null;
     if (!_disposed) _setState(ConnectionState.disconnected);
   }
@@ -629,6 +661,39 @@ class RealtimeClient extends ChangeNotifier {
       return;
     }
 
+    // Dedupe board events (room WS + legacy lesson WS can overlap during migration).
+    if (type == RealtimeMessageType.boardSnapshot) {
+      _resetBoardDedupe();
+      final snap = decoded['board'];
+      if (snap is Map) {
+        final seq = snap['last_sequence'];
+        if (seq is int) _lastSeenBoardSequence = seq;
+        if (seq is num) _lastSeenBoardSequence = seq.toInt();
+      }
+    } else if (type == RealtimeMessageType.boardEvent) {
+      final ev = decoded['event'];
+      if (ev is Map) {
+        final eid = ev['event_id']?.toString();
+        final seqRaw = ev['sequence'];
+        final seq = seqRaw is num ? seqRaw.toInt() : int.tryParse('${seqRaw ?? ''}');
+        if (eid != null && eid.isNotEmpty && _seenBoardEventIds.contains(eid)) {
+          return;
+        }
+        if (seq != null && seq > 0 && seq <= _lastSeenBoardSequence && eid != null && eid.isNotEmpty) {
+          return;
+        }
+        if (eid != null && eid.isNotEmpty) {
+          _seenBoardEventIds.add(eid);
+          if (_seenBoardEventIds.length > 2000) {
+            _seenBoardEventIds.clear();
+          }
+        }
+        if (seq != null && seq > _lastSeenBoardSequence) {
+          _lastSeenBoardSequence = seq;
+        }
+      }
+    }
+
     if (!_disposed) {
       _messageController.add(message);
     }
@@ -684,7 +749,7 @@ class RealtimeClient extends ChangeNotifier {
     _stopHeartbeat();
     _connectTimeout?.cancel();
     _connectTimeout = null;
-    if (_intentionallyDisconnected || _lessonId == null) return;
+    if (_intentionallyDisconnected || (_lessonId == null && _roomId == null)) return;
     _lastError = 'Voice connection interrupted. Reconnecting…';
     _errorController.add(_lastError!);
     _scheduleReconnect();
@@ -726,7 +791,7 @@ class RealtimeClient extends ChangeNotifier {
       _setState(ConnectionState.error);
       return;
     }
-    if (_intentionallyDisconnected || _lessonId == null) {
+    if (_intentionallyDisconnected || (_lessonId == null && _roomId == null)) {
       _setState(ConnectionState.disconnected);
       return;
     }
@@ -738,7 +803,7 @@ class RealtimeClient extends ChangeNotifier {
   }
 
   void _scheduleReconnect() {
-    if (_disposed || _intentionallyDisconnected || _lessonId == null) return;
+    if (_disposed || _intentionallyDisconnected || (_lessonId == null && _roomId == null)) return;
     _reconnectTimer?.cancel();
     final attempt = ++_reconnectAttempts;
     final seconds = attempt >= 4 ? 8 : 1 << (attempt - 1);
@@ -749,9 +814,14 @@ class RealtimeClient extends ChangeNotifier {
       _reconnectTimer = null;
       if (_disposed || _intentionallyDisconnected) return;
       final lessonId = _lessonId;
-      if (lessonId == null) return;
+      final roomId = _roomId;
+      if (lessonId == null && roomId == null) return;
       _setState(ConnectionState.connecting);
-      await connect(lessonId: lessonId);
+      if (roomId != null) {
+        await connectToRoom(roomId: roomId);
+      } else {
+        await connect(lessonId: lessonId!);
+      }
     });
   }
 

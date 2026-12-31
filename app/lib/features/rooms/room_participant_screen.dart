@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -7,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/rendering.dart';
 import 'package:record/record.dart';
+import 'package:http/http.dart' as http;
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 import '../../blackboard/blackboard.dart';
@@ -45,6 +47,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   final GlobalKey _boardCaptureKey = GlobalKey();
   final AiPcmPlayer _player = AiPcmPlayer();
   String _status = 'Connecting...';
+  String _role = 'participant';
   bool _speaking = false;
   bool _listening = true;
   int _participantCount = 0;
@@ -58,7 +61,13 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   bool _requestingMic = false;
   String? _leaseId;
   String _speakingStatus = 'Microphone available';
+  bool _someoneElseSpeaking = false;
   Timer? _leaseRenewTimer;
+  DateTime? _lastVoiceAt;
+  bool _speechDetected = false;
+  Timer? _silenceTimer;
+  static const Duration _silenceAutoMuteAfter = Duration(milliseconds: 1400);
+  static const Duration _maxSpeakDuration = Duration(seconds: 20);
   bool _drawMode = false;
   bool _pendingBoardSubmission = false;
   bool _submittingBoard = false;
@@ -246,6 +255,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       case 'room.connected':
         setState(() {
           _status = 'Connected';
+          _role = (msg['role'] as String?) ?? _role;
           _roomStatus = msg['room_status'] as String? ?? _roomStatus;
           _lessonId = msg['lesson_id'] as String? ?? _lessonId;
           _participantCount = (msg['participant_count'] as num?)?.toInt() ?? _participantCount;
@@ -279,9 +289,25 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       case 'room.speaking_state':
         final active = msg['active'] == true;
         final name = msg['display_name'] as String?;
-        setState(() {
-          _speakingStatus = active ? '${name ?? "Someone"} is currently speaking' : 'Microphone available';
-        });
+        final holderId = msg['participant_id'] as String?;
+        final isMe = _micActive && _leaseId != null; // we hold it locally
+        if (active && !isMe) {
+          // someone else has the floor
+          if (_micActive || _requestingMic) {
+            await _releaseMic();
+          }
+          setState(() {
+            _someoneElseSpeaking = true;
+            _speakingStatus = '${name ?? "Someone"} is currently speaking';
+          });
+        } else if (!active) {
+          setState(() {
+            _someoneElseSpeaking = false;
+            if (!_micActive && !_requestingMic) _speakingStatus = 'Microphone available';
+          });
+        } else {
+          setState(() { _someoneElseSpeaking = false; });
+        }
         break;
       case 'room.speaking_granted':
         _leaseId = msg['lease_id'] as String? ?? _leaseId;
@@ -291,6 +317,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       case 'room.speaking_denied':
         setState(() {
           _requestingMic = false;
+          _someoneElseSpeaking = true;
           _speakingStatus = (msg['message'] as String?) ?? 'Microphone is busy';
         });
         break;
@@ -463,8 +490,56 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       await _releaseMic();
       return;
     }
+    if (_someoneElseSpeaking) {
+      setState(() { _speakingStatus = 'Someone else is speaking. Please wait.'; });
+      return;
+    }
     setState(() => _requestingMic = true);
     _send({'type': 'speaking.request'});
+  }
+
+  bool _hasSpeech(Uint8List data) {
+    if (data.length < 2) return false;
+    // PCM16 little-endian RMS.
+    var sumSquares = 0.0;
+    final samples = data.length ~/ 2;
+    for (var i = 0; i < data.length - 1; i += 2) {
+      final lo = data[i];
+      final hi = data[i + 1];
+      var v = (hi << 8) | lo;
+      if (v >= 0x8000) v = v - 0x10000;
+      final d = v / 32768.0;
+      sumSquares += d * d;
+    }
+    if (samples == 0) return false;
+    final rms = math.sqrt(sumSquares / samples);
+    return rms > 0.012; // conservative speech threshold
+  }
+
+  void _startSilenceWatchdog() {
+    _silenceTimer?.cancel();
+    final startedAt = DateTime.now();
+    _speechDetected = false;
+    _lastVoiceAt = null;
+    _silenceTimer = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (!_micActive) return;
+      final now = DateTime.now();
+      if (now.difference(startedAt) >= _maxSpeakDuration) {
+        _releaseMic();
+        return;
+      }
+      if (_speechDetected) {
+        final last = _lastVoiceAt;
+        if (last != null && now.difference(last) >= _silenceAutoMuteAfter) {
+          _releaseMic();
+        }
+      } else {
+        // If user never spoke, auto-mute after a short grace period.
+        if (now.difference(startedAt) >= const Duration(seconds: 5)) {
+          _releaseMic();
+        }
+      }
+    });
   }
 
   Future<void> _startMic() async {
@@ -476,11 +551,18 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
       }
       final stream = await _recorder.startStream(const RecordConfig(encoder: AudioEncoder.pcm16bits, sampleRate: 16000, numChannels: 1));
       _micSub = stream.listen((data) {
-        if (_leaseId != null) {
-          _channel?.sink.add(data);
+        if (_leaseId == null) return;
+        _channel?.sink.add(data);
+        if (_hasSpeech(data)) {
+          _speechDetected = true;
+          _lastVoiceAt = DateTime.now();
+          if (mounted && _speakingStatus != 'You are speaking') {
+            setState(() { _speakingStatus = 'You are speaking'; });
+          }
         }
       });
-      setState(() { _micActive = true; _requestingMic = false; _speakingStatus = 'You are speaking'; });
+      _startSilenceWatchdog();
+      setState(() { _micActive = true; _requestingMic = false; _speakingStatus = 'Listening... speak now'; });
     } catch (_) {
       setState(() { _requestingMic = false; _speakingStatus = 'Could not start microphone'; });
     }
@@ -498,6 +580,10 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
   Future<void> _releaseMic() async {
     _leaseRenewTimer?.cancel();
     _leaseRenewTimer = null;
+    _silenceTimer?.cancel();
+    _silenceTimer = null;
+    _speechDetected = false;
+    _lastVoiceAt = null;
     try { await _micSub?.cancel(); } catch (_) {}
     _micSub = null;
     try { if (await _recorder.isRecording()) await _recorder.stop(); } catch (_) {}
@@ -506,7 +592,7 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     if (leaseId != null) {
       _send({'type': 'speaking.release', 'lease_id': leaseId});
     }
-    if (mounted) setState(() { _micActive = false; _requestingMic = false; });
+    if (mounted) setState(() { _micActive = false; _requestingMic = false; _speakingStatus = 'Microphone available'; });
   }
 
   Offset _worldOf(Offset local) {
@@ -550,8 +636,37 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
     if (mounted) Navigator.of(context).pop();
   }
 
+  Future<void> _endRoomSession() async {
+    if (_role != 'host') return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('End session?'),
+        content: const Text('This will end the class for everyone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.of(context).pop(true), child: const Text('End')),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    try {
+      final token = widget.storage.token;
+      await http.post(
+        widget.config.apiUri('/rooms/${widget.room['id']}/end'),
+        headers: <String, String>{
+          'Content-Type': 'application/json',
+          if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
+        },
+      );
+    } catch (_) {}
+    if (!mounted) return;
+    Navigator.of(context).pop();
+  }
+
   @override
   void dispose() {
+    _silenceTimer?.cancel();
     _manualLeave = true;
     _reconnectTimer?.cancel();
     _roomPollTimer?.cancel();
@@ -774,6 +889,8 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                     canSubmitBoard: _drawMode && _pendingBoardSubmission && !_submittingBoard && !_ended,
                     submittingBoard: _submittingBoard,
                     onSubmitBoard: _submitBoardWriting,
+                    showEndCall: _role == 'host',
+                    onEndCall: _role == 'host' ? _endRoomSession : null,
                   ),
                 ],
               ),

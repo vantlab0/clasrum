@@ -20,7 +20,7 @@ from app.contracts.mappers import ensure_utc
 from app.core import errors
 from app.db.base import utcnow
 from app.db.constants import RoomAccessMode, RoomMemberRole, RoomMemberStatus, RoomStatus
-from app.db.models import Lesson, Room, RoomMember, User
+from app.db.models import Lesson, Room, RoomDocument, RoomMember, User
 from app.lessons import service as lessons_service
 
 _ROOM_CODE_ALPHABET = string.ascii_uppercase + string.digits
@@ -313,9 +313,33 @@ async def start_room(db: AsyncSession, student: User, room_id: str) -> tuple[Roo
     if room.status in {RoomStatus.CANCELLED, RoomStatus.COMPLETED}:
         raise errors.invalid_arguments("Room cannot be started in its current state")
 
-    # Create the single lesson using the existing lesson creation flow.
+    # Create room-owned classroom document in separate room_documents table.
+    room_doc = (await db.execute(select(RoomDocument).where(RoomDocument.room_id == room.id))).scalar_one_or_none()
+    if room_doc is None:
+        room_doc = RoomDocument(
+            room_id=room.id,
+            host_student_id=student.id,
+            topic=room.topic,
+            subject=room.subject_category,
+            status="active",
+            session_metadata={"classroom_mode": "room", "room_id": room.id, "shared_board": True},
+        )
+        db.add(room_doc)
+        await db.flush()
+
+    # Compat backing lesson document for existing board/transcript engine (legacy path).
     lesson_request = await _build_lesson_request(room)
     lesson = await lessons_service.create_lesson(db, student, lesson_request)
+    meta = dict(getattr(lesson, "session_metadata", None) or {})
+    meta.update({
+        "classroom_mode": "room",
+        "room_id": room.id,
+        "room_document_id": room_doc.id,
+        "room_owned": True,
+        "shared_board": True,
+    })
+    lesson.session_metadata = meta
+    db.add(lesson)
     detail = await lessons_service.build_lesson_detail(db, lesson)
 
     now = utcnow()
@@ -459,8 +483,22 @@ async def end_room(db: AsyncSession, student: User, room_id: str) -> tuple[Room,
     lesson: Lesson | None = None
     if room.lesson_id:
         lesson = await db.get(Lesson, room.lesson_id)
+        # Force final board snapshot for rewatch/rejoin history (Phase 4).
+        if lesson is not None:
+            try:
+                from app.board.service import board_service
+                await board_service.create_snapshot(db, lesson.id, force=True)
+            except Exception:
+                pass
         if lesson is not None and lesson.status not in {"completed", "abandoned"}:
             lesson = await lessons_service.end_lesson(db, lesson, "room_ended")
+
+    # Mark room document ended too.
+    room_doc = (await db.execute(select(RoomDocument).where(RoomDocument.room_id == room.id))).scalar_one_or_none()
+    if room_doc is not None:
+        room_doc.status = "completed"
+        room_doc.updated_at = utcnow()
+        db.add(room_doc)
 
     now = utcnow()
     room.status = RoomStatus.COMPLETED

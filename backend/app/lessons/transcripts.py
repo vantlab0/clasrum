@@ -91,9 +91,17 @@ async def append_transcript_entry(
     stamp = started_at or utcnow()
 
     last_error: IntegrityError | None = None
+    room_id = None
+    try:
+        from app.db.models import Room
+        from sqlalchemy import select as _select
+        room_id = await db.scalar(_select(Room.id).where(Room.lesson_id == lesson_id))
+    except Exception:
+        room_id = None
     for _attempt in range(MAX_SEQUENCE_RETRIES):
         entry = LessonTranscriptEntry(
             lesson_id=lesson_id,
+            room_id=room_id,
             transcript_id=transcript.id,
             sequence=0,
             speaker=speaker,

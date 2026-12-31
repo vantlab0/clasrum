@@ -25,7 +25,7 @@ class RoomsScreen extends StatefulWidget {
 
   final AppConfig config;
   final AppStorage storage;
-  final void Function(String lessonId)? onStartLesson;
+  final void Function(String lessonId, {String? roomId})? onStartLesson;
 
   @override
   State<RoomsScreen> createState() => _RoomsScreenState();
@@ -428,12 +428,27 @@ class _RoomsScreenState extends State<RoomsScreen> {
       );
       if (response.statusCode != 200) throw _apiError(response);
       final data = _decodeBody(response);
-      final lessonId = (data['lesson_id'] as String?) ??
-          ((data['lesson'] as Map?)?['id'] as String?);
       await _loadRooms();
-      if (lessonId != null && lessonId.isNotEmpty && mounted) {
-        widget.onStartLesson?.call(lessonId);
-      }
+      if (!mounted) return;
+      // Ensure room-owned tutor session is started for room mode.
+      try {
+        await http.post(
+          widget.config.apiUri('/rooms/$roomId/ai/start'),
+          headers: await _authHeaders(),
+        );
+      } catch (_) {}
+      if (!mounted) return;
+      final roomMap = (data['room'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{...room, 'id': roomId, 'status': 'live'};
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RoomParticipantScreen(
+            config: widget.config,
+            storage: widget.storage,
+            room: roomMap,
+          ),
+        ),
+      );
+      await _loadRooms();
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
@@ -460,7 +475,6 @@ class _RoomsScreenState extends State<RoomsScreen> {
 
   Future<void> _openRoom(Map<String, dynamic> room) async {
     final status = (room['status'] as String? ?? '').trim().toLowerCase();
-    final lessonId = (room['lesson_id'] as String? ?? '').trim();
     final role = await _myRole(room);
     if (!mounted) return;
     final hostId = (room['host_student_id'] as String? ?? '').trim();
@@ -468,24 +482,31 @@ class _RoomsScreenState extends State<RoomsScreen> {
     final isLive = status == 'live';
     final ended = status == 'ended' || status == 'completed' || status == 'cancelled';
 
-    if (isHost && lessonId.isNotEmpty && (isLive || ended)) {
-      // Continue/reopen the host lesson into the live classroom.
-      try {
-        final token = widget.storage.token;
-        await http.post(
-          widget.config.apiUri('/lessons/$lessonId/resume'),
-          headers: <String, String>{
-            'Content-Type': 'application/json',
-            if (token != null && token.isNotEmpty) 'Authorization': 'Bearer $token',
-          },
-        );
-      } catch (_) {}
+    if (isHost && (isLive || ended)) {
+      // Room-owned classroom (independent from 1:1 lessons).
+      if (isLive) {
+        try {
+          await http.post(
+            widget.config.apiUri('/rooms/${room['id']}/ai/start'),
+            headers: await _authHeaders(),
+          );
+        } catch (_) {}
+      }
       if (!mounted) return;
-      widget.onStartLesson?.call(lessonId);
+      await Navigator.of(context).push(
+        MaterialPageRoute<void>(
+          builder: (_) => RoomParticipantScreen(
+            config: widget.config,
+            storage: widget.storage,
+            room: room,
+          ),
+        ),
+      );
+      await _loadRooms();
       return;
     }
 
-    if (!isHost && lessonId.isNotEmpty && isLive) {
+    if (!isHost && isLive) {
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
           builder: (_) => RoomParticipantScreen(

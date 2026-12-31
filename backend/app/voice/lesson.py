@@ -904,10 +904,10 @@ class LessonVoiceSession:
                 tools=tool_schemas(),
                 voice=self.settings.effective_qwen_realtime_voice,
                 model=self.settings.effective_qwen_realtime_model,
-                input_sample_rate=self.settings.qwen_realtime_input_sample_rate,
-                output_sample_rate=self.settings.qwen_realtime_output_sample_rate,
+                input_sample_rate=self.settings.effective_qwen_realtime_input_sample_rate,
+                output_sample_rate=self.settings.effective_qwen_realtime_output_sample_rate,
                 turn_detection=self.settings.effective_qwen_realtime_turn_detection,
-                vad_silence_ms=self.settings.qwen_realtime_vad_silence_ms,
+                vad_silence_ms=self.settings.effective_qwen_realtime_vad_silence_ms,
                 vad_threshold=self.settings.qwen_realtime_vad_threshold,
                 kickoff_text=kickoff,
             )
@@ -2670,6 +2670,9 @@ class LessonVoiceHub:
         self.lock = asyncio.Lock()
         self.board = BoardService(publisher=self)
         self._lease_sweeper_task: asyncio.Task[None] | None = None
+        self.room_tutor = None  # lazy RoomTutorController
+        self.room_tutor_sessions: dict[str, Any] = {}
+        self.room_tutor_tasks: dict[str, asyncio.Task[None]] = {}
 
     def _ensure_lease_sweeper(self) -> None:
         if self._lease_sweeper_task is None or self._lease_sweeper_task.done():
@@ -2713,6 +2716,66 @@ class LessonVoiceHub:
         self.board = board
         board.set_publisher(self)
 
+    def get_room_tutor(self):
+        if self.room_tutor is None:
+            from app.voice.room_tutor import RoomTutorController
+            self.room_tutor = RoomTutorController(self)
+        return self.room_tutor
+
+    def get_room_tutor_session(self, room_id: str):
+        return self.room_tutor_sessions.get(room_id)
+
+    async def start_room_tutor_session(self, room_id: str, *, settings=None):
+        existing = self.room_tutor_sessions.get(room_id)
+        if existing is not None:
+            closed = getattr(existing, 'closed', None)
+            if closed is not None and not closed.is_set():
+                return existing
+            # stale
+            self.room_tutor_sessions.pop(room_id, None)
+            self.room_tutor_tasks.pop(room_id, None)
+        from app.config import get_settings
+        from app.voice.room_lesson import RoomLessonVoiceSession
+        settings = settings or get_settings()
+        # resolve lesson_id
+        async with session_scope() as db:
+            from app.db.models import Room as _Room
+            room = await db.get(_Room, room_id)
+            if room is None or not room.lesson_id:
+                raise ValueError('room has no lesson')
+            lesson_id = room.lesson_id
+        # Room path is independent. If a legacy 1:1 lesson WS session is active on same lesson, log it.
+        existing_socket = self.sockets.get(str(lesson_id))
+        if existing_socket is not None and not getattr(existing_socket, '_headless', False):
+            logger.warning('room tutor starting while legacy lesson session exists (room path independent) room=%s lesson=%s', room_id, lesson_id)
+
+        session = RoomLessonVoiceSession(
+            room_id=room_id,
+            lesson_id=lesson_id,
+            hub=self,
+            settings=settings,
+            websocket=None,
+            _headless=True,
+        )
+        self.room_tutor_sessions[room_id] = session
+        task = asyncio.create_task(session.run_headless(), name=f'room-tutor-{room_id}')
+        self.room_tutor_tasks[room_id] = task
+        return session
+
+    async def stop_room_tutor_session(self, room_id: str, *, reason: str = 'room_ended') -> bool:
+        session = self.room_tutor_sessions.get(room_id)
+        if session is None:
+            return False
+        try:
+            await session.stop(reason=reason)
+        except Exception:
+            pass
+        task = self.room_tutor_tasks.pop(room_id, None)
+        if task is not None:
+            task.cancel()
+        self.room_tutor_sessions.pop(room_id, None)
+        return True
+
     async def room_id_for_lesson(self, lesson_id: str) -> str | None:
         cached = self.lesson_room_cache.get(lesson_id)
         if cached is not None:
@@ -2734,14 +2797,20 @@ class LessonVoiceHub:
             self.lesson_room_cache[lesson_id] = room_id
         return room_id
 
-    async def register_room_participant(self, room_id: str, session: Any) -> None:
+    async def register_room_connection(self, room_id: str, session: Any) -> None:
         async with self.lock:
             self.room_participants.setdefault(room_id, {})[session.connection_id] = session
-        # Best-effort: let the live tutor know a participant joined.
-        try:
-            await self.notify_room_participant_joined(room_id, session)
-        except Exception:
-            logger.debug("room participant join notify failed room=%s", room_id, exc_info=True)
+        # Best-effort: let the live tutor know a non-host participant joined.
+        role = str(getattr(session, "role", "participant") or "participant")
+        if role != "host":
+            try:
+                await self.notify_room_participant_joined(room_id, session)
+            except Exception:
+                logger.debug("room participant join notify failed room=%s", room_id, exc_info=True)
+
+    async def register_room_participant(self, room_id: str, session: Any) -> None:
+        # Backward-compatible alias.
+        await self.register_room_connection(room_id, session)
 
     async def notify_room_participant_joined(self, room_id: str, participant_session: Any) -> None:
         """Tell the active host lesson that a room participant joined."""
@@ -2764,7 +2833,7 @@ class LessonVoiceHub:
         except Exception:
             logger.debug("lesson participant join notify failed lesson=%s", lesson_id, exc_info=True)
 
-    async def unregister_room_participant(self, room_id: str, connection_id: str) -> None:
+    async def unregister_room_connection(self, room_id: str, connection_id: str) -> None:
         async with self.lock:
             members = self.room_participants.get(room_id)
             if not members:
@@ -2772,6 +2841,9 @@ class LessonVoiceHub:
             members.pop(connection_id, None)
             if not members:
                 self.room_participants.pop(room_id, None)
+
+    async def unregister_room_participant(self, room_id: str, connection_id: str) -> None:
+        await self.unregister_room_connection(room_id, connection_id)
 
     async def broadcast_room_event(self, room_id: str, payload: dict[str, Any]) -> None:
         members = list((self.room_participants.get(room_id) or {}).values())
@@ -2793,16 +2865,19 @@ class LessonVoiceHub:
             return
         await self.broadcast_room_event(room_id, payload)
 
-    async def close_room_participants(self, room_id: str, *, reason: str = "room_ended") -> None:
+    async def close_room_connections(self, room_id: str, *, reason: str = "room_ended") -> None:
         members = list((self.room_participants.get(room_id) or {}).values())
-        for participant in members:
+        for conn in members:
             try:
-                await participant.close(reason=reason)
+                await conn.close(reason=reason)
             except Exception:
                 pass
         async with self.lock:
             self.room_participants.pop(room_id, None)
             self.speaking_leases.pop(room_id, None)
+
+    async def close_room_participants(self, room_id: str, *, reason: str = "room_ended") -> None:
+        await self.close_room_connections(room_id, reason=reason)
 
     def _speaking_state(self, room_id: str) -> dict[str, Any]:
         lease = self.speaking_leases.get(room_id)
@@ -2967,6 +3042,17 @@ class LessonVoiceHub:
         await self.broadcast_speaking_state(room_id)
         return True
 
+    async def force_release_speaking(self, *, room_id: str) -> bool:
+        async with self.lock:
+            current = await self._load_db_lease(room_id)
+            if current is None:
+                self.speaking_leases.pop(room_id, None)
+                return False
+            await self._delete_db_lease(room_id, lease_id=current.lease_id)
+            self.speaking_leases.pop(room_id, None)
+        await self.broadcast_speaking_state(room_id)
+        return True
+
     async def expire_speaking_if_needed(self, room_id: str) -> None:
         now = datetime.now(timezone.utc)
         expired = False
@@ -3063,26 +3149,36 @@ class LessonVoiceHub:
         )
 
     async def publish_board_event(self, lesson_id: str, event: dict[str, Any]) -> None:
+        """Publish a committed board event to all room subscribers.
+
+        Room mode: broadcast to all room WS connections (host + participants) as
+        the single shared stream. The host lesson socket (if present, legacy/1:1)
+        also receives the event so personal lessons still work. Clients must dedupe
+        by event_id/sequence.
+        """
+        if event.get("transient"):
+            payload = {"type": "drawing.lifecycle", "event": event}
+        else:
+            payload = {MSG_TYPE: MSG_BOARD_EVENT, "event": event}
+
+        # Primary: all room connections (host + participants) see the same event.
+        room_id = await self.room_id_for_lesson(lesson_id)
+        if room_id:
+            await self.broadcast_room_event(room_id, payload)
+
+        # Legacy/1:1: direct lesson socket (host personal lesson, no room).
         session = self.sockets.get(lesson_id)
         if session is not None:
             if event.get("transient"):
-                # Progressive-drawing lifecycle signals are not board mutations;
-                # keep them on the dedicated client channel.
-                await _send_json(
-                    session.websocket,
-                    {"type": "drawing.lifecycle", "event": event},
-                )
+                await _send_json(session.websocket, payload)
             else:
-                await session.send_board_event(event)
-        # Fan out to room participants (separate sockets, no host duplication).
-        if event.get("transient"):
-            await self.broadcast_to_room_for_lesson(
-                lesson_id, {"type": "drawing.lifecycle", "event": event}
-            )
-        else:
-            await self.broadcast_to_room_for_lesson(
-                lesson_id, {MSG_TYPE: MSG_BOARD_EVENT, "event": event}
-            )
+                # Avoid obvious duplicate when the same host is also on room WS;
+                # harmless if it happens (sequence-dedupe on client).
+                if not room_id:
+                    await session.send_board_event(event)
+                else:
+                    # Still deliver to lesson socket for backward compat during migration.
+                    await session.send_board_event(event)
 
     async def publish_board_snapshot(self, lesson_id: str, envelope: dict[str, Any]) -> None:
         session = self.sockets.get(lesson_id)

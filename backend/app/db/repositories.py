@@ -198,9 +198,6 @@ async def list_lessons(
     conditions = [Lesson.student_id == student_id]
     if status:
         conditions.append(Lesson.status == status)
-    total = (
-        await db.execute(select(func.count(Lesson.id)).where(*conditions))
-    ).scalar_one()
     result = await db.execute(
         select(Lesson)
         .where(*conditions)
@@ -208,10 +205,13 @@ async def list_lessons(
             Lesson.last_activity_at.desc().nulls_last(),
             Lesson.created_at.desc(),
         )
-        .limit(limit)
-        .offset(offset)
     )
-    return list(result.scalars().all()), int(total)
+    rows = [
+        l for l in result.scalars().all()
+        if not ((l.session_metadata or {}).get('classroom_mode') == 'room' or (l.session_metadata or {}).get('room_owned'))
+    ]
+    total = len(rows)
+    return rows[offset:offset + limit], int(total)
 
 
 async def update_lesson(db: AsyncSession, lesson: Lesson, **fields: Any) -> Lesson:

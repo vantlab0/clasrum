@@ -29,6 +29,8 @@ class StudentToolbar extends StatelessWidget {
     this.canSubmitBoard = false,
     this.submittingBoard = false,
     this.onSubmitBoard,
+    this.showEndCall = false,
+    this.onEndCall,
   });
 
   final StudentBoardController controller;
@@ -52,6 +54,10 @@ class StudentToolbar extends StatelessWidget {
   final bool canSubmitBoard;
   final bool submittingBoard;
   final VoidCallback? onSubmitBoard;
+
+  /// Red end-call button (host / 1:1 owner only).
+  final bool showEndCall;
+  final VoidCallback? onEndCall;
 
   static const List<(StudentTool, IconData, String)> _tools = <(StudentTool, IconData, String)>[
     (StudentTool.pen, Icons.edit_outlined, 'Pen'),
@@ -95,6 +101,10 @@ class StudentToolbar extends StatelessWidget {
                           ),
                           const SizedBox(width: 6),
                           _buildMicButton(),
+                          if (showEndCall) ...[
+                            const SizedBox(width: 6),
+                            _endCallButton(),
+                          ],
                           const SizedBox(width: 6),
                         ] else ...<Widget>[
                           _iconButton(
@@ -112,7 +122,16 @@ class StudentToolbar extends StatelessWidget {
                             ),
                           Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6),
-                            child: _buildMicButton(),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                _buildMicButton(),
+                                if (showEndCall) ...[
+                                  const SizedBox(width: 6),
+                                  _endCallButton(),
+                                ],
+                              ],
+                            ),
                           ),
                           for (final tool in _tools.skip(1))
                             _iconButton(
@@ -153,6 +172,28 @@ class StudentToolbar extends StatelessWidget {
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _endCallButton() {
+    return Tooltip(
+      message: 'End session',
+      child: GestureDetector(
+        onTap: onEndCall,
+        child: Container(
+          width: 44,
+          height: 44,
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          decoration: BoxDecoration(
+            color: const Color(0xFFD64545),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: Colors.white.withValues(alpha: 0.18)),
+          ),
+          child: const Center(
+            child: Icon(Icons.call_end, size: 22, color: Colors.white),
           ),
         ),
       ),

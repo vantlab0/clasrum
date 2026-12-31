@@ -226,6 +226,7 @@ class LessonTranscriptEntry(IdMixin, Base):
     lesson_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
     )
+    room_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     transcript_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("lesson_transcripts.id", ondelete="CASCADE"), nullable=False
     )
@@ -251,6 +252,7 @@ class LessonBoardEvent(IdMixin, Base):
     lesson_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
     )
+    room_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     event_id: Mapped[str] = mapped_column(String(64), nullable=False)
     sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     type: Mapped[str] = mapped_column(String(48), nullable=False)
@@ -272,6 +274,7 @@ class LessonBoardSnapshot(IdMixin, Base):
     lesson_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("lessons.id", ondelete="CASCADE"), nullable=False
     )
+    room_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     revision: Mapped[int] = mapped_column(Integer, nullable=False)
     last_sequence: Mapped[int] = mapped_column(Integer, nullable=False)
     document: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
@@ -505,6 +508,20 @@ class RoomSpeakingLease(Base):
     acquired_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
+
+
+class RoomDocument(IdMixin, TimestampMixin, Base):
+    """Room-owned classroom document (separate from 1:1 lessons)."""
+    __tablename__ = "room_documents"
+
+    room_id: Mapped[str] = mapped_column(String(36), ForeignKey("rooms.id", ondelete="CASCADE"), nullable=False, unique=True)
+    host_student_id: Mapped[str] = mapped_column(String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    topic: Mapped[str] = mapped_column(String(500), default="Room lesson", nullable=False)
+    subject: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    last_board_sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    board_revision: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    session_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
 class Course(IdMixin, TimestampMixin, Base):
     """A student's learning course (topic library root). Owned by one student."""

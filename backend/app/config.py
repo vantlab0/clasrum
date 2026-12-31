@@ -110,6 +110,17 @@ class Settings(BaseSettings):
     #: Provider reconnects attempted within one lesson before giving up.
     qwen_realtime_max_reconnect_attempts: int = 3
 
+    # --- Legacy/production env aliases (backend/.env compatibility) --------
+    # These names exist in deployed env files; keep them as aliases.
+    qwen_base_url: str = ""
+    qwen_realtime_url: str = ""
+    qwen_model: str = ""
+    qwen_voice: str = ""
+    qwen_input_sample_rate: int = 0
+    qwen_output_sample_rate: int = 0
+    qwen_turn_detection: str = ""
+    qwen_vad_silence_ms: int = 0
+
     # --- Grok Live Voice (legacy fallback) ---------------------------------
     # Kept for rollback/fallback. Qwen realtime is preferred when configured.
     grok_live_api_key: str = ""
@@ -252,14 +263,18 @@ class Settings(BaseSettings):
     def effective_qwen_realtime_base_url(self) -> str:
         return (
             self.qwen_realtime_base_url
+            or self.qwen_realtime_url
+            or self.qwen_base_url
             or os.getenv("QWEN_REALTIME_URL", "")
             or os.getenv("QWEN_REALTIME_BASE_URL", "")
+            or os.getenv("QWEN_BASE_URL", "")
         ).strip()
 
     @property
     def effective_qwen_realtime_model(self) -> str:
         return (
             self.qwen_realtime_model
+            or self.qwen_model
             or os.getenv("QWEN_REALTIME_MODEL", "")
             or os.getenv("QWEN_MODEL", "")
             or "qwen-audio-3.1-realtime-flash"
@@ -269,6 +284,7 @@ class Settings(BaseSettings):
     def effective_qwen_realtime_voice(self) -> str:
         return (
             self.qwen_realtime_voice
+            or self.qwen_voice
             or os.getenv("QWEN_REALTIME_VOICE", "")
             or os.getenv("QWEN_VOICE", "")
             or "Eric_v3.1"
@@ -278,10 +294,23 @@ class Settings(BaseSettings):
     def effective_qwen_realtime_turn_detection(self) -> str:
         return (
             self.qwen_realtime_turn_detection
+            or self.qwen_turn_detection
             or os.getenv("QWEN_REALTIME_TURN_DETECTION", "")
             or os.getenv("QWEN_TURN_DETECTION", "")
             or "smart_turn_v2"
         ).strip()
+
+    @property
+    def effective_qwen_realtime_input_sample_rate(self) -> int:
+        return int(self.qwen_realtime_input_sample_rate or self.qwen_input_sample_rate or 16000)
+
+    @property
+    def effective_qwen_realtime_output_sample_rate(self) -> int:
+        return int(self.qwen_realtime_output_sample_rate or self.qwen_output_sample_rate or 24000)
+
+    @property
+    def effective_qwen_realtime_vad_silence_ms(self) -> int:
+        return int(self.qwen_realtime_vad_silence_ms or self.qwen_vad_silence_ms or 700)
 
     @property
     def qwen_configured(self) -> bool:

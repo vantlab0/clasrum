@@ -6,6 +6,9 @@ from fastapi import APIRouter
 from app.contracts import dtos
 from app.core.deps import CurrentStudent, DbSession
 from app.rooms import service as rooms_service
+from app.rooms import board as room_board
+from app.db.models import Lesson
+from app.lessons.board_reads import get_board_snapshot
 
 router = APIRouter(prefix="/rooms", tags=["rooms"])
 
@@ -115,3 +118,67 @@ async def list_room_members(
     db: DbSession,
 ) -> dtos.RoomMembersResponse:
     return await rooms_service.list_members(db, student, room_id)
+
+@router.get("/{room_id}/board")
+async def get_room_board(
+    room_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+):
+    """Room-scoped board snapshot (shared classroom board)."""
+    room = await rooms_service.get_room_for_user(db, student, room_id)
+    board = await room_board.get_room_board_or_404(db, room, include_events=True)
+    return {"room_id": room.id, "lesson_id": room.lesson_id, "board": board}
+
+
+@router.get("/{room_id}/replay")
+async def get_room_replay(
+    room_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+):
+    """Room replay state: shared board snapshot + transcript cursor."""
+    room = await rooms_service.get_room_for_user(db, student, room_id)
+    return await room_board.get_room_replay_state(db, room)
+
+@router.get("/{room_id}/tutor")
+async def get_room_tutor_state(
+    room_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+):
+    """Room tutor state (shared classroom AI session)."""
+    await rooms_service.get_room_for_user(db, student, room_id)
+    from app.voice.router import get_hub
+    hub = get_hub()
+    state = await hub.get_room_tutor().get_state(room_id)
+    return {"room_id": state.room_id, "lesson_id": state.lesson_id, "active": state.active, "provider": state.provider}
+
+
+@router.post("/{room_id}/ai/start")
+async def start_room_ai(
+    room_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+):
+    """Start the room-owned tutor session (host only). Transitional: requires room to be started (has lesson)."""
+    room = await rooms_service.get_room_for_host(db, student, room_id)
+    if not room.lesson_id:
+        room, _lesson, _detail = await rooms_service.start_room(db, student, room_id)
+    from app.voice.router import get_hub
+    hub = get_hub()
+    session = await hub.start_room_tutor_session(room.id)
+    return {"room_id": room.id, "lesson_id": room.lesson_id, "started": True, "active": True}
+
+@router.post("/{room_id}/ai/stop")
+async def stop_room_ai(
+    room_id: str,
+    student: CurrentStudent,
+    db: DbSession,
+):
+    """Stop the room active tutor session (host only). Transitional control plane."""
+    room = await rooms_service.get_room_for_host(db, student, room_id)
+    from app.voice.router import get_hub
+    hub = get_hub()
+    stopped = await hub.get_room_tutor().stop(room.id, reason="host_stopped")
+    return {"room_id": room.id, "stopped": stopped}
