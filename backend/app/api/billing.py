@@ -559,7 +559,7 @@ async def billing_history(
 
 @router.get("/usage-summary")
 async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any]:
-    """Per-student token usage totals across tutoring/live sessions."""
+    """Per-student Qwen token usage totals across live sessions."""
     from app.db.models import ProviderUsageRecord
 
     settings = get_settings()
@@ -581,6 +581,15 @@ async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any
         )
     ).one()
 
+    duration_row = (
+        await db.execute(
+            select(
+                func.coalesce(func.sum(BillingSession.seconds_billed), 0),
+                func.count(BillingSession.id),
+            ).where(BillingSession.student_id == student.id)
+        )
+    ).one()
+
     by_provider_rows = (
         await db.execute(
             select(
@@ -598,19 +607,37 @@ async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any
         )
     ).all()
 
+    input_tokens = int(row[3] or 0)
+    output_tokens = int(row[4] or 0)
+    in_rate = int(settings.qwen_input_usd_cents_per_million_tokens or 0)
+    out_rate = int(settings.qwen_output_usd_cents_per_million_tokens or 0)
+    # Real calculation: USD cents = tokens * cents_per_million / 1_000_000
+    input_cost_cents = (input_tokens * in_rate) / 1_000_000 if in_rate > 0 else 0.0
+    output_cost_cents = (output_tokens * out_rate) / 1_000_000 if out_rate > 0 else 0.0
+    total_cost_usd = (input_cost_cents + output_cost_cents) / 100.0
+
+    total_seconds = int(duration_row[0] or 0)
+    hours = total_seconds // 3600
+    minutes = (total_seconds % 3600) // 60
+    seconds = total_seconds % 60
+    duration_hms = f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
     return {
         "totals": {
             "records": int(row[0] or 0),
             "lessons": int(row[1] or 0),
             "live_sessions": int(row[2] or 0),
-            "input_tokens": int(row[3] or 0),
-            "output_tokens": int(row[4] or 0),
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
             "total_tokens": int(row[5] or 0),
             "input_text_tokens": int(row[6] or 0),
             "input_audio_tokens": int(row[7] or 0),
             "output_text_tokens": int(row[8] or 0),
             "output_audio_tokens": int(row[9] or 0),
             "cost_minor_usd_cents": int(row[10] or 0),
+            "duration_seconds": total_seconds,
+            "duration_hms": duration_hms,
+            "calculated_cost_usd": total_cost_usd,
         },
         "by_provider": [
             {
@@ -625,15 +652,11 @@ async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any
             for r in by_provider_rows
         ],
         "rates": {
-            "grok_input_usd_cents_per_million_tokens": settings.grok_input_usd_cents_per_million_tokens,
-            "grok_output_usd_cents_per_million_tokens": settings.grok_output_usd_cents_per_million_tokens,
-            "grok_estimated_cost_per_minute_usd_cents": settings.grok_estimated_cost_per_minute_usd_cents,
-            "qwen_input_usd_cents_per_million_tokens": settings.qwen_input_usd_cents_per_million_tokens,
-            "qwen_output_usd_cents_per_million_tokens": settings.qwen_output_usd_cents_per_million_tokens,
+            "qwen_input_usd_cents_per_million_tokens": in_rate,
+            "qwen_output_usd_cents_per_million_tokens": out_rate,
         },
         "currency": "USD",
     }
-
 
 # ---------------------------------------------------------------------------
 # Admin

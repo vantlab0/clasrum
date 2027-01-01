@@ -667,6 +667,7 @@ class RoomLessonVoiceSession:
     _noise_gate: AdaptiveNoiseGate = field(default_factory=AdaptiveNoiseGate)
     _recent_level: float = 0.0
     _student_turn_open: bool = False
+    _student_wait_task: asyncio.Task[None] | None = None
     board_envelope: dict[str, Any] = field(default_factory=dict)
     board_events: list[Any] = field(default_factory=list)
     transcript_cursor: int = 0
@@ -1298,7 +1299,8 @@ class RoomLessonVoiceSession:
             # Only in manual mode (turn_detection null) does a submitted stop
             # commit.
             if mtype == CLIENT_AUDIO_START:
-                self._student_turn_open = True
+                self._cancel_student_wait_timeout()
+            self._student_turn_open = True
             if mtype == CLIENT_AUDIO_STOP:
                 self._student_turn_open = False
                 provider_vad = False
@@ -1704,6 +1706,7 @@ class RoomLessonVoiceSession:
                         "turn_detection": "server_vad",
                     },
                 )
+                self._schedule_student_wait_timeout()
         room_id = await self._ensure_room_id()
         entry = {
             "id": uuid.uuid4().hex,
@@ -2081,6 +2084,40 @@ class RoomLessonVoiceSession:
         task = asyncio.create_task(self._keep_teaching_watchdog(response_id), name=f"teach-watchdog-{response_id}")
         self.continuation_watchdogs[key] = task
         task.add_done_callback(lambda _t, k=key: self.continuation_watchdogs.pop(k, None))
+
+    def _cancel_student_wait_timeout(self) -> None:
+        task = self._student_wait_task
+        self._student_wait_task = None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _schedule_student_wait_timeout(self, seconds: float = 10.0) -> None:
+        self._cancel_student_wait_timeout()
+        async def _wait() -> None:
+            try:
+                await asyncio.sleep(seconds)
+                if self.closed.is_set() or self.lesson_finished:
+                    return
+                if self._student_turn_open or self.active_response_id is not None:
+                    return
+                if not self._last_tutor_text_was_question:
+                    return
+                self._last_tutor_text_was_question = False
+                logger.info("student wait timeout lesson=%s - continuing", self.lesson_id)
+                await _send_json(
+                    self.websocket,
+                    {
+                        MSG_TYPE: MSG_MIC_LOCK,
+                        "lesson_id": self.lesson_id,
+                        "reason": "student_timeout",
+                    },
+                )
+                await self._request_realtime_response(reason="student_wait_timeout")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.debug("student wait timeout failed", exc_info=True)
+        self._student_wait_task = asyncio.create_task(_wait(), name=f"student-wait-{self.lesson_id}")
 
     async def _keep_teaching_watchdog(self, response_id: str) -> None:
         try:

@@ -1306,26 +1306,12 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final totals = (data['totals'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
-    final rates = (data['rates'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
-    final byProvider = ((data['by_provider'] as List?) ?? const []).cast<Object?>();
-
-    String fmtInt(dynamic v) {
-      final n = (v as num?)?.toInt() ?? 0;
-      final s = n.toString();
-      final buf = StringBuffer();
-      for (var i = 0; i < s.length; i++) {
-        final pos = s.length - i;
-        buf.write(s[i]);
-        if (pos > 1 && pos % 3 == 1) buf.write(',');
-      }
-      return buf.toString();
-    }
-
-    String fmtRate(dynamic centsPerMillion) {
-      final c = (centsPerMillion as num?)?.toDouble() ?? 0;
-      final usdPerToken = c / 100.0 / 1000000.0;
-      if (usdPerToken == 0) return '${c.toStringAsFixed(0)}¢ / 1M tokens (not set)';
-      return '${c.toStringAsFixed(2)}¢ / 1M (\$${usdPerToken.toStringAsFixed(8)}/token)';
+    final costUsd = (totals['calculated_cost_usd'] as num?)?.toDouble() ?? 0.0;
+    final duration = (totals['duration_hms'] as String?) ?? '00:00:00';
+    String fmtPrice(double v) {
+      // Show at least 5 decimal places when needed.
+      final fixed = v.toStringAsFixed(5);
+      return '\$$fixed';
     }
 
     if (!mounted) return;
@@ -1336,7 +1322,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return Dialog(
           backgroundColor: Colors.white.withValues(alpha: 0.78),
           elevation: 0,
-          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: BorderSide(color: Colors.white.withValues(alpha: 0.90)),
@@ -1346,65 +1332,23 @@ class _HomeScreenState extends State<HomeScreen> {
             child: BackdropFilter(
               filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
               child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Expanded(
-                            child: Text('Live session usage', style: TextStyle(color: AppColors.ink, fontSize: 18, fontWeight: FontWeight.w700)),
-                          ),
-                          IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close, color: AppColors.darkGraphite)),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      _usageRow('Live sessions', fmtInt(totals['live_sessions'])),
-                      _usageRow('Lessons', fmtInt(totals['lessons'])),
-                      _usageRow('Total tokens', fmtInt(totals['total_tokens'])),
-                      _usageRow('Input tokens', fmtInt(totals['input_tokens'])),
-                      _usageRow('Output tokens', fmtInt(totals['output_tokens'])),
-                      _usageRow('Input text / audio', '${fmtInt(totals['input_text_tokens'])} / ${fmtInt(totals['input_audio_tokens'])}'),
-                      _usageRow('Output text / audio', '${fmtInt(totals['output_text_tokens'])} / ${fmtInt(totals['output_audio_tokens'])}'),
-                      _usageRow('Recorded cost', '\$${(((totals['cost_minor_usd_cents'] as num?)?.toInt() ?? 0) / 100).toStringAsFixed(2)}'),
-                      const SizedBox(height: 14),
-                      const Text('Token cost (configured)', style: TextStyle(color: AppColors.ink, fontSize: 14, fontWeight: FontWeight.w600)),
-                      const SizedBox(height: 6),
-                      _usageRow('Grok input', fmtRate(rates['grok_input_usd_cents_per_million_tokens'])),
-                      _usageRow('Grok output', fmtRate(rates['grok_output_usd_cents_per_million_tokens'])),
-                      _usageRow('Qwen input', fmtRate(rates['qwen_input_usd_cents_per_million_tokens'])),
-                      _usageRow('Qwen output', fmtRate(rates['qwen_output_usd_cents_per_million_tokens'])),
-                      _usageRow('Grok fallback', '${rates['grok_estimated_cost_per_minute_usd_cents'] ?? 0}¢ / minute'),
-                      if (byProvider.isNotEmpty) ...[
-                        const SizedBox(height: 14),
-                        const Text('By provider / model', style: TextStyle(color: AppColors.ink, fontSize: 14, fontWeight: FontWeight.w600)),
-                        const SizedBox(height: 6),
-                        for (final item in byProvider)
-                          if (item is Map)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Container(
-                                padding: const EdgeInsets.all(10),
-                                decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.55),
-                                  borderRadius: BorderRadius.circular(12),
-                                  border: Border.all(color: Colors.white.withValues(alpha: 0.80)),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text('${item['provider'] ?? ''} · ${item['model'] ?? ''}', style: const TextStyle(color: AppColors.ink, fontSize: 12, fontWeight: FontWeight.w600)),
-                                    const SizedBox(height: 4),
-                                    Text('Total ${fmtInt(item['total_tokens'])}  (in ${fmtInt(item['input_tokens'])} / out ${fmtInt(item['output_tokens'])})', style: const TextStyle(color: AppColors.darkGraphite, fontSize: 12)),
-                                  ],
-                                ),
-                              ),
-                            ),
+                padding: const EdgeInsets.fromLTRB(22, 20, 22, 22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        const Expanded(
+                          child: Text('Session usage', style: TextStyle(color: AppColors.ink, fontSize: 18, fontWeight: FontWeight.w700)),
+                        ),
+                        IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close, color: AppColors.darkGraphite)),
                       ],
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 10),
+                    _usageRow('Total price', fmtPrice(costUsd)),
+                    _usageRow('Duration', duration),
+                  ],
                 ),
               ),
             ),
