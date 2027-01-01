@@ -609,12 +609,23 @@ async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any
 
     input_tokens = int(row[3] or 0)
     output_tokens = int(row[4] or 0)
-    in_rate = int(settings.qwen_input_usd_cents_per_million_tokens or 0)
-    out_rate = int(settings.qwen_output_usd_cents_per_million_tokens or 0)
-    # Real calculation: USD cents = tokens * cents_per_million / 1_000_000
-    input_cost_cents = (input_tokens * in_rate) / 1_000_000 if in_rate > 0 else 0.0
-    output_cost_cents = (output_tokens * out_rate) / 1_000_000 if out_rate > 0 else 0.0
-    total_cost_usd = (input_cost_cents + output_cost_cents) / 100.0
+    input_text_tokens = int(row[6] or 0)
+    input_audio_tokens = int(row[7] or 0)
+    output_text_tokens = int(row[8] or 0)
+    output_audio_tokens = int(row[9] or 0)
+
+    # Real Qwen pricing (Alibaba Cloud Singapore, qwen-audio-3.1-realtime-flash)
+    # Per 1,500,000 tokens: text in $0.345, text out $1.05, audio in $1.395, audio out $2.805
+    # Use modality breakdown when available; fall back to total input/output as text.
+    if (input_text_tokens + input_audio_tokens + output_text_tokens + output_audio_tokens) > 0:
+        total_cost_usd = (
+            (input_text_tokens * 0.345 / 1_500_000)
+            + (input_audio_tokens * 1.395 / 1_500_000)
+            + (output_text_tokens * 1.05 / 1_500_000)
+            + (output_audio_tokens * 2.805 / 1_500_000)
+        )
+    else:
+        total_cost_usd = (input_tokens * 0.345 / 1_500_000) + (output_tokens * 1.05 / 1_500_000)
 
     total_seconds = int(duration_row[0] or 0)
     hours = total_seconds // 3600
@@ -652,8 +663,12 @@ async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any
             for r in by_provider_rows
         ],
         "rates": {
-            "qwen_input_usd_cents_per_million_tokens": in_rate,
-            "qwen_output_usd_cents_per_million_tokens": out_rate,
+            "text_input_usd_per_1_5m_tokens": 0.345,
+            "text_output_usd_per_1_5m_tokens": 1.05,
+            "audio_input_usd_per_1_5m_tokens": 1.395,
+            "audio_output_usd_per_1_5m_tokens": 2.805,
+            "model": "qwen-audio-3.1-realtime-flash",
+            "region": "Alibaba Cloud Singapore",
         },
         "currency": "USD",
     }
