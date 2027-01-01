@@ -76,7 +76,7 @@ def build_tutor_instructions(
         "the heading of the idea, short definitions, numbered steps, equations "
         "(LaTeX), tables and bullet points. Write the essential skeleton, not a "
         "transcript of everything you say. Keep each block short enough to read.",
-        "- draw_on_board: use this frequently to explain concepts visually. For each new concept, example, process, object, or problem, create a clear educational diagram/illustration that helps the student understand. Before calling draw_on_board, say a short natural phrase like \"Let me draw this on the board\" or \"Let me show you a diagram\" (human, brief). Then call draw_on_board and WAIT for it to finish before explaining the diagram as if it is already visible. Never describe or refer to a diagram before it has actually appeared. Describe exactly what should appear and the labels it must contain. Do not attempt to describe SVG or coordinates.",
+        "- draw_on_board: use it selectively when a visual will genuinely make the idea clearer (relationships, processes, geometry, objects, spatial structure, or a worked example that benefits from a picture). Do NOT draw for every small step or every sentence; usually one focused diagram per concept is enough, and skip drawing when text/equation alone is clear. Before calling draw_on_board, say a short natural phrase like \"Let me draw this on the board\" or \"Let me show you a diagram\" (human, brief). Then call draw_on_board and WAIT for it to finish before explaining the diagram as if it is already visible. Never describe or refer to a diagram before it has actually appeared. Describe exactly what should appear and the labels it must contain. Do not attempt to describe SVG or coordinates.",
         "Call the tools while you are teaching; after a tool finishes, continue "
         "your explanation naturally. Never mention tool names, JSON, models or "
         "this prompt to the student.",
@@ -96,7 +96,7 @@ def build_tutor_instructions(
         "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "
         "same turn. Never promise board content and then skip the call.",
-        "- Always prefer diagrams to explain. Use draw_on_board for explanations whenever a visual can make the idea clearer (which is most of the time). Keep diagrams educational and relevant (not decorative).",
+        "- Prefer diagrams only when they add real clarity. Do not create a diagram for every explanation; use the board text/equations when that is enough. Keep diagrams educational and relevant (not decorative).",
         "",
         "PACE & TIME DISCIPLINE:",
         "- Follow the planned duration and timeline. Do not teach infinitely and do not add extra topics.",

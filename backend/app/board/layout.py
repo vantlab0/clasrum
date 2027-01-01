@@ -60,9 +60,9 @@ TEXT_COLUMN_WIDTH = 0.62
 #: Preferred width for a standalone illustration.
 VISUAL_COLUMN_WIDTH = 0.42
 #: Gap between unrelated elements.
-ELEMENT_GAP = 0.016
+ELEMENT_GAP = 0.010
 #: Extra gap inserted between two teaching sections.
-SECTION_GAP = 0.032
+SECTION_GAP = 0.020
 #: Gap between two horizontal writing regions.
 REGION_GAP = 0.06
 #: Right margin kept after the newest region.
@@ -74,7 +74,7 @@ MIN_HEIGHT = MIN_WORLD_HEIGHT
 #: A heading must leave at least this much room below it in its column for the
 #: content it introduces; otherwise it moves to the next region instead of
 #: being stranded at the bottom with its body text on the right.
-MIN_HEADING_FOLLOW_HEIGHT = 0.16
+MIN_HEADING_FOLLOW_HEIGHT = 0.10
 #: A single teaching block never needs more than this width; wider content is
 #: scaled into the board instead of shrinking the text.
 MAX_WIDTH = 3.2
@@ -170,12 +170,12 @@ class LayoutProfile:
         h = height if math.isfinite(height) and height > 0 else 600.0
         if h <= 520:
             return cls("mobile_landscape", w, h, 1.15, 0.74, 0.025, 0.055,
-                       0.012, 0.024, 10.5, 15.0, 40.0, 0.12, 1.18)
+                       0.008, 0.018, 10.5, 15.0, 40.0, 0.12, 1.18)
         if w >= 1200 and h >= 700:
             return cls("desktop", w, h, 1.0, 0.62, 0.035, 0.045,
-                       0.016, 0.032, 10.0, 14.0, 120.0, 0.0, 1.12)
+                       0.010, 0.020, 10.0, 14.0, 120.0, 0.0, 1.12)
         return cls("tablet", w, h, 1.05, 0.66, 0.035, 0.045,
-                   0.015, 0.030, 10.5, 15.0, 52.0, 0.06, 1.14)
+                   0.009, 0.018, 10.5, 15.0, 52.0, 0.06, 1.14)
 
     def apply_to(self, config: "LayoutConfig") -> "LayoutConfig":
         return replace(

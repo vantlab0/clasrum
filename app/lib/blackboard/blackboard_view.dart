@@ -981,15 +981,22 @@ class _BoardPainter extends CustomPainter {
       // (shell+defs+completed <g> groups) inside the reserved region as it
       // arrives. This is the "true streaming" render path.
       final streamSvg = controller.drawingStreamSvg;
+      final streamFallbackSvg = controller.drawingStreamFallbackSvg;
       final hasStreamPreview = streamSvg != null && controller.drawingStreamRegion != null;
-      final hasVisibleStreamContent = hasStreamPreview && streamSvg.toLowerCase().contains('<g');
-      final streamDecoded = hasVisibleStreamContent && SvgPictureCache.instance.get(streamSvg) != null;
+      final hasVisibleStreamContent = hasStreamPreview &&
+          (streamSvg.toLowerCase().contains('<g') ||
+              (streamFallbackSvg?.toLowerCase().contains('<g') ?? false));
+      final streamDecoded = hasVisibleStreamContent &&
+          (SvgPictureCache.instance.get(streamSvg) != null ||
+              (streamFallbackSvg != null &&
+                  SvgPictureCache.instance.get(streamFallbackSvg) != null));
       if (hasStreamPreview) {
         _paintSvgStreamPreview(
           canvas,
           streamSvg,
           controller.drawingStreamRegion!,
           transform,
+          fallbackSvg: streamFallbackSvg,
         );
       }
 
@@ -2277,11 +2284,16 @@ class _BoardPainter extends CustomPainter {
     ui.Canvas canvas,
     String svg,
     BoardRect rect,
-    BoardTransform transform,
-  ) {
+    BoardTransform transform, {
+    String? fallbackSvg,
+  }) {
     if (svg.trim().isEmpty) return;
     SvgPictureCache.instance.request(svg);
-    final decoded = SvgPictureCache.instance.get(svg);
+    var decoded = SvgPictureCache.instance.get(svg);
+    if (decoded == null && fallbackSvg != null && fallbackSvg.trim().isNotEmpty) {
+      SvgPictureCache.instance.request(fallbackSvg);
+      decoded = SvgPictureCache.instance.get(fallbackSvg);
+    }
     if (decoded == null) return; // will repaint when decoded
 
     final topLeft = transform.toPixels(rect.topLeft);

@@ -60,6 +60,7 @@ class BlackboardController extends ChangeNotifier {
   // top-level groups as the model streams. Rendered in the reserved region
   // until the final svg_illustration event is committed.
   String? _drawingStreamSvg;
+  String? _drawingStreamFallbackSvg;
   String? _drawingStreamRequestId;
   BoardRect? _drawingStreamRegion;
 
@@ -148,6 +149,8 @@ class BlackboardController extends ChangeNotifier {
 
   /// Partial SVG being streamed for the in-progress drawing (null when none).
   String? get drawingStreamSvg => _drawingStreamSvg;
+  /// Last decoded partial SVG to keep on screen while a newer partial decodes.
+  String? get drawingStreamFallbackSvg => _drawingStreamFallbackSvg;
   BoardRect? get drawingStreamRegion => _drawingStreamRegion ?? _waitingPenRegion;
 
   /// Whether the waiting pen is in a subtle retry/error state (drawing failed).
@@ -503,8 +506,14 @@ class BlackboardController extends ChangeNotifier {
             completed.kind == BoardEventType.svgIllustration) &&
         (_waitingPenElementId == null ||
             _waitingPenElementId == completed.elementId)) {
-      final keepPreview = false;
+      // For SVG illustrations, keep the stream preview until the final SVG
+      // is decoded and the painter can hand off without a blank frame.
+      final keepPreview = completed.kind == BoardEventType.svgIllustration &&
+          _drawingStreamSvg != null;
       _clearWaitingPen(keepStreamPreview: keepPreview);
+      if (keepPreview) {
+        _scheduleStreamPreviewHandoff();
+      }
     }
     // The handwriting pen leaves when the followed element finishes revealing.
     if (_writingPenElementId == completed?.elementId) {
@@ -513,7 +522,7 @@ class BlackboardController extends ChangeNotifier {
     // Ambient ticking exists only for the waiting pen or optional draw-plan
     // motion; once nothing is revealing and no waiting pen remains, stop it
     // so the ticker can never spin forever.
-    if (_waitingPenRegion == null && !_scheduler.isAnimating) {
+    if (_waitingPenRegion == null && _drawingStreamSvg == null && !_scheduler.isAnimating) {
       _scheduler.stopAmbient();
     }
     _pump();
@@ -524,8 +533,36 @@ class BlackboardController extends ChangeNotifier {
     // Real drawing content arriving retires the waiting pen immediately.
     if (event.kind == BoardEventType.drawPlan ||
         event.kind == BoardEventType.svgIllustration) {
-      final keepPreview = false;
-      _clearWaitingPen(keepStreamPreview: keepPreview);
+      // Keep the streaming preview visible until the final element can be
+      // painted reliably (decoded SVG / ready plan). This avoids the
+      // preview-vanishes-then-final-appears glitch.
+      final finalSvg = event.kind == BoardEventType.svgIllustration
+          ? event.payload['svg']?.toString()
+          : null;
+      if (finalSvg != null && finalSvg.trim().isNotEmpty) {
+        final old = _drawingStreamSvg;
+        if (old != null && old != finalSvg && SvgPictureCache.instance.get(old) != null) {
+          _drawingStreamFallbackSvg = old;
+        }
+        _drawingStreamSvg = finalSvg;
+        _drawingStreamRequestId ??= event.elementId;
+        final region = BoardRect.tryParse(event.payload['region']);
+        if (region != null) {
+          _drawingStreamRegion = region;
+          _waitingPenRegion = null;
+        }
+        _waitingPenTimeout?.cancel();
+        _waitingPenTimeout = null;
+        _waitingPenFailed = false;
+        _waitingPenElementId = event.elementId;
+        // Ensure the final SVG is decoding so handoff is seamless.
+        SvgPictureCache.instance.request(finalSvg);
+        _scheduleStreamPreviewHandoff();
+      } else {
+        // Non-SVG drawing (plan) or missing svg: drop preview but keep calm.
+        _clearWaitingPen(keepStreamPreview: false);
+      }
+
       // A plan with optional subtle motion needs the ambient ticker to keep
       // repainting; static illustrations do not.
       if (event.kind == BoardEventType.drawPlan) {
@@ -549,6 +586,7 @@ class BlackboardController extends ChangeNotifier {
     _waitingPenFailed = false;
     if (!keepStreamPreview) {
       _drawingStreamSvg = null;
+      _drawingStreamFallbackSvg = null;
       _drawingStreamRequestId = null;
       _drawingStreamRegion = null;
     }
@@ -556,15 +594,35 @@ class BlackboardController extends ChangeNotifier {
     if (had) notifyListeners();
   }
 
-  void _scheduleStreamPreviewClear() {
+  /// Clears the streaming preview only after the final SVG is decoded (or after
+  /// a bounded fallback) so the board never flashes empty between preview and
+  /// the committed svg element.
+  void _scheduleStreamPreviewHandoff({int attempt = 0}) {
     final svg = _drawingStreamSvg;
-    Future<void>.delayed(const Duration(seconds: 2), () {
+    if (svg == null) return;
+    final decoded = SvgPictureCache.instance.get(svg);
+    final failed = SvgPictureCache.instance.hasFailed(svg);
+    if (decoded != null || failed || attempt >= 40) {
+      // Give the painter one frame to show the final element before removing
+      // the overlay preview.
+      Future<void>.delayed(const Duration(milliseconds: 32), () {
+        if (_disposed) return;
+        if (_drawingStreamSvg != svg) return;
+        _drawingStreamSvg = null;
+        _drawingStreamFallbackSvg = null;
+        _drawingStreamRequestId = null;
+        _drawingStreamRegion = null;
+        if (_waitingPenRegion == null && !_scheduler.isAnimating) {
+          _scheduler.stopAmbient();
+        }
+        notifyListeners();
+      });
+      return;
+    }
+    Future<void>.delayed(const Duration(milliseconds: 50), () {
       if (_disposed) return;
-      if (_drawingStreamSvg == null || _drawingStreamSvg != svg) return;
-      _drawingStreamSvg = null;
-      _drawingStreamRequestId = null;
-      _drawingStreamRegion = null;
-      notifyListeners();
+      if (_drawingStreamSvg != svg) return;
+      _scheduleStreamPreviewHandoff(attempt: attempt + 1);
     });
   }
 
@@ -572,6 +630,12 @@ class BlackboardController extends ChangeNotifier {
   /// message. Reserves the region immediately and starts the waiting pen.
   void notifyDrawingRequested({String? requestId, BoardRect? region}) {
     if (_disposed) return;
+    // A new drawing request supersedes any stale preview from a previous one.
+    if (requestId != null && requestId != _drawingStreamRequestId) {
+      _drawingStreamSvg = null;
+      _drawingStreamFallbackSvg = null;
+      _drawingStreamRegion = null;
+    }
     _waitingPenRequestId = requestId;
     _waitingPenFailed = false;
     _waitingPenRegion = region ?? _waitingPenRegion;
@@ -608,6 +672,10 @@ class BlackboardController extends ChangeNotifier {
   void notifyDrawingStream({String? requestId, String? svgPartial, BoardRect? region}) {
     if (_disposed) return;
     if (svgPartial == null || svgPartial.trim().isEmpty) return;
+    final old = _drawingStreamSvg;
+    if (old != null && old != svgPartial && SvgPictureCache.instance.get(old) != null) {
+      _drawingStreamFallbackSvg = old;
+    }
     _drawingStreamRequestId = requestId ?? _drawingStreamRequestId;
     _drawingStreamSvg = svgPartial;
     if (region != null) {
@@ -615,6 +683,8 @@ class BlackboardController extends ChangeNotifier {
       _waitingPenRegion ??= region;
     }
     _waitingPenFailed = false;
+    // Decode early so the next paint can swap without a blank frame.
+    SvgPictureCache.instance.request(svgPartial);
     // Keep ambient scheduler alive so the painter repaints as frames arrive.
     _scheduler.startAmbient();
     notifyListeners();
