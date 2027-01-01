@@ -387,6 +387,7 @@ class SvgDrawingService:
     @staticmethod
     def _cache_key(request: DrawingRequest) -> str:
         parts = [
+            "v2-semi-realistic-labels-thin",  # prompt/style version
             request.concept.strip().lower(),
             request.drawing_instruction.strip().lower(),
             request.visual_style,
