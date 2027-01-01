@@ -31,6 +31,7 @@ import '../subscription/subscription_screen.dart';
 import 'ai_audio_playback.dart';
 import 'device_orientation.dart';
 import 'widgets/tutor_avatar_overlay.dart';
+import 'widgets/tutor_avatar_bridge.dart';
 import 'mic_capture_gate.dart';
 import 'push_to_talk.dart';
 import 'student_board_controller.dart';
@@ -854,11 +855,19 @@ class _LiveScreenState extends State<LiveScreen>
       case RealtimeMessageType.audioDone:
         final audioDoneResponseId = message.responseId;
         debugPrint('[LiveScreen] audio.done response=$audioDoneResponseId');
+        TutorAvatarBridge.instance.send({'type': 'audio_done', 'responseId': audioDoneResponseId});
+        if (_useWebViewAvatarAudio) {
+          setState(() { _webAvatarSpeaking = false; _tutorAudioLevel = 0.0; });
+        }
         _audioPlayback.markDone(responseId: audioDoneResponseId);
         _boardSync.onAudioDone(audioDoneResponseId);
         break;
       case RealtimeMessageType.audioTruncated:
         _boardSync.cancelResponse(_responseIdFromPayload(message.payload));
+        TutorAvatarBridge.instance.send({'type': 'audio_interrupt'});
+        if (_useWebViewAvatarAudio) {
+          setState(() { _webAvatarSpeaking = false; _tutorAudioLevel = 0.0; });
+        }
         unawaited(_audioPlayback.interrupt(
           interruptedResponseId: _responseIdFromPayload(message.payload),
           keepNewer: true,
@@ -887,6 +896,10 @@ class _LiveScreenState extends State<LiveScreen>
             _boardSync.cancelResponse(snap.responseId);
           }
           _boardSync.cancelResponse(interruptedId);
+          TutorAvatarBridge.instance.send({'type': 'audio_interrupt'});
+          if (_useWebViewAvatarAudio) {
+            setState(() { _webAvatarSpeaking = false; _tutorAudioLevel = 0.0; });
+          }
           unawaited(_audioPlayback.interrupt(
             interruptedResponseId: interruptedId,
             keepNewer: false,
@@ -1384,7 +1397,9 @@ class _LiveScreenState extends State<LiveScreen>
     // Scale hints are ignored: the board has no zoom, only horizontal camera.
   }
 
+  bool _webAvatarSpeaking = false;
   bool get _isAiPlaybackActive =>
+      _webAvatarSpeaking ||
       _audioPlayback.state == AiPlaybackState.playing ||
       _audioPlayback.state == AiPlaybackState.buffering;
 
@@ -1418,6 +1433,8 @@ class _LiveScreenState extends State<LiveScreen>
 
   final Set<String> _loggedAudioResponseIds = <String>{};
 
+  bool get _useWebViewAvatarAudio => kIsWeb || defaultTargetPlatform == TargetPlatform.android;
+
   Future<void> _enqueueAudioDelta(RealtimeMessage message) async {
     final data = message.audioData;
     if (data == null || data.isEmpty) return;
@@ -1434,6 +1451,26 @@ class _LiveScreenState extends State<LiveScreen>
         '[LiveScreen] audio.delta response=$responseId sequence=${message.audioSequence} bytes=${data.length}',
       );
     }
+
+    // v2 true lip-sync: WebView avatar plays audio (single output) on web+Android.
+    if (_useWebViewAvatarAudio) {
+      TutorAvatarBridge.instance.send({
+        'type': 'audio_chunk',
+        'pcm16': data,
+        'sampleRate': message.audioSampleRate ?? 24000,
+        'sequence': message.audioSequence,
+        'responseId': _responseIdFromPayload(message.payload),
+      });
+      // Keep UI state roughly in sync since native playback is bypassed.
+      if (!_webAvatarSpeaking) {
+        setState(() {
+          _webAvatarSpeaking = true;
+          _tutorAudioLevel = 0.6;
+        });
+      }
+      return;
+    }
+
     // Avatar lip-sync level comes from AiAudioPlaybackController at feed
     // time (audio actually being played), not from incoming chunks here.
     try {
@@ -1583,6 +1620,8 @@ class _LiveScreenState extends State<LiveScreen>
           _boardSync.cancelResponse(snap.responseId);
         }
         _boardSync.cancelResponse(activeRid);
+        TutorAvatarBridge.instance.send({'type': 'audio_interrupt'});
+        if (_useWebViewAvatarAudio) { if (mounted) setState(() { _webAvatarSpeaking = false; _tutorAudioLevel = 0.0; }); }
         await _audioPlayback.interrupt(keepNewer: false);
         await widget.client.interrupt(keepMicUnlocked: true);
       } else {
@@ -3076,6 +3115,19 @@ class _LiveScreenState extends State<LiveScreen>
               ),
             ),
 
+
+          Positioned(
+            left: 4,
+            bottom: MediaQuery.of(context).padding.bottom + 48,
+            child: IgnorePointer(
+              ignoring: true,
+              child: TutorAvatarOverlay(
+                level: _tutorAudioLevel,
+                speaking: _isAiPlaybackActive,
+                size: _boardProfile.avatarSizePx,
+              ),
+            ),
+          ),
 
           // Centered one-time microphone modal. Placed last so it draws on
           // top of the blackboard and avatar. It appears as soon as the
