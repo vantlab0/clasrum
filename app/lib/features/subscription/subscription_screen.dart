@@ -1525,6 +1525,16 @@ class SubscriptionRequiredDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final reset = _resetLabel;
+    final isConcurrent = reason == 'concurrent_session' || reason == 'active_session_exists';
+    final title = isConcurrent ? 'Session already active' : 'Tutoring time ended';
+    final body = isConcurrent
+        ? 'Your previous lesson session is still closing. Please wait a moment and try again.'
+        : (reset != null
+            ? 'Your membership allowance resets on $reset. Buy more time to continue now.'
+            : 'Buy more tutoring time to continue. Your board and lesson history are saved.');
+    final primary = isConcurrent ? 'Try again' : 'Get more time';
+    final secondary = isConcurrent ? 'Close' : 'End session';
+    final icon = isConcurrent ? Icons.sync_problem_outlined : Icons.timer_outlined;
     return Dialog(
       backgroundColor: Colors.white.withValues(alpha: 0.92),
       elevation: 0,
@@ -1544,14 +1554,14 @@ class SubscriptionRequiredDialog extends StatelessWidget {
                   color: const Color(0xFF111111),
                   borderRadius: BorderRadius.circular(16),
                 ),
-                child: const Icon(Icons.timer_outlined, color: Colors.white, size: 24),
+                child: Icon(icon, color: Colors.white, size: 24),
               ),
             ),
             const SizedBox(height: 14),
-            const Text(
-              'Tutoring time ended',
+            Text(
+              title,
               textAlign: TextAlign.center,
-              style: TextStyle(
+              style: const TextStyle(
                 color: Color(0xFF111111),
                 fontSize: 18,
                 fontWeight: FontWeight.w800,
@@ -1559,9 +1569,7 @@ class SubscriptionRequiredDialog extends StatelessWidget {
             ),
             const SizedBox(height: 6),
             Text(
-              reset != null
-                  ? 'Your membership allowance resets on $reset. Buy more time to continue now.'
-                  : 'Buy more tutoring time to continue. Your board and lesson history are saved.',
+              body,
               textAlign: TextAlign.center,
               style: const TextStyle(
                 color: Color(0xFF636366),
@@ -1579,17 +1587,17 @@ class SubscriptionRequiredDialog extends StatelessWidget {
                   foregroundColor: Colors.white,
                   shape: const StadiumBorder(),
                 ),
-                child: const Text(
-                  'Get more time',
-                  style: TextStyle(fontWeight: FontWeight.w700),
+                child: Text(
+                  primary,
+                  style: const TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
             ),
             TextButton(
               onPressed: onDone,
-              child: const Text(
-                'End session',
-                style: TextStyle(color: Color(0xFF636366), fontSize: 12.5),
+              child: Text(
+                secondary,
+                style: const TextStyle(color: Color(0xFF636366), fontSize: 12.5),
               ),
             ),
           ],

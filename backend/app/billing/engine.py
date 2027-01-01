@@ -112,13 +112,43 @@ async def preflight(
     if summary.active_session_id is not None:
         other = await db.get(BillingSession, summary.active_session_id)
         if other is not None and other.status in {STATUS_ACTIVE, STATUS_PAUSED}:
-            return SessionStart(
-                allowed=False,
-                reason=REASON_CONCURRENT,
-                remaining_seconds=summary.total_seconds,
-                subscription_seconds=summary.subscription_seconds,
-                prepaid_seconds=summary.prepaid_seconds,
+            cutoff = utcnow() - timedelta(seconds=max(30, int(settings.billing_orphan_timeout_seconds)))
+            last = _as_aware(other.last_tick_at) or _as_aware(other.started_at) or cutoff
+            if last < cutoff:
+                logger.warning(
+                    "billing stale active session auto-reconciled student=%s session=%s last_tick=%s",
+                    student_id, other.id, other.last_tick_at,
+                )
+                await end_session(
+                    db, other.id, settings, reason=REASON_SERVER_RESTART, now=utcnow()
+                )
+                await db.execute(
+                    update(BillingSession)
+                    .where(BillingSession.id == other.id)
+                    .values(status=STATUS_ORPHANED)
+                )
+                await db.flush()
+                summary = await wallet.wallet_summary(db, student_id)
+            else:
+                return SessionStart(
+                    allowed=False,
+                    reason=REASON_CONCURRENT,
+                    remaining_seconds=summary.total_seconds,
+                    subscription_seconds=summary.subscription_seconds,
+                    prepaid_seconds=summary.prepaid_seconds,
+                )
+        else:
+            # Dangling wallet pointer; clear it so the student is not stuck.
+            await db.execute(
+                update(BillingWallet)
+                .where(
+                    BillingWallet.student_id == student_id,
+                    BillingWallet.active_session_id == summary.active_session_id,
+                )
+                .values(active_session_id=None, version=BillingWallet.version + 1)
             )
+            await db.flush()
+            summary = await wallet.wallet_summary(db, student_id)
     if summary.total_seconds < int(settings.billing_min_start_seconds):
         return SessionStart(
             allowed=False,
