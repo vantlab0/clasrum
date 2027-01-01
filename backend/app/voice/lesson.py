@@ -1814,38 +1814,6 @@ class LessonVoiceSession:
                 }
             )
         output = self.tool_results.get(call.call_id)
-        if output is None and call.name == DRAW_TOOL_NAME and call.call_id not in self.detached_draws:
-            # Illustrations are slow (a separate Qwen request). Acknowledge
-            # immediately so Grok keeps teaching, and let the drawing land on
-            # the board asynchronously instead of muting the tutor for 30s+.
-            self.detached_draws.add(call.call_id)
-            output = json.dumps(
-                {
-                    "ok": True,
-                    "status": "drawing",
-                    "message": (
-                        "Illustration queued. It will appear on the board "
-                        "shortly; keep teaching without waiting."
-                    ),
-                }
-            )[:MAX_TOOL_RESULT_CHARS]
-            self.tool_results[call.call_id] = output
-            realtime = self.realtime
-            if realtime is not None and realtime.is_connected:
-                try:
-                    await realtime.send_tool_output(
-                        call.call_id, output, request_continuation=False
-                    )
-                except Exception:  # pragma: no cover
-                    logger.warning(
-                        "draw ack delivery failed lesson=%s", self.lesson_id, exc_info=True
-                    )
-            self.completed_calls.add(call.call_id)
-            await self._maybe_continue(call.response_id)
-            task = asyncio.create_task(self._run_detached_draw(call))
-            self.tool_tasks.add(task)
-            task.add_done_callback(self.tool_tasks.discard)
-            return
         if output is None:
             try:
                 async with session_scope() as db:

@@ -714,19 +714,29 @@ class BoardTools:
 
         try:
             result = await self.drawing.generate(request, on_partial_svg=_on_partial_svg)
-        finally:
+        except Exception:
             if provisional is not None:
                 layout.release_world_region(lesson_id, provisional)
+            raise
 
         if provisional is None:
             # No region was free; place the finished illustration now.
+            aspect = _viewbox_aspect(result.view_box)
+            base_h = 0.74 if args.detail == "detailed" else 0.66
+            height = clamp_world_height(base_h)
+            width = height * aspect
+            min_w = layout.TEXT_COLUMN_WIDTH
+            max_w = layout.TEXT_COLUMN_WIDTH * 2.1
+            width = clamp_world_width(max(min_w, min(width, max_w)))
+            if width >= min_w and aspect > 0:
+                height = clamp_world_height(min(0.82, max(height, width / aspect)))
             async with layout.board_layout_lock(lesson_id):
                 document = await self.board.reconstruct_document(db, lesson_id)
                 manager = layout.BlackboardLayoutManager(document)
                 try:
                     provisional, _ = manager.place_visual(
-                        width=max(layout.TEXT_COLUMN_WIDTH, layout.VISUAL_COLUMN_WIDTH * 2),
-                        height=0.72,
+                        width=width,
+                        height=height,
                         group_id=f"draw:{drawing_id}",
                     )
                 except layout.LayoutNoSpaceError:
@@ -736,63 +746,60 @@ class BoardTools:
                         "message": "no room for the illustration; continue teaching",
                         "retryable": True,
                     }
+                # No prior reservation existed; treat as a normal placement.
+                layout.reserve_world_region(lesson_id, provisional)
 
+        # Keep the final diagram in the SAME reserved region as the preview so
+        # it doesn't jump to a new column after streaming.
         aspect = _viewbox_aspect(result.view_box)
-        # Diagrams should be large and readable: 1-2 columns wide, tall on board.
-        base_h = 0.74 if args.detail == "detailed" else 0.66
-        height = clamp_world_height(base_h)
-        width = height * aspect
-        # Ensure at least one full column wide; allow up to ~2 columns.
-        min_w = layout.TEXT_COLUMN_WIDTH
-        max_w = layout.TEXT_COLUMN_WIDTH * 2.1
-        width = clamp_world_width(max(min_w, min(width, max_w)))
-        # If width was clamped up, keep height proportional within bounds.
-        if width >= min_w and aspect > 0:
-            height = clamp_world_height(min(0.82, max(height, width / aspect)))
+        rect = provisional
+        width = rect.w
+        height = rect.h
+        if aspect > 0 and width > 0 and height > 0:
+            # Fit the SVG aspect inside the reserved box (same top-left).
+            fit_h = width / aspect
+            if fit_h <= height:
+                height = fit_h
+            else:
+                width = height * aspect
+            rect = layout.Rect(rect.x, rect.y, width, height)
 
-        async with layout.board_layout_lock(lesson_id):
-            document = await self.board.reconstruct_document(db, lesson_id)
-            manager = layout.BlackboardLayoutManager(
-                document,
-                extra_occupied=layout.active_reservations(lesson_id),
-            )
-            try:
-                rect, region = manager.place_visual(
-                    width=width,
-                    height=height,
-                    group_id=f"draw:{drawing_id}",
-                )
-            except layout.LayoutNoSpaceError:
-                return {
-                    "ok": False,
-                    "error": "no_board_space",
-                    "message": "no room for the illustration; continue teaching",
-                    "retryable": True,
+        try:
+            async with layout.board_layout_lock(lesson_id):
+                # Release the reservation right before committing the real event
+                # (the event itself will occupy the space in the document).
+                layout.release_world_region(lesson_id, provisional)
+                payload = {
+                    "coordinate_space": "world",
+                    "position": {"x": rect.x, "y": rect.y},
+                    "size": {"w": rect.w, "h": rect.h},
+                    "region": rect.as_payload(),
+                    "svg": result.svg_content,
+                    "view_box": result.view_box,
+                    "content_hash": result.content_hash,
+                    "element_count": result.element_count,
+                    "drawing_id": result.drawing_id,
+                    "title": args.title or args.description[:120],
+                    "alt": args.title or args.description[:300],
+                    "turn_keywords": [],
+                    "cached": result.cached,
+                    "group_id": f"draw:{drawing_id}",
                 }
-            payload = {
-                "coordinate_space": "world",
-                "position": {"x": rect.x, "y": rect.y},
-                "size": {"w": rect.w, "h": rect.h},
-                "region": rect.as_payload(),
-                "svg": result.svg_content,
-                "view_box": result.view_box,
-                "content_hash": result.content_hash,
-                "element_count": result.element_count,
-                "drawing_id": result.drawing_id,
-                "title": args.title or args.description[:120],
-                "alt": args.title or args.description[:300],
-                "turn_keywords": [],
-                "cached": result.cached,
-                "group_id": f"draw:{drawing_id}",
-            }
-            record = await self.board.append_event(
-                db,
-                lesson_id,
-                EVENT_SVG_ILLUSTRATION,
-                payload,
-                source=source,
-                animate=animate,
-            )
+                record = await self.board.append_event(
+                    db,
+                    lesson_id,
+                    EVENT_SVG_ILLUSTRATION,
+                    payload,
+                    source=source,
+                    animate=animate,
+                )
+        except Exception:
+            # Best-effort cleanup if commit failed after release.
+            layout.release_world_region(lesson_id, provisional)
+            raise
+        finally:
+            # Idempotent safety net (no-op if already released).
+            layout.release_world_region(lesson_id, provisional)
             if student_id and tokens_before is not None:
                 from app.billing import usage as billing_usage
                 from app.config import get_settings
