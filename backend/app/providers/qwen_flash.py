@@ -164,10 +164,11 @@ class QwenFlashProvider:
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
             "messages": request.messages(),
-            # Qwen 3.7 Flash thinking mode off: SVG authoring must start
-            # immediately with no reasoning preamble.
-            "enable_thinking": False,
         }
+        # Qwen 3.7 Flash thinking mode off: SVG authoring must start
+        # immediately with no reasoning preamble.
+        if "flash" in str(self.model).lower():
+            payload["enable_thinking"] = False
         if request.json_schema is not None and request.response_mode == "json":
             payload["response_format"] = {"type": "json_object"}
         return payload
@@ -380,11 +381,13 @@ def build_model_provider(
     purpose: ModelPurpose = "drawing",
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> ModelProvider:
-    """Construct the Qwen Flash provider for a purpose."""
+    """Construct the Qwen provider for a purpose."""
     settings = settings or get_settings()
+    model = settings.drawing_model if purpose == "drawing" else settings.qwen_flash_model
     return QwenFlashProvider(
         settings,
         purpose=purpose,
+        model=model,
         transport=transport,
     )
 

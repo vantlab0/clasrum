@@ -150,7 +150,8 @@ class Settings(BaseSettings):
     notes_timeout_seconds: float = 120.0
     notes_max_transcript_chars: int = 60000
 
-    # --- DRAW (independent Qwen Flash request) ----------------------------
+    # --- DRAW (independent Qwen model request) ----------------------------
+    drawing_model: str = "qwen3.7-plus"  # SVG diagram generation model
     # Its own concurrency limit keeps one slow illustration from starving
     # other model requests.
     drawing_max_concurrency: int = 2
