@@ -36,16 +36,17 @@ def svg_content_hash(svg: str) -> str:
     return hashlib.sha256(svg.encode("utf-8")).hexdigest()
 
 
-#: High-contrast teaching colours for a white board.
+#: Bright, high-contrast teaching colours for a black board. No black, gray or
+#: white ever survives illustration normalization.
 BRIGHT_ILLUSTRATION_PALETTE: tuple[str, ...] = (
-    "#1A56DB",  # blue
-    "#DC2626",  # red
-    "#15803D",  # green
-    "#B45309",  # amber
-    "#7C3AED",  # violet
-    "#0891B2",  # cyan
-    "#C2410C",  # orange
-    "#0F766E",  # teal
+    "#00D9FF",  # cyan
+    "#FFD740",  # yellow
+    "#76FF03",  # green
+    "#FF6EC7",  # pink
+    "#9CC9E3",  # chalk blue
+    "#FFB300",  # amber
+    "#B388FF",  # violet
+    "#FF8A65",  # coral
 )
 _DARK_NAMED = frozenset(
     {"black", "gray", "grey", "dimgray", "dimgrey", "darkgray", "darkgrey", "currentcolor"}
@@ -78,32 +79,28 @@ def _parse_rgb(value: str) -> tuple[int, int, int] | None:
 
 
 def _is_dark_or_neutral(value: object) -> bool:
-    """True for colours that would be invisible/muddy on a white board.
+    """True for colours that would be invisible/muddy on a black board.
 
-    Very light/white colours are rejected. Dark/saturated colours are fine.
-    (Name kept for minimal churn; semantics are whiteboard-oriented now.)
+    Dark colours are rejected. Light chalk neutrals (white/off-white/light
+    gray) are allowed because the board is dark and the chalk style uses them.
     """
     raw = str(value or "").strip().lower()
     if not raw or raw in {"none", "transparent"} or raw.startswith("url("):
         return False
     name = raw.split()[0]
-    if name in _LIGHT_NAMED or name == "white":
-        return True
-    # 'black' is fine on whiteboard; keep it.
-    if name == "black":
+    if name in _LIGHT_NAMED:
         return False
+    if name in _DARK_NAMED:
+        return True
     rgb = _parse_rgb(raw)
     if rgb is None:
-        # Unknown named colors (e.g. currentcolor handled above) - leave alone.
         return False
-    r, g, b = rgb
     high, low = max(rgb), min(rgb)
-    luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-    # Too light to read on a white board.
-    if luma > 235:
+    # Too dark to read on a black board.
+    if high < 140:
         return True
-    # Very light low-saturation gray.
-    if (high - low) < 20 and luma > 210:
+    # Muddy/desaturated mid-tone gray.
+    if (high - low) < 28 and high < 200:
         return True
     return False
 
@@ -149,21 +146,9 @@ def _is_background_rect(element: ET.Element, viewbox: tuple[float, float]) -> bo
     if not covers:
         return False
     fill = element.attrib.get("fill")
-    # On a whiteboard, remove full-canvas backgrounds (white/light/none/missing-default-black).
-    if fill is None:
-        return True
-    raw = str(fill).strip().lower()
-    if raw in {"none", "transparent"}:
-        return True
-    if _is_dark_or_neutral(fill):
-        return True
-    # Also remove very dark full-canvas fills (blackboard-style SVGs).
-    rgb = _parse_rgb(raw)
-    if rgb is not None:
-        luma = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]
-        if luma < 35:
-            return True
-    return False
+    # Missing fill defaults to black; white/black/gray or none backgrounds are
+    # never wanted on a transparent board.
+    return fill is None or _is_dark_or_neutral(fill) or str(fill).strip().lower() == "none"
 
 
 def _normalize_style(value: str, counter: list[int]) -> str:

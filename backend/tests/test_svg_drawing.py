@@ -75,24 +75,21 @@ async def test_provider_failure_becomes_drawing_error() -> None:
         await service.generate(_request())
 
 
-def test_normalization_removes_background_and_light_ink() -> None:
+def test_normalization_removes_background_and_dark_ink() -> None:
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
-        '<rect x="0" y="0" width="800" height="500" fill="#FFFFFF"/>'
-        '<circle cx="100" cy="100" r="30" stroke="#f2f2ec" fill="#ffffff"/>'
-        '<line x1="0" y1="0" x2="1" y2="1" stroke="#1F1F1F"/>'
+        '<rect x="0" y="0" width="800" height="500" fill="#000000"/>'
+        '<circle cx="100" cy="100" r="30" stroke="#111111" fill="#333333"/>'
         "</svg>"
     )
     normalized = normalize_illustration_svg(svg)
     assert "<rect" not in normalized
-    assert "#f2f2ec" not in normalized.lower()
-    assert "#ffffff" not in normalized.lower()
-    # dark ink is fine on whiteboard
-    assert "#1F1F1F" in normalized
+    assert "#111111" not in normalized.lower()
+    assert "#333333" not in normalized
     assert "#" in normalized
 
 
-def test_normalization_remaps_light_chalk_neutrals_for_whiteboard() -> None:
+def test_normalization_keeps_light_chalk_neutrals() -> None:
     svg = (
         '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500">'
         '<line x1="10" y1="10" x2="90" y2="90" stroke="#f2f2ec" stroke-width="2"/>'
@@ -100,5 +97,5 @@ def test_normalization_remaps_light_chalk_neutrals_for_whiteboard() -> None:
         "</svg>"
     )
     normalized = normalize_illustration_svg(svg)
-    assert "#f2f2ec" not in normalized.lower()
-    assert "#d8d8d0" not in normalized.lower()
+    assert "#f2f2ec" in normalized
+    assert "#d8d8d0" in normalized

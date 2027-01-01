@@ -76,10 +76,10 @@ class BoardEventSource:
 
 
 CHALK_COLORS: dict[str, str] = {
-    "primary": "#1F1F1F",
-    "secondary": "#5F6368",
-    "blue": "#1A56DB",
-    "yellow": "#B45309",
-    "red": "#DC2626",
-    "green": "#15803D",
+    "primary": "#F2F0E8",
+    "secondary": "#A8A79E",
+    "blue": "#9CC9E3",
+    "yellow": "#E8D58C",
+    "red": "#E39C9C",
+    "green": "#A9D3A0",
 }
