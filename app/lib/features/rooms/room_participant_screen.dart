@@ -836,11 +836,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
               ),
             ),
             Positioned(
-              top: 72,
-              right: 16,
-              child: TutorAvatarOverlay(level: _speaking ? 0.7 : 0.0, speaking: _speaking, size: 120),
-            ),
-            Positioned(
               left: 0,
               right: 0,
               bottom: 8,

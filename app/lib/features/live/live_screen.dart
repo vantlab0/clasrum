@@ -3076,18 +3076,6 @@ class _LiveScreenState extends State<LiveScreen>
               ),
             ),
 
-          Positioned(
-            left: 4,
-            bottom: MediaQuery.of(context).padding.bottom + 48,
-            child: IgnorePointer(
-              ignoring: true,
-              child: TutorAvatarOverlay(
-                level: _tutorAudioLevel,
-                speaking: _isAiPlaybackActive,
-                size: _boardProfile.avatarSizePx,
-              ),
-            ),
-          ),
 
           // Centered one-time microphone modal. Placed last so it draws on
           // top of the blackboard and avatar. It appears as soon as the

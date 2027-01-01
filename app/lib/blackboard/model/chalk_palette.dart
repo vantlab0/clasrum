@@ -8,11 +8,11 @@ class ChalkPalette {
   const ChalkPalette._();
 
   /// Matte blackboard background.
-  static const Color board = Color(0xFF1A1C1A);
+  static const Color board = Color(0xFF0F0F0F);
 
   /// Frame/edge color around the board (kept for compatibility; not drawn).
-  static const Color frame = Color(0xFF1A1C1A);
-  static const Color frameInner = Color(0xFF1A1C1A);
+  static const Color frame = Color(0xFF0F0F0F);
+  static const Color frameInner = Color(0xFF0F0F0F);
 
   // -- teaching text chalk --------------------------------------------------
 
