@@ -1053,9 +1053,22 @@ class _BoardPainter extends CustomPainter {
     int layer,
     BoardRect visible,
   ) {
+    final streamSvg = controller.drawingStreamSvg;
+    final streamRegion = controller.drawingStreamRegion;
     // Visible-region query through the document's spatial index: a long
     // lesson never costs one full element scan per layer per frame.
     for (final element in document.elementsForLayerInRect(layer, visible)) {
+      // Avoid double diagram: while a streaming preview is active, hide the
+      // underlying svg illustration element in the same region (the preview is
+      // updated in place, including final SVG).
+      if (streamSvg != null &&
+          streamRegion != null &&
+          (element.kind == BoardEventType.svgIllustration || element.kind == BoardEventType.drawDiagram)) {
+        final box = element.declaredBounds ?? BoardBoundsEstimator.estimate(element);
+        if (box != null && box.intersects(streamRegion)) {
+          continue;
+        }
+      }
       final resolved = animations.resolvedPosition(
         element.elementId,
         element.position ?? BoardPoint.zero,
@@ -2417,23 +2430,13 @@ class _BoardPainter extends CustomPainter {
     bool failed = false,
   }) {
     // Seconds on the single board clock (not a separate ticker).
-    final t = animations.animationClock.inMicroseconds / 1000000.0;
-
-    // Map the reserved region through the live transform so the pen stays
-    // inside it while the camera moves. Regions are world coordinates.
+    // Map the reserved region through the live transform.
     final rect = transform.rectToPixels(region);
     final w = rect.width;
     final h = rect.height;
     final ox = rect.left;
     final oy = rect.top;
     if (w <= 0 || h <= 0) return;
-    // Keep every point inside the reserved region (inset margin).
-    final marginX = math.min(w * 0.12, 14.0);
-    final marginY = math.min(h * 0.18, 14.0);
-    final innerLeft = ox + marginX;
-    final innerRight = math.max(innerLeft, ox + w - marginX);
-    final innerTop = oy + marginY;
-    final innerBottom = math.max(innerTop, oy + h - marginY);
 
     if (failed) {
       // Subtle retry/error state: a muted small mark, never blocking.
@@ -2449,47 +2452,7 @@ class _BoardPainter extends CustomPainter {
       return;
     }
 
-    // Waiting animation: an organic monochrome shimmer. Soft white grain
-    // drifts through the reserved region on a slow, smooth field (sums of
-    // sines at different speeds), so it reads as a calm breathing texture
-    // rather than a spinner that never ends. Black and white only: white
-    // ink at varying alpha over the black board.
-    final step = math.max(7.0, math.min(w, h) / 18.0);
-    final cols = ((innerRight - innerLeft) / step).floor();
-    final rows = ((innerBottom - innerTop) / step).floor();
-    if (cols <= 0 || rows <= 0) return;
-    final spanX = innerRight - innerLeft;
-    final spanY = innerBottom - innerTop;
-    for (var row = 0; row <= rows; row++) {
-      for (var col = 0; col <= cols; col++) {
-        final nx = col / math.max(1, cols);
-        final ny = row / math.max(1, rows);
-        // Two drifting wave systems + a slow radial breath: values stay in
-        // [-1, 1] and change smoothly, so neighbours light up together.
-        final waveA =
-            math.sin(nx * 5.2 + t * 0.55 + math.sin(ny * 2.6 - t * 0.21));
-        final waveB =
-            math.cos(ny * 4.4 - t * 0.37 + math.sin(nx * 3.1 + t * 0.17));
-        final breath = math.sin(t * 0.45 + nx * 1.4 + ny * 1.2);
-        final field = (waveA * 0.5 + waveB * 0.4 + breath * 0.25);
-        // Sharpened positive lobe: most dots are near-invisible, the crest
-        // is a soft white glint -> organic sparkle, not a uniform grid.
-        final v = math.max(0.0, field);
-        final intensity = v * v * v;
-        if (intensity < 0.02) continue;
-        final center = Offset(
-          innerLeft + spanX * nx,
-          innerTop + spanY * ny,
-        );
-        canvas.drawCircle(
-          center,
-          0.9 + intensity * 2.4,
-          Paint()
-            ..color = Colors.white.withValues(alpha: 0.08 + intensity * 0.62)
-            ..style = PaintingStyle.fill,
-        );
-      }
-    }
+    // Organic shimmer removed (keeps board calm while drawing streams in).
   }
 
   /// Computes the handwriting-pen tip in CANVAS PIXELS for the element

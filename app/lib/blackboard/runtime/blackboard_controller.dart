@@ -504,6 +504,12 @@ class BlackboardController extends ChangeNotifier {
         (_waitingPenElementId == null ||
             _waitingPenElementId == completed.elementId)) {
       final keepPreview = completed.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
+      if (keepPreview) {
+        final p = completed.payloadParsed;
+        if (p is SvgIllustrationPayload && p.svg.trim().isNotEmpty) {
+          _drawingStreamSvg = p.svg; // update same preview to final SVG (no double/replacement)
+        }
+      }
       _clearWaitingPen(keepStreamPreview: keepPreview);
       if (keepPreview) {
         _scheduleStreamPreviewClear();
@@ -528,6 +534,12 @@ class BlackboardController extends ChangeNotifier {
     if (event.kind == BoardEventType.drawPlan ||
         event.kind == BoardEventType.svgIllustration) {
       final keepPreview = event.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
+      if (keepPreview) {
+        final p = event.payloadParsed;
+        if (p is SvgIllustrationPayload && p.svg.trim().isNotEmpty) {
+          _drawingStreamSvg = p.svg; // update same preview to final SVG
+        }
+      }
       _clearWaitingPen(keepStreamPreview: keepPreview);
       if (keepPreview) {
         _scheduleStreamPreviewClear();
