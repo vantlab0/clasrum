@@ -20,8 +20,6 @@ import '../../core/storage.dart';
 import '../live/ai_pcm_player.dart';
 import '../live/student_board_controller.dart';
 import '../live/student_toolbar.dart';
-import '../live/widgets/tutor_avatar_overlay.dart';
-import '../live/widgets/tutor_avatar_bridge.dart';
 
 class RoomParticipantScreen extends StatefulWidget {
   const RoomParticipantScreen({
@@ -391,34 +389,18 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
         final b64 = msg['data'] as String?;
         if (b64 != null && b64.isNotEmpty) {
           final sampleRate = (msg['sample_rate'] as num?)?.toInt() ?? 24000;
-          final useWebViewAvatarAudio = kIsWeb || defaultTargetPlatform == TargetPlatform.android;
-          if (useWebViewAvatarAudio) {
-            TutorAvatarBridge.instance.send({
-              'type': 'audio_chunk',
-              'pcm16': b64,
-              'sampleRate': sampleRate,
-              'responseId': msg['response_id']?.toString(),
-            });
-            if (mounted) setState(() => _speaking = true);
-          } else {
-            await _ensurePlayer(sampleRate);
-            final bytes = base64Decode(b64);
-            final dataBytes = bytes.buffer.asByteData();
-            final samples = Int16List(bytes.length ~/ 2);
-            for (var i = 0; i < samples.length; i++) {
-              samples[i] = dataBytes.getInt16(i * 2, Endian.little);
-            }
-            await _player.feed(samples);
+          await _ensurePlayer(sampleRate);
+          final bytes = base64Decode(b64);
+          final dataBytes = bytes.buffer.asByteData();
+          final samples = Int16List(bytes.length ~/ 2);
+          for (var i = 0; i < samples.length; i++) {
+            samples[i] = dataBytes.getInt16(i * 2, Endian.little);
           }
+          await _player.feed(samples);
         }
         break;
       case 'audio.done':
       case 'audio.truncated':
-        final useWebViewAvatarAudio = kIsWeb || defaultTargetPlatform == TargetPlatform.android;
-        if (useWebViewAvatarAudio) {
-          TutorAvatarBridge.instance.send({'type': msg['type'] == 'audio.truncated' ? 'audio_interrupt' : 'audio_done'});
-          if (mounted) setState(() => _speaking = false);
-        }
         await _player.stop();
         break;
       case 'teacher.state':
@@ -851,18 +833,6 @@ class _RoomParticipantScreenState extends State<RoomParticipantScreen>
                     child: Text(_speakingStatus, style: const TextStyle(color: Colors.white70, fontSize: 11)),
                   ),
                 ],
-              ),
-            ),
-            Positioned(
-              left: 4,
-              bottom: MediaQuery.of(context).padding.bottom + 56,
-              child: IgnorePointer(
-                ignoring: true,
-                child: TutorAvatarOverlay(
-                  level: _speaking ? 0.7 : 0.0,
-                  speaking: _speaking,
-                  size: 120,
-                ),
               ),
             ),
             Positioned(
