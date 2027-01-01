@@ -557,6 +557,84 @@ async def billing_history(
     return {"items": [_payment_payload(row) for row in rows]}
 
 
+@router.get("/usage-summary")
+async def usage_summary(student: CurrentStudent, db: DbSession) -> dict[str, Any]:
+    """Per-student token usage totals across tutoring/live sessions."""
+    from app.db.models import ProviderUsageRecord
+
+    settings = get_settings()
+    row = (
+        await db.execute(
+            select(
+                func.count(ProviderUsageRecord.id),
+                func.count(func.distinct(ProviderUsageRecord.lesson_id)),
+                func.count(func.distinct(ProviderUsageRecord.billing_session_id)),
+                func.coalesce(func.sum(ProviderUsageRecord.input_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.output_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.total_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.input_text_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.input_audio_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.output_text_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.output_audio_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.cost_minor), 0),
+            ).where(ProviderUsageRecord.student_id == student.id)
+        )
+    ).one()
+
+    by_provider_rows = (
+        await db.execute(
+            select(
+                ProviderUsageRecord.provider,
+                ProviderUsageRecord.model,
+                func.count(ProviderUsageRecord.id),
+                func.coalesce(func.sum(ProviderUsageRecord.input_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.output_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.total_tokens), 0),
+                func.coalesce(func.sum(ProviderUsageRecord.cost_minor), 0),
+            )
+            .where(ProviderUsageRecord.student_id == student.id)
+            .group_by(ProviderUsageRecord.provider, ProviderUsageRecord.model)
+            .order_by(ProviderUsageRecord.provider, ProviderUsageRecord.model)
+        )
+    ).all()
+
+    return {
+        "totals": {
+            "records": int(row[0] or 0),
+            "lessons": int(row[1] or 0),
+            "live_sessions": int(row[2] or 0),
+            "input_tokens": int(row[3] or 0),
+            "output_tokens": int(row[4] or 0),
+            "total_tokens": int(row[5] or 0),
+            "input_text_tokens": int(row[6] or 0),
+            "input_audio_tokens": int(row[7] or 0),
+            "output_text_tokens": int(row[8] or 0),
+            "output_audio_tokens": int(row[9] or 0),
+            "cost_minor_usd_cents": int(row[10] or 0),
+        },
+        "by_provider": [
+            {
+                "provider": r[0],
+                "model": r[1],
+                "records": int(r[2] or 0),
+                "input_tokens": int(r[3] or 0),
+                "output_tokens": int(r[4] or 0),
+                "total_tokens": int(r[5] or 0),
+                "cost_minor_usd_cents": int(r[6] or 0),
+            }
+            for r in by_provider_rows
+        ],
+        "rates": {
+            "grok_input_usd_cents_per_million_tokens": settings.grok_input_usd_cents_per_million_tokens,
+            "grok_output_usd_cents_per_million_tokens": settings.grok_output_usd_cents_per_million_tokens,
+            "grok_estimated_cost_per_minute_usd_cents": settings.grok_estimated_cost_per_minute_usd_cents,
+            "qwen_input_usd_cents_per_million_tokens": settings.qwen_input_usd_cents_per_million_tokens,
+            "qwen_output_usd_cents_per_million_tokens": settings.qwen_output_usd_cents_per_million_tokens,
+        },
+        "currency": "USD",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Admin
 # ---------------------------------------------------------------------------

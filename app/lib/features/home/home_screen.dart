@@ -862,20 +862,24 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ],
                     const SizedBox(height: 24),
-                    Row(
-                      children: [
-                        const Expanded(
-                          child: Text(
-                            'Recent sessions',
-                            style: TextStyle(color: AppColors.ink, fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2),
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPress: _showUsageSummaryModal,
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Recent sessions',
+                              style: TextStyle(color: AppColors.ink, fontSize: 16, fontWeight: FontWeight.w600, letterSpacing: -0.2),
+                            ),
                           ),
-                        ),
-                        if (_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).length > 3)
-                          GestureDetector(
-                            onTap: () => _showAllSessions(_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).toList()),
-                            child: const Text('View all', style: TextStyle(color: AppColors.primary, fontSize: 13, fontWeight: FontWeight.w600)),
-                          ),
-                      ],
+                          if (_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).length > 3)
+                            GestureDetector(
+                              onTap: () => _showAllSessions(_lessons.where((l) => !widget.storage.isLessonHidden(l['id'] as String? ?? '') && !_isChatOnlyLesson(l)).toList()),
+                              child: const Text('View all', style: TextStyle(color: AppColors.primary, fontSize: 13, fontWeight: FontWeight.w600)),
+                            ),
+                        ],
+                      ),
                     ),
                     const SizedBox(height: 12),
                     _buildRecentSessions(),
@@ -1269,6 +1273,157 @@ class _HomeScreenState extends State<HomeScreen> {
           },
         );
       },
+    );
+  }
+
+  Future<void> _showUsageSummaryModal() async {
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black26,
+      builder: (_) => const Center(child: CircularProgressIndicator(color: AppColors.primary)),
+    );
+    Map<String, dynamic>? data;
+    String? err;
+    try {
+      final headers = await _freshAuthHeaders();
+      final resp = await http.get(
+        Uri.parse('${widget.config.apiBaseUrl}/billing/usage-summary'),
+        headers: headers,
+      );
+      if (resp.statusCode == 200) {
+        data = convert.jsonDecode(resp.body) as Map<String, dynamic>;
+      } else {
+        err = 'Could not load usage (${resp.statusCode})';
+      }
+    } catch (_) {
+      err = 'Could not load usage';
+    }
+    if (!mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    if (err != null || data == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err ?? 'Could not load usage')));
+      return;
+    }
+
+    final totals = (data['totals'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    final rates = (data['rates'] as Map?)?.cast<String, dynamic>() ?? const <String, dynamic>{};
+    final byProvider = ((data['by_provider'] as List?) ?? const []).cast<Object?>();
+
+    String fmtInt(dynamic v) {
+      final n = (v as num?)?.toInt() ?? 0;
+      final s = n.toString();
+      final buf = StringBuffer();
+      for (var i = 0; i < s.length; i++) {
+        final pos = s.length - i;
+        buf.write(s[i]);
+        if (pos > 1 && pos % 3 == 1) buf.write(',');
+      }
+      return buf.toString();
+    }
+
+    String fmtRate(dynamic centsPerMillion) {
+      final c = (centsPerMillion as num?)?.toDouble() ?? 0;
+      final usdPerToken = c / 100.0 / 1000000.0;
+      if (usdPerToken == 0) return '${c.toStringAsFixed(0)}¢ / 1M tokens (not set)';
+      return '${c.toStringAsFixed(2)}¢ / 1M (\$${usdPerToken.toStringAsFixed(8)}/token)';
+    }
+
+    if (!mounted) return;
+    showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.10),
+      builder: (ctx) {
+        return Dialog(
+          backgroundColor: Colors.white.withValues(alpha: 0.78),
+          elevation: 0,
+          insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(24),
+            side: BorderSide(color: Colors.white.withValues(alpha: 0.90)),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(24),
+            child: BackdropFilter(
+              filter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 18, 20, 20),
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text('Live session usage', style: TextStyle(color: AppColors.ink, fontSize: 18, fontWeight: FontWeight.w700)),
+                          ),
+                          IconButton(onPressed: () => Navigator.pop(ctx), icon: const Icon(Icons.close, color: AppColors.darkGraphite)),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      _usageRow('Live sessions', fmtInt(totals['live_sessions'])),
+                      _usageRow('Lessons', fmtInt(totals['lessons'])),
+                      _usageRow('Total tokens', fmtInt(totals['total_tokens'])),
+                      _usageRow('Input tokens', fmtInt(totals['input_tokens'])),
+                      _usageRow('Output tokens', fmtInt(totals['output_tokens'])),
+                      _usageRow('Input text / audio', '${fmtInt(totals['input_text_tokens'])} / ${fmtInt(totals['input_audio_tokens'])}'),
+                      _usageRow('Output text / audio', '${fmtInt(totals['output_text_tokens'])} / ${fmtInt(totals['output_audio_tokens'])}'),
+                      _usageRow('Recorded cost', '\$${(((totals['cost_minor_usd_cents'] as num?)?.toInt() ?? 0) / 100).toStringAsFixed(2)}'),
+                      const SizedBox(height: 14),
+                      const Text('Token cost (configured)', style: TextStyle(color: AppColors.ink, fontSize: 14, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 6),
+                      _usageRow('Grok input', fmtRate(rates['grok_input_usd_cents_per_million_tokens'])),
+                      _usageRow('Grok output', fmtRate(rates['grok_output_usd_cents_per_million_tokens'])),
+                      _usageRow('Qwen input', fmtRate(rates['qwen_input_usd_cents_per_million_tokens'])),
+                      _usageRow('Qwen output', fmtRate(rates['qwen_output_usd_cents_per_million_tokens'])),
+                      _usageRow('Grok fallback', '${rates['grok_estimated_cost_per_minute_usd_cents'] ?? 0}¢ / minute'),
+                      if (byProvider.isNotEmpty) ...[
+                        const SizedBox(height: 14),
+                        const Text('By provider / model', style: TextStyle(color: AppColors.ink, fontSize: 14, fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 6),
+                        for (final item in byProvider)
+                          if (item is Map)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Container(
+                                padding: const EdgeInsets.all(10),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.55),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: Colors.white.withValues(alpha: 0.80)),
+                                ),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('${item['provider'] ?? ''} · ${item['model'] ?? ''}', style: const TextStyle(color: AppColors.ink, fontSize: 12, fontWeight: FontWeight.w600)),
+                                    const SizedBox(height: 4),
+                                    Text('Total ${fmtInt(item['total_tokens'])}  (in ${fmtInt(item['input_tokens'])} / out ${fmtInt(item['output_tokens'])})', style: const TextStyle(color: AppColors.darkGraphite, fontSize: 12)),
+                                  ],
+                                ),
+                              ),
+                            ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _usageRow(String label, String value) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        children: [
+          Expanded(child: Text(label, style: const TextStyle(color: AppColors.darkGraphite, fontSize: 13))),
+          const SizedBox(width: 12),
+          Flexible(child: Text(value, textAlign: TextAlign.right, style: const TextStyle(color: AppColors.ink, fontSize: 13, fontWeight: FontWeight.w600))),
+        ],
+      ),
     );
   }
 
