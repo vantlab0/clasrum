@@ -290,8 +290,8 @@ class BoardViewportController extends ChangeNotifier {
     if (_manuallyInteracting && !force) return Future<void>.value();
     if (rect.isEmpty) return Future<void>.value();
     if (!force && isComfortablyVisible(rect)) return Future<void>.value();
-    // Center the target area in the middle of the viewport.
-    final target = _clamp(rect.centerX - visibleWidth / 2);
+    // Prefer showing the full target (left-aligned when wider than viewport).
+    final target = _targetForRect(rect);
     if (force) {
       _followLatest = true;
       _manuallyInteracting = false;

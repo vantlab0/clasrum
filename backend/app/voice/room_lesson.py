@@ -2133,10 +2133,9 @@ class RoomLessonVoiceSession:
             if realtime is None or not realtime.is_connected:
                 return
             logger.info("continuation watchdog nudging lesson=%s", self.lesson_id)
-            await realtime.send_text(
-                "Continue teaching aloud from what is on the board. "
-                "Do not write silently."
-            )
+            # Do NOT inject a fake user text here: realtime models may treat it
+            # as student speech and repeat/answer it aloud. Just request a
+            # continuation response.
             await self._request_realtime_response(reason=f"watchdog:{response_id}")
         except asyncio.CancelledError:
             raise

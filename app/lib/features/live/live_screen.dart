@@ -784,12 +784,23 @@ class _LiveScreenState extends State<LiveScreen>
       if (shouldFollow &&
           _viewportController.followLatest &&
           !_viewportController.isManuallyInteracting) {
-        unawaited(
-          _viewportController.followLatestContent(
-            contentBounds: _viewportController.contentBounds,
-            animate: true,
-          ),
-        );
+        final previewRegion = _boardController.drawingStreamRegion;
+        if (previewRegion != null && !previewRegion.isEmpty) {
+          unawaited(
+            _viewportController.focusOnRect(
+              previewRegion,
+              animate: true,
+              force: true,
+            ),
+          );
+        } else {
+          unawaited(
+            _viewportController.followLatestContent(
+              contentBounds: _viewportController.contentBounds,
+              animate: true,
+            ),
+          );
+        }
       }
     });
   }
