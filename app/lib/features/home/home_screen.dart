@@ -1219,6 +1219,7 @@ class _HomeScreenState extends State<HomeScreen> {
             usageLabel: _lessonUsageLabel(lesson),
             progress: (lesson['progress'] as num?)?.toDouble() ?? 0,
             onTap: (lesson['id'] as String? ?? '').isEmpty ? null : () => _openSessionModal(lesson),
+            onLongPress: _showUsageSummaryModal,
           ),
           const SizedBox(height: 10),
         ],
@@ -1264,6 +1265,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         usageLabel: _lessonUsageLabel(lesson),
                         progress: (lesson['progress'] as num?)?.toDouble() ?? 0,
                         onTap: (lesson['id'] as String? ?? '').isEmpty ? null : () { Navigator.pop(context); _openSessionModal(lesson); },
+                        onLongPress: _showUsageSummaryModal,
                       );
                     },
                   ),
@@ -1522,6 +1524,7 @@ class _RecentSessionCard extends StatefulWidget {
     required this.title,
     required this.timestamp,
     required this.onTap,
+    this.onLongPress,
     this.usageLabel,
     this.progress = 0,
   });
@@ -1535,6 +1538,7 @@ class _RecentSessionCard extends StatefulWidget {
   /// 0..1 lesson progress; a thin crimson bar appears only when > 0.
   final double progress;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
 
   @override
   State<_RecentSessionCard> createState() => _RecentSessionCardState();
@@ -1568,6 +1572,7 @@ class _RecentSessionCardState extends State<_RecentSessionCard> {
           color: Colors.transparent,
           child: InkWell(
             onTap: widget.onTap,
+            onLongPress: widget.onLongPress,
             borderRadius: BorderRadius.circular(18),
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
