@@ -800,32 +800,33 @@ class BoardTools:
         finally:
             # Idempotent safety net (no-op if already released).
             layout.release_world_region(lesson_id, provisional)
-            if student_id and tokens_before is not None:
-                from app.billing import usage as billing_usage
-                from app.config import get_settings
 
-                now_usage = getattr(provider, "usage", None)
-                input_delta = max(0, int(getattr(now_usage, "input_tokens", 0)) - tokens_before[0])
-                output_delta = max(0, int(getattr(now_usage, "output_tokens", 0)) - tokens_before[1])
-                await billing_usage.record_qwen_usage(
-                    db,
-                    student_id=student_id,
-                    lesson_id=lesson_id,
-                    session_id=billing_session_id,
-                    model=str(getattr(provider, "model", "qwen3.7-flash")),
-                    input_tokens=input_delta,
-                    output_tokens=output_delta,
-                    requests=max(1, int(getattr(now_usage, "requests", 1))),
-                    request_id=result.drawing_id,
-                    settings=get_settings(),
-                )
+        if student_id and tokens_before is not None:
+            from app.billing import usage as billing_usage
+            from app.config import get_settings
+
+            now_usage = getattr(provider, "usage", None)
+            input_delta = max(0, int(getattr(now_usage, "input_tokens", 0)) - tokens_before[0])
+            output_delta = max(0, int(getattr(now_usage, "output_tokens", 0)) - tokens_before[1])
+            await billing_usage.record_qwen_usage(
+                db,
+                student_id=student_id,
+                lesson_id=lesson_id,
+                session_id=billing_session_id,
+                model=str(getattr(provider, "model", "qwen3.7-flash")),
+                input_tokens=input_delta,
+                output_tokens=output_delta,
+                requests=max(1, int(getattr(now_usage, "requests", 1))),
+                request_id=result.drawing_id,
+                settings=get_settings(),
+            )
         return {
             "ok": True,
             "event_id": record.event_id,
             "sequence": record.sequence,
             "element_id": record.element_id,
             "kind": EVENT_SVG_ILLUSTRATION,
-            "region": region,
+            "region": "world_flow",
             "attempts": result.attempts,
         }
 
