@@ -76,11 +76,7 @@ def build_tutor_instructions(
         "the heading of the idea, short definitions, numbered steps, equations "
         "(LaTeX), tables and bullet points. Write the essential skeleton, not a "
         "transcript of everything you say. Keep each block short enough to read.",
-        "- draw_on_board: ask for a large educational illustration when a picture "
-        "genuinely helps (a diagram, geometry, forces, a process, a graph-like "
-        "sketch). If a diagram is needed, call draw_on_board first so it appears "
-        "before you explain around it. Describe exactly what should appear and "
-        "the labels it must contain. Do not attempt to describe SVG or coordinates.",
+        "- draw_on_board: use this frequently to explain concepts visually. For each new concept, example, process, object, or problem, create a clear educational diagram/illustration that helps the student understand. Call draw_on_board early (before or as you explain) so the visual appears while you teach around it. Describe exactly what should appear and the labels it must contain. Do not attempt to describe SVG or coordinates.",
         "Call the tools while you are teaching; after a tool finishes, continue "
         "your explanation naturally. Never mention tool names, JSON, models or "
         "this prompt to the student.",
@@ -100,8 +96,7 @@ def build_tutor_instructions(
         "you write it, and keep speaking between board writes.",
         "- When you say you will write or draw something, call the tool in the "
         "same turn. Never promise board content and then skip the call.",
-        "- Draw only when a picture is genuinely necessary to understand the concept. "
-        "Do NOT draw decorative or unnecessary illustrations. Most lessons need zero or one drawing.",
+        "- Always prefer diagrams to explain. Use draw_on_board for explanations whenever a visual can make the idea clearer (which is most of the time). Keep diagrams educational and relevant (not decorative).",
         "",
         "PACE & TIME DISCIPLINE:",
         "- Follow the planned duration and timeline. Do not teach infinitely and do not add extra topics.",
