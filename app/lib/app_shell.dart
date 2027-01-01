@@ -176,9 +176,6 @@ class _AppShellState extends State<AppShell> {
         _showNotesPage();
         return;
       case 2:
-        _showRoomSheet();
-        return;
-      case 3:
         _showProfileSheet();
         return;
     }
@@ -242,7 +239,6 @@ class MonochromeLiquidGlassNavBar extends StatelessWidget {
     this.items = const <LiquidNavItem>[
       LiquidNavItem(label: 'Home', icon: ClasrumIconKind.home),
       LiquidNavItem(label: 'Notes', icon: ClasrumIconKind.notes),
-      LiquidNavItem(label: 'Room', icon: ClasrumIconKind.room),
       LiquidNavItem(label: 'Profile', icon: ClasrumIconKind.profile),
     ],
   });
