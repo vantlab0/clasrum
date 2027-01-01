@@ -285,15 +285,22 @@ class BoardViewportController extends ChangeNotifier {
     BoardRect rect, {
     String priority = 'normal',
     bool animate = true,
+    bool force = false,
   }) {
-    if (_manuallyInteracting) return Future<void>.value();
+    if (_manuallyInteracting && !force) return Future<void>.value();
     if (rect.isEmpty) return Future<void>.value();
-    if (isComfortablyVisible(rect)) return Future<void>.value();
-    return _animateTo(_targetForRect(rect), animate: animate);
+    if (!force && isComfortablyVisible(rect)) return Future<void>.value();
+    // Center the target area in the middle of the viewport.
+    final target = _clamp(rect.centerX - visibleWidth / 2);
+    if (force) {
+      _followLatest = true;
+      _manuallyInteracting = false;
+    }
+    return _animateTo(target, animate: animate);
   }
 
-  /// Auto-follow newest content when following is active. Keeps the newest
-  /// content visible with headroom and never jumps if it is already visible.
+  /// Auto-follow newest content when following is active. Centers newest
+  /// content in the viewport so the latest text/diagram is clearly visible.
   Future<void> followLatestContent({
     BoardRect? contentBounds,
     bool animate = true,
@@ -304,14 +311,9 @@ class BoardViewportController extends ChangeNotifier {
     }
     final bounds = contentBounds ?? _contentBounds;
     if (bounds == null || bounds.isEmpty) return Future<void>.value();
-    final newest = BoardRect(
-      math.max(bounds.x, bounds.right - visibleWidth * 0.5),
-      0.0,
-      math.min(bounds.w, visibleWidth * 0.5),
-      1.0,
-    );
-    if (isComfortablyVisible(newest)) return Future<void>.value();
-    return _animateTo(_latestTarget(), animate: animate);
+    final target = _latestTarget();
+    if ((target - _cameraX).abs() < 0.01) return Future<void>.value();
+    return _animateTo(target, animate: animate);
   }
 
   bool isComfortablyVisible(BoardRect rect) {
@@ -374,9 +376,9 @@ class BoardViewportController extends ChangeNotifier {
   double _latestTarget() {
     final bounds = _contentBounds;
     if (bounds == null || bounds.isEmpty) return _cameraX;
-    return _clamp(
-      bounds.right + latestContentHeadroom * visibleWidth - visibleWidth,
-    );
+    // Place newest content in the middle of the viewport so it's clearly visible.
+    final targetCenter = bounds.right - math.min(bounds.w, visibleWidth * 0.35) / 2;
+    return _clamp(targetCenter - visibleWidth / 2);
   }
 
   double _targetForRect(BoardRect rect) {

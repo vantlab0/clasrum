@@ -1019,7 +1019,7 @@ class _LiveScreenState extends State<LiveScreen>
           region: region,
         );
         if (region != null) {
-          unawaited(_viewportController.focusOnRect(region, animate: true));
+          unawaited(_viewportController.focusOnRect(region, animate: true, force: true));
         }
         break;
       case 'drawing_stream':
@@ -1031,7 +1031,7 @@ class _LiveScreenState extends State<LiveScreen>
           region: region,
         );
         if (region != null) {
-          unawaited(_viewportController.focusOnRect(region, animate: true));
+          unawaited(_viewportController.focusOnRect(region, animate: true, force: true));
         }
         break;
       case 'drawing_failed':
