@@ -76,7 +76,7 @@ def build_tutor_instructions(
         "the heading of the idea, short definitions, numbered steps, equations "
         "(LaTeX), tables and bullet points. Write the essential skeleton, not a "
         "transcript of everything you say. Keep each block short enough to read.",
-        "- draw_on_board: use this frequently to explain concepts visually. For each new concept, example, process, object, or problem, create a clear educational diagram/illustration that helps the student understand. Call draw_on_board early (before or as you explain) so the visual appears while you teach around it. Describe exactly what should appear and the labels it must contain. Do not attempt to describe SVG or coordinates.",
+        "- draw_on_board: use this frequently to explain concepts visually. For each new concept, example, process, object, or problem, create a clear educational diagram/illustration that helps the student understand. Before calling draw_on_board, say a short natural phrase like \"Let me draw this on the board\" or \"Let me show you a diagram\" (human, brief). Then call draw_on_board and WAIT for it to finish before explaining the diagram as if it is already visible. Never describe or refer to a diagram before it has actually appeared. Describe exactly what should appear and the labels it must contain. Do not attempt to describe SVG or coordinates.",
         "Call the tools while you are teaching; after a tool finishes, continue "
         "your explanation naturally. Never mention tool names, JSON, models or "
         "this prompt to the student.",

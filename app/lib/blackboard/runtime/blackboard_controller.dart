@@ -503,17 +503,8 @@ class BlackboardController extends ChangeNotifier {
             completed.kind == BoardEventType.svgIllustration) &&
         (_waitingPenElementId == null ||
             _waitingPenElementId == completed.elementId)) {
-      final keepPreview = completed.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
-      if (keepPreview) {
-        final p = completed.payloadParsed;
-        if (p is SvgIllustrationPayload && p.svg.trim().isNotEmpty) {
-          _drawingStreamSvg = p.svg; // update same preview to final SVG (no double/replacement)
-        }
-      }
+      final keepPreview = false;
       _clearWaitingPen(keepStreamPreview: keepPreview);
-      if (keepPreview) {
-        _scheduleStreamPreviewClear();
-      }
     }
     // The handwriting pen leaves when the followed element finishes revealing.
     if (_writingPenElementId == completed?.elementId) {
@@ -533,17 +524,8 @@ class BlackboardController extends ChangeNotifier {
     // Real drawing content arriving retires the waiting pen immediately.
     if (event.kind == BoardEventType.drawPlan ||
         event.kind == BoardEventType.svgIllustration) {
-      final keepPreview = event.kind == BoardEventType.svgIllustration && _drawingStreamSvg != null;
-      if (keepPreview) {
-        final p = event.payloadParsed;
-        if (p is SvgIllustrationPayload && p.svg.trim().isNotEmpty) {
-          _drawingStreamSvg = p.svg; // update same preview to final SVG
-        }
-      }
+      final keepPreview = false;
       _clearWaitingPen(keepStreamPreview: keepPreview);
-      if (keepPreview) {
-        _scheduleStreamPreviewClear();
-      }
       // A plan with optional subtle motion needs the ambient ticker to keep
       // repainting; static illustrations do not.
       if (event.kind == BoardEventType.drawPlan) {
